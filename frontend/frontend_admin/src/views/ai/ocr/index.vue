@@ -62,6 +62,7 @@
 </template>
 
 <script setup>
+import { useWorkshopSelection } from '../../../utils/workshopSelection'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import { UploadFilled, Document, Refresh, Download, CopyDocument } from '@element-plus/icons-vue'
@@ -157,6 +158,7 @@ const clearAll = () => {
 }
 
 onMounted(loadModels)
+useWorkshopSelection(modelOptions, modelId)
 onBeforeUnmount(() => { if (previewSrc.value) URL.revokeObjectURL(previewSrc.value) })
 </script>
 

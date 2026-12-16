@@ -223,6 +223,7 @@
 </template>
 
 <script setup>
+import { useWorkshopSelection } from '../../../utils/workshopSelection'
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
@@ -714,6 +715,7 @@ const downloadVideo = () => {
 
 onMounted(loadModels)
 onBeforeUnmount(clearAll)
+useWorkshopSelection(modelOptions, modelId, onModelChange)
 </script>
 
 <style scoped>

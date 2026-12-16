@@ -56,6 +56,9 @@
 </template>
 
 <script setup>
+import { useWorkshopSelection } from '../../../utils/workshopSelection'
+import { useRoute } from 'vue-router'
+const route = useRoute()
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { ElMessage } from 'element-plus'
 import { UploadFilled, Document, Refresh, Download, CopyDocument } from '@element-plus/icons-vue'
@@ -162,6 +165,7 @@ const clearAll = () => {
 
 onMounted(loadModels)
 onBeforeUnmount(() => { if (previewSrc.value) URL.revokeObjectURL(previewSrc.value) })
+useWorkshopSelection(route.query.task === 'text-recognition' ? recModels : detModels, route.query.task === 'text-recognition' ? recId : detId)
 </script>
 
 <style scoped>

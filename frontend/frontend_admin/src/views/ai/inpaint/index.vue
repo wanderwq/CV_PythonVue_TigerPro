@@ -105,6 +105,7 @@
 </template>
 
 <script setup>
+import { useWorkshopSelection } from '../../../utils/workshopSelection'
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Download, MagicStick, Refresh, UploadFilled } from '@element-plus/icons-vue'
@@ -348,6 +349,7 @@ onUnmounted(() => {
   window.removeEventListener('resize', onResize)
   revokeOrigin()
 })
+useWorkshopSelection(modelOptions, modelId)
 </script>
 
 <style scoped>

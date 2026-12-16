@@ -22,6 +22,7 @@ const routes = [
     children: [
       { path: 'index', name: 'home', component: () => import('../views/Dashboard.vue'), meta: { title: '首页', icon: 'HomeFilled' } },
       { path: 'ai/model/convert', name: 'aiModelConvert', component: () => import('../views/ai/model/convert.vue'), meta: { title: '模型转换' } },
+      { path: 'ai/workshop', name:'workshop', component:() => import('../views/ai/workshop/index.vue'), meta:{title:'算法工坊'} },
       { path: 'ai/model', name: 'aiModel', component: () => import('../views/ai/model/index.vue'), meta: { title: '模型列表' } },
       { path: 'ai/scenarios', name: 'aiScenarios', component: () => import('../views/ai/scenarios/index.vue'), meta: { title: '生产模型场景' } },
       ...scenarioRouteRecords,
@@ -127,6 +128,7 @@ router.beforeEach(async (to) => {
       return { path: '/login', query: { redirect: to.fullPath } }
     }
   }
+  if (to.name === 'workshop' && !store.hasPerm('ai:model:list')) return '/index'
   return true
 })
 

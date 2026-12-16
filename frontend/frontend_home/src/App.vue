@@ -15,9 +15,9 @@ const failed = ref(false)
 const openApiMeta = ref(null)
 const keyword = ref('')
 const actions = [
-  { title:'模型测试', icon:ScanLine, path:'/ai/image' },
+  { title:'算法工坊', icon:ScanLine, path:'/ai/workshop' },
   { title:'数据标注', icon:PenTool, path:'/ai/training', query:{tab:'annotate'} },
-  { title:'训练任务', icon:ChartNoAxesCombined, path:'/ai/training', query:{tab:'job'} },
+  { title:'训练向导', icon:ChartNoAxesCombined, path:'/ai/training', query:{tab:'guide'} },
 ]
 const stats = [
   ['已启用模型','modelTotal'], ['已有权重','readyCount'], ['训练数据集','datasetTotal'],

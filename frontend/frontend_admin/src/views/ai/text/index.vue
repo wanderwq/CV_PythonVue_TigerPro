@@ -81,6 +81,7 @@
 </template>
 
 <script setup>
+import { useWorkshopSelection } from '../../../utils/workshopSelection'
 import { ref, computed, onMounted } from 'vue'
 import { MagicStick, Refresh } from '@element-plus/icons-vue'
 
@@ -194,6 +195,7 @@ const clearAll = () => {
 }
 
 onMounted(loadModels)
+useWorkshopSelection(modelOptions, modelId)
 </script>
 
 <style scoped>

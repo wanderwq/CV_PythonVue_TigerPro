@@ -328,6 +328,7 @@
 </template>
 
 <script setup>
+import { useWorkshopSelection } from '../../../utils/workshopSelection'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { modelApi, reidApi, faceApi } from '../../../api/ai'
@@ -942,6 +943,7 @@ onBeforeUnmount(() => {
   if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
   if (queryUrl.value) URL.revokeObjectURL(queryUrl.value)
 })
+useWorkshopSelection(reidModels, reidModelId)
 </script>
 
 <style scoped>

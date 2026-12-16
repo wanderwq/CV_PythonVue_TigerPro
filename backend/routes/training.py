@@ -188,6 +188,7 @@ def create_dataset():
 def update_dataset(did):
     ds = TrainingDataset.query.get_or_404(did)
     data = request.get_json(silent=True) or {}
+    previous = (ds.class_list(), ds.split_ratio, ds.format, ds.source_path)
     if data.get("name"):
         ds.name = data["name"].strip()
     if "classNames" in data:
@@ -202,6 +203,8 @@ def update_dataset(did):
         ds.source_path = (data.get("sourcePath") or "").strip() or None
     if "description" in data:
         ds.description = (data.get("description") or "").strip()
+    if previous != (ds.class_list(), ds.split_ratio, ds.format, ds.source_path):
+        ds.status = "draft"
     db.session.commit()
     return jsonify(code=0, message="更新成功", data=ds.to_dict())
 
@@ -275,6 +278,9 @@ def upload_dataset_files(did):
         f.save(str(target))
         saved += 1
 
+    if saved:
+        ds.status = "draft"
+        db.session.commit()
     detected = detect_dataset_format(raw_dir)
     return jsonify(code=0, message=f"已上传 {saved} 个文件" + (f"，解压 {zip_extracted} 个" if zip_extracted else ""),
                     data={"saved": saved, "zipExtracted": zip_extracted, "detectedFormat": detected})
@@ -538,6 +544,8 @@ def annotate_labels_delete(did, stem):
     lbl_path = get_sample_label_path(raw_dir, stem)
     if lbl_path.is_file():
         lbl_path.unlink()
+    ds.status = "draft"
+    db.session.commit()
     stats = annotation_stats(raw_dir)
     return jsonify(code=0, message="标签已清除", data={"stats": stats})
 
@@ -875,6 +883,7 @@ def get_job(jid):
 @permission_required("ai:training:query")
 def job_progress(jid):
     job = TrainingJob.query.get_or_404(jid)
+    task = None
     if job.worker_job_id and job.status in ("pending", "running", "cancelling"):
         task = admin_jobs.state(job.worker_job_id)
         if task and task["status"] == "error":
@@ -882,6 +891,7 @@ def job_progress(jid):
             job.error_message = task.get("error") or "训练 worker 已停止"
             db.session.commit()
     data = job.to_dict(detail=True)
+    data["queued"] = bool(job.status == "pending" and task and task["status"] in ("queued", "running"))
     # 补充训练曲线图资源路径
     charts = {}
     if job.log_dir:
@@ -984,6 +994,8 @@ def start_job(jid):
         return jsonify(code=400, message="任务正在训练中"), 400
     if job.status == "done":
         return jsonify(code=400, message="任务已完成，请新建任务"), 400
+    if not job.dataset or job.dataset.status != "ready" or not job.dataset.yaml_path:
+        return jsonify(code=400, message="数据集已修改或未就绪，请先重新构建"), 400
     if job.current_epoch or job.hyperparams_dict().get("resumeEpoch"):
         return jsonify(code=400, message="已有训练进度，请使用断点续训，避免覆盖原权重"), 400
     if job.status not in ("pending", "failed", "cancelled"):

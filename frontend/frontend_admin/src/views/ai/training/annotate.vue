@@ -1,7 +1,7 @@
 <template>
   <div class="annotate-root">
     <div class="annotate-toolbar">
-      <el-select v-model="datasetId" placeholder="选择数据集" style="width: 240px" @change="onDatasetChange">
+      <el-select v-if="!locked" v-model="datasetId" placeholder="选择数据集" style="width: 240px" @change="onDatasetChange">
         <el-option
           v-for="d in datasetOptions"
           :key="d.id"
@@ -28,7 +28,7 @@
     <div v-else class="annotate-main">
       <div class="sample-list" ref="listRef">
         <div class="list-title">
-          <el-select v-if="splits.length" v-model="split" size="small" @change="gotoSample(0)">
+          <el-select v-if="splits.length" v-model="split" :disabled="locked && dirty" placeholder="全部分组" size="small" @change="gotoSample(0)">
             <el-option label="全部分组" value="" />
             <el-option v-for="item in splits" :key="item.id" :label="item.label" :value="item.id" />
           </el-select>
@@ -72,7 +72,9 @@ import { ElMessage } from 'element-plus'
 import { ArrowLeft, ArrowRight } from '@element-plus/icons-vue'
 import { trainingApi } from '../../../api/ai'
 
+const emit = defineEmits(['saved'])
 const props = defineProps({
+  locked: Boolean,
   initialDatasetId: { type: Number, default: null },
 })
 
@@ -95,6 +97,8 @@ const currentIdx = ref(0)
 const offset = computed(() => Math.floor(currentIdx.value / pageSize) * pageSize)
 const activeClassId = ref(0)
 const boxes = ref([])
+const snapshot = ref('[]')
+const dirty = computed(() => saving.value || snapshot.value !== JSON.stringify(boxes.value))
 const selectedIdx = ref(-1)
 const saving = ref(false)
 
@@ -152,6 +156,7 @@ async function loadCurrentImage() {
   img.value = null
   revokeImgUrl()
   boxes.value = []
+  snapshot.value = '[]'
   selectedIdx.value = -1
   draftBox.value = null
   const [blob, res] = await Promise.all([
@@ -165,6 +170,7 @@ async function loadCurrentImage() {
     if (request !== imageRequest) return
     img.value = image
     boxes.value = res.data.boxes || []
+    snapshot.value = JSON.stringify(boxes.value)
     await nextTick()
     fitCanvas()
     redraw()
@@ -330,7 +336,12 @@ async function saveLabels() {
   if (!datasetId.value || !currentStem.value || !img.value) return
   saving.value = true
   try {
+    const submitted = JSON.stringify(boxes.value)
+    const request = imageRequest
     const res = await trainingApi.saveAnnotateLabels(datasetId.value, currentStem.value, { boxes: boxes.value })
+    emit('saved')
+    if (request !== imageRequest) return
+    snapshot.value = submitted
     stats.value = res.data.stats || stats.value
     const s = samples.value[currentIdx.value]
     if (s) {
@@ -346,7 +357,9 @@ async function saveLabels() {
 async function clearLabels() {
   if (!datasetId.value || !currentStem.value) return
   await trainingApi.clearAnnotateLabels(datasetId.value, currentStem.value)
+  emit('saved')
   boxes.value = []
+  snapshot.value = '[]'
   selectedIdx.value = -1
   const s = samples.value[currentIdx.value]
   if (s) {
@@ -367,6 +380,7 @@ function findSample() {
 }
 
 async function gotoSample(idx) {
+  if (props.locked && dirty.value) return ElMessage.warning('请保存当前标注后再切换图片')
   if (!samples.value[idx]) return
   currentIdx.value = idx
   await nextTick()
@@ -433,7 +447,7 @@ watch(() => props.initialDatasetId, (v) => {
 })
 
 onMounted(async () => {
-  await loadDatasets()
+  if (!props.locked) await loadDatasets()
   if (datasetId.value) await loadSamples()
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('resize', onResize)
@@ -445,7 +459,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
 })
 
-defineExpose({ reload: loadSamples, setDatasetId: (id) => { datasetId.value = id; loadSamples() } })
+defineExpose({ dirty, reload: loadSamples, setDatasetId: (id) => { datasetId.value = id; loadSamples() } })
 </script>
 
 <style scoped>

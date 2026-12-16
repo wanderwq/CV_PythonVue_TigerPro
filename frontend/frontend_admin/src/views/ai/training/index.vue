@@ -1,6 +1,12 @@
 <template>
   <div class="training-root">
-    <el-tabs v-model="activeTab" type="border-card">
+    <el-tabs v-model="activeTab" type="border-card" :before-leave="beforeLeave">
+      <el-tab-pane label="训练向导" name="guide" lazy>
+        <TrainingGuide v-if="activeTab==='guide'" ref="guide"
+          @dataset="openDsDialog" @preview="previewDs" @extract="openExtractDialog"
+          @job="configureGuidedJob" @monitor="openJobDetail" @resume="resumeJob"
+          @changed="loadDatasets(); loadJobs()" />
+      </el-tab-pane>
       <!-- ── 数据集管理 ── -->
       <el-tab-pane label="数据集管理" name="dataset">
         <el-alert class="workflow-alert" type="success" :closable="false"
@@ -279,7 +285,7 @@
           <el-input v-model="jobForm.jobName" placeholder="如：水位尺-v1" />
         </el-form-item>
         <el-form-item label="数据集" required>
-          <el-select v-model="jobForm.datasetId" placeholder="选择已构建的数据集" style="width:100%">
+          <el-select v-model="jobForm.datasetId" :disabled="!!guidedDataset" placeholder="选择已构建的数据集" style="width:100%">
             <el-option v-for="d in readyDatasets" :key="d.id" :label="`${d.name} (${d.trainCount}/${d.valCount})`" :value="d.id" />
           </el-select>
         </el-form-item>
@@ -699,6 +705,7 @@ import { Plus, Refresh, Edit, Delete, Upload, Document, VideoCamera, QuestionFil
 import { trainingApi } from '../../../api/ai'
 import DetectionSettings from '../DetectionSettings.vue'
 import DetectionSummary from '../DetectionSummary.vue'
+import TrainingGuide from './TrainingGuide.vue'
 import AnnotateToolsPanel from './annotateTools.vue'
 import QualityPanel from './quality.vue'
 import ConvertPanel from './convert.vue'
@@ -708,6 +715,11 @@ const router = useRouter()
 
 const ANNOTATION_DOC_URL = 'https://github.com/5758703/CV_PythonVue_TigerPro/blob/main/docs/数据标注功能说明.md'
 
+const guide = ref(null)
+const guidedDataset = ref(null)
+function beforeLeave() {
+  return guide.value?.canLeave() ?? true
+}
 const activeTab = ref('dataset')
 const annotateSubTab = ref('canvas')
 const annotateRef = ref(null)
@@ -801,7 +813,7 @@ async function loadFormats() {
   } finally { formatsLoading.value = false }
 }
 
-const readyDatasets = computed(() => datasets.value.filter(d => d.status === 'ready'))
+const readyDatasets = computed(() => guidedDataset.value ? [guidedDataset.value] : datasets.value.filter(d => d.status === 'ready'))
 
 function dsStatusType(s) {
   return { draft: 'info', ready: 'success', error: 'danger' }[s] || 'info'
@@ -860,10 +872,12 @@ async function saveDs() {
       sourcePath: dsForm.sourcePath || undefined
     }
     if (dsForm.id) {
-      await trainingApi.updateDataset(dsForm.id, payload)
+      const res = await trainingApi.updateDataset(dsForm.id, payload)
+      guide.value?.acceptDataset(res.data)
       ElMessage.success('更新成功')
     } else {
-      await trainingApi.addDataset(payload)
+      const res = await trainingApi.addDataset(payload)
+      guide.value?.acceptDataset(res.data)
       ElMessage.success('创建成功，请上传数据或构建')
     }
     dsDialog.value = false
@@ -941,6 +955,7 @@ async function submitExtract() {
     ElMessage.success(res.message || '抽帧完成')
     extractDialog.value = false
     loadDatasets()
+    if (guide.value) return guide.value.acceptDataset(res.data.dataset)
     annotateDatasetId.value = extractForm.datasetId
     activeTab.value = 'annotate'
     annotateSubTab.value = 'canvas'
@@ -1218,7 +1233,16 @@ function resetJobForm() {
   Object.assign(jobForm, defaultJobForm())
 }
 
+function configureGuidedJob(dataset) {
+  openJobDialog()
+  guidedDataset.value = dataset
+  jobForm.datasetId = dataset.id
+  jobForm.jobName = dataset.name + ' 训练'
+  jobForm.device = '0'
+}
+
 function openJobDialog() {
+  guidedDataset.value = null
   resetJobForm()
   if (route.query.preset === 'badminton') {
     jobForm.imgsz = 960
@@ -1238,7 +1262,8 @@ async function saveJob() {
   }
   jobSaving.value = true
   try {
-    await trainingApi.addJob({ ...jobForm })
+    const res = await trainingApi.addJob({ ...jobForm })
+    guide.value?.acceptJob(res.data)
     ElMessage.success('任务已创建，点击「启动」开始训练')
     jobDialog.value = false
     loadJobs()
@@ -1276,6 +1301,7 @@ async function resumeJob(row) {
     const res = await trainingApi.resumeJob(row.id, workers)
     ElMessage.success(res.message)
     await loadJobs()
+    guide.value?.acceptJob(res.data)
     await openJobDetail(res.data)
   } catch (err) {
     if (err !== 'cancel' && err !== 'close') ElMessage.error(err.message || '续训请求失败')
@@ -1598,6 +1624,7 @@ async function runDeploy() {
 }
 
 watch(detailOpen, (v) => {
+  if (!v) guide.value?.refreshJob()
   if (v && detailJob.value) {
     const name = detailJob.value.jobName || ''
     const isBdm = /羽毛球|badminton|shuttle/i.test(name) || route.query.preset === 'badminton'
@@ -1616,7 +1643,7 @@ watch(detailOpen, (v) => {
 // The dashboard only links to records in the first page. Resolve them using
 // this user's current lists before opening either tool.
 watch(() => route.query.tab, tab => {
-  if (['dataset', 'annotate', 'job', 'formats'].includes(tab)) activeTab.value = tab
+  if (['guide', 'dataset', 'annotate', 'job', 'formats'].includes(tab)) activeTab.value = tab
   else if (!tab) activeTab.value = 'dataset'
 }, { immediate: true })
 

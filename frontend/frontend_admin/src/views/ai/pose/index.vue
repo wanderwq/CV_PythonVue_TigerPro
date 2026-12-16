@@ -132,6 +132,7 @@
 </template>
 
 <script setup>
+import { useWorkshopSelection } from '../../../utils/workshopSelection'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import { UploadFilled, VideoPlay, Refresh, Download, RefreshLeft, RefreshRight } from '@element-plus/icons-vue'
@@ -501,6 +502,7 @@ onBeforeUnmount(() => {
   camStop()
   if (recUrl) URL.revokeObjectURL(recUrl)
 })
+useWorkshopSelection(modelOptions, modelId)
 </script>
 
 <style scoped>

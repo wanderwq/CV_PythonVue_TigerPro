@@ -2,6 +2,8 @@ import request from './request'
 
 // ---------------- AI 检测模型
 export const modelApi = {
+  examples: () => request.get('/ai/model/workshop'),
+  exampleImage: (id, part) => request.get(`/ai/model/${id}/workshop/${part}`, {responseType:'blob'}),
   list: (params) => request.get('/ai/model', { params }),
   options: (params) => request.get('/ai/model/options', { params }),
   categories: () => request.get('/ai/model/categories'),

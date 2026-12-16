@@ -75,6 +75,7 @@
 </template>
 
 <script setup>
+import { useWorkshopSelection } from '../../../utils/workshopSelection'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Picture, UploadFilled, VideoCamera, Refresh } from '@element-plus/icons-vue'
@@ -212,6 +213,7 @@ onBeforeUnmount(() => {
   if (audioSrc.value) URL.revokeObjectURL(audioSrc.value)
   if (resultUrl.value) URL.revokeObjectURL(resultUrl.value)
 })
+useWorkshopSelection(modelOptions, modelId)
 </script>
 
 <style scoped>

@@ -252,6 +252,7 @@
 </template>
 
 <script setup>
+import { useWorkshopSelection } from '../../../utils/workshopSelection'
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
@@ -615,6 +616,7 @@ onMounted(loadModels)
 onBeforeUnmount(() => {
   clearMedia(true)
 })
+useWorkshopSelection(modelOptions, modelId)
 </script>
 
 <style scoped>

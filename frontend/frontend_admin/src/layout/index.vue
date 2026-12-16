@@ -11,7 +11,7 @@
         <img v-else class="logo-lockup" src="/brand-logo.svg?v=ai1" alt="AI Platform" />
       </div>
       <nav class="pinned" aria-label="常用功能" v-if="pins.length">
-        <router-link v-for="item in pins" :key="item.name" :to="{ path: item.path, query: item.query }" :title="item.name" @click="drawer = false">
+        <router-link v-for="item in pins" :key="item.name" :to="{ path: item.path, query: item.query }" :title="item.name" :class="{current: $route.path === item.path && $route.query.tab === item.query?.tab}" @click="drawer = false">
           <el-icon><component :is="item.icon" /></el-icon><span v-if="!collapse">{{ item.name }}</span>
         </router-link>
       </nav>
@@ -164,7 +164,14 @@ const searchInput = ref()
 const keyword = ref('')
 const shortcut = /Mac/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
 const links = computed(() => menuLinks(store.routers))
-const pins = computed(() => shortcuts.filter(item => links.value.some(link => item.path === link.path)))
+const pins = computed(() => {
+  const items = shortcuts.filter(item => links.value.some(link => item.path === link.path))
+  if (store.hasPerm('ai:model:list')) items.unshift({path:'/ai/workshop',name:'算法工坊',icon:'Grid'})
+  if (links.value.some(link => link.path === '/ai/training')) {
+    items.push({path:'/ai/training',query:{tab:'guide'},name:'训练向导',icon:'Guide'})
+  }
+  return items
+})
 const results = computed(() => {
   const list = [...pins.value, ...links.value]
   if (showScenarioFallback.value) list.push({ name: '生产模型场景', path: '/ai/scenarios' })
@@ -422,6 +429,7 @@ body.aside-resizing-global canvas {
   display:flex; align-items:center; gap:10px; text-decoration:none;
 }
 .pinned a { height:40px; padding:0 13px; color:#d2e0f0; font-size:14px; border-radius:6px; }
+.pinned a.current { background:#184660; color:white }
 .pinned .el-icon { color:#62dacc; font-size:17px }
 .side-menu { padding-top:12px; --el-menu-item-height:46px; --el-menu-sub-item-height:42px; --el-menu-hover-bg-color:#183651 }
 .side-menu :deep(.el-menu-item.is-active) { background:#153e5c; color:white; box-shadow:inset 3px 0 #48e5d6 }

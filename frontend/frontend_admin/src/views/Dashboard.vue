@@ -122,7 +122,10 @@ const trainPath = '/ai/training'
 const jobPath = trainPath + '?tab=job'
 const training = computed(() => available.value.has(trainPath))
 const library = computed(() => available.value.has('/ai/model'))
-const actions = computed(() => shortcuts.slice(0, 3).filter(item => available.value.has(item.path)))
+const actions = computed(() => [
+  ...(library.value ? [{path:'/ai/workshop',name:'算法工坊',icon:'Grid'}] : shortcuts.slice(0,1).filter(item=>available.value.has(item.path))),
+  ...(training.value ? [shortcuts[1], {path:trainPath,query:{tab:'guide'},name:'训练向导',icon:'Guide'}] : []),
+])
 
 const models = ref(null)
 const jobs = ref(null)

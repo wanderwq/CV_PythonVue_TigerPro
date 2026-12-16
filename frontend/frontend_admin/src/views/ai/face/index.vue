@@ -415,6 +415,7 @@
 </template>
 
 <script setup>
+import { useWorkshopSelection } from '../../../utils/workshopSelection'
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { VideoCamera, SwitchButton, Plus } from '@element-plus/icons-vue'
@@ -1468,6 +1469,7 @@ onBeforeUnmount(() => {
   clearImageResult()
   stopEnrollCam()
 })
+useWorkshopSelection(modelOptions, modelId)
 </script>
 
 <style scoped>

@@ -139,6 +139,7 @@
 </template>
 
 <script setup>
+import { useWorkshopSelection } from '../../../utils/workshopSelection'
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Microphone, Refresh, Download, UploadFilled } from '@element-plus/icons-vue'
@@ -385,6 +386,7 @@ onBeforeUnmount(() => {
   revoke()
   revokePrompt()
 })
+useWorkshopSelection(modelOptions, modelId, onModelChange)
 </script>
 
 <style scoped>

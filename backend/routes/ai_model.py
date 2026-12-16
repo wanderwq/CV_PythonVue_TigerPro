@@ -18,7 +18,7 @@ from security import permission_required
 from services.model_paths import resolve_managed_model_path
 from services import admin_jobs
 from services import cpu_asr
-from services import image_detection
+from services import image_detection, workshop
 
 ai_model_bp = Blueprint("ai_model", __name__, url_prefix="/api/ai/model")
 
@@ -1770,11 +1770,41 @@ def save_model_image_settings(mid):
     return image_detection.settings_response(AiModel.query.get_or_404(mid), update=True)
 
 
+@ai_model_bp.get("/workshop")
+@permission_required("ai:model:list")
+def workshop_examples():
+    root = current_app.config["UPLOAD_FOLDER"]
+    items = {}
+    for model in AiModel.query.filter_by(status="0").all():
+        info = workshop.read(root, model)
+        if info:
+            items[model.id] = info
+    return jsonify(code=0, data=items)
+
+
+@ai_model_bp.get("/<int:mid>/workshop/<part>")
+@permission_required("ai:model:list")
+def workshop_image(mid, part):
+    if part not in ("result", "thumb", "sample"):
+        return jsonify(code=404, message="未知样例类型"), 404
+    model = AiModel.query.get_or_404(mid)
+    data = workshop.read(current_app.config["UPLOAD_FOLDER"], model, part)
+    if not data:
+        return jsonify(code=404, message="样例不可用，请刷新工坊"), 404
+    return data, 200, {"Content-Type": "image/jpeg", "Cache-Control": "private, no-store"}
+
+
 @ai_model_bp.post("/<int:mid>/detect")
 @permission_required("ai:model:query")
 def detect(mid):
     """在线测试：用模型权重对上传图片做检测（YOLO 或 transformers）。"""
     m = AiModel.query.get_or_404(mid)
+    publish = request.form.get("publishExample") == "1"
+    if publish:
+        from security import current_user, has_perm
+        if not has_perm(current_user(), "ai:model:edit"):
+            return jsonify(code=403, message="没有发布模型样例的权限"), 403
+        revision = workshop.fingerprint(current_app.config["UPLOAD_FOLDER"], m)
     try:
         lib, abs_path = _resolve_detect_runtime(m)
     except ValueError as e:
@@ -1841,6 +1871,11 @@ def detect(mid):
                                   model_key=m.model_key)
     except Exception as e:  # noqa: BLE001
         return jsonify(code=500, message=f"推理失败：{e}"), 500
+    if publish:
+        try:
+            workshop.publish(current_app.config["UPLOAD_FOLDER"], m, result, conf, revision)
+        except (OSError, ValueError) as exc:
+            return jsonify(code=400, message=str(exc)), 400
     return jsonify(code=0, message="检测完成", data=result)
 
 

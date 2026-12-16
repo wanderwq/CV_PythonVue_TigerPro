@@ -112,6 +112,9 @@ export const sceneCards = [
 ];
 
 const TASK_LABELS = {
+  "wholebody-pose-estimation":"全身姿态", "face-recognition":"人脸识别", "person-reid":"行人重识别",
+  "vehicle-reid":"车辆重识别", "image-inpainting":"图像修复", "audio-text-to-text":"音乐理解",
+  "visual-diagnosis":"缺陷诊断", obb:"旋转框检测",
   "object-detection": "目标检测",
   "instance-segmentation": "实例分割",
   "interactive-segmentation": "交互分割",
