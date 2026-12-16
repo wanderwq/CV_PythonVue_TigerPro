@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import logging
+import copy
+from services.pipeline_graph import Graph
 import threading
 import time
 import uuid
@@ -66,6 +68,11 @@ class PipelineSession:
     dag_norm: dict
     model_abs_path: str
     model_key: str | None
+    graph: Any = None
+    trial: bool = False
+    binding: int | None = None
+    permission_check_at: float = 0
+    original_jpeg: bytes | None = None
     conf: float = 0.35
     sample_fps: float = 4.0
     app: Any = None
@@ -98,6 +105,8 @@ class PipelineSession:
             st["inferMsAvg"] = round(st["inferMsSum"] / max(1, st["inferCount"]), 2)
         return {
             "runKey": self.run_key,
+            "trial": self.trial,
+            "bindingId": self.binding,
             "pipelineId": self.pipeline_id,
             "versionId": self.version_id,
             "cameraId": self.camera_id,
@@ -129,10 +138,14 @@ def get_session(run_key: str) -> PipelineSession | None:
         return _sessions.get(run_key)
 
 
-def get_session_for_camera(camera_id: int) -> PipelineSession | None:
+def get_session_for_camera(camera_id: int, run_key=None) -> PipelineSession | None:
     with _sessions_lock:
         for s in _sessions.values():
-            if s.running and int(s.camera_id) == int(camera_id):
+            if (
+                s.running
+                and int(s.camera_id) == int(camera_id)
+                and (s.run_key == run_key if run_key else not s.trial)
+            ):
                 return s
     return None
 
@@ -194,24 +207,40 @@ def _resolve_model_path(app, model_id: int | None, model_key: str | None) -> tup
             m = AiModel.query.filter_by(model_key=model_key, status="0").filter(
                 AiModel.file_path.isnot(None)
             ).first()
-        if m is None:
-            for key in ("yolo26n", "yolo11n", "yolov8n"):
-                m = AiModel.query.filter_by(model_key=key, status="0").filter(
-                    AiModel.file_path.isnot(None)
-                ).first()
-                if m:
-                    break
-        if m is None:
-            m = (
-                AiModel.query.filter_by(task="object-detection", status="0")
-                .filter(AiModel.file_path.isnot(None))
-                .order_by(AiModel.id.asc())
-                .first()
-            )
-        if m is None:
-            raise ValueError("未找到可用的目标检测模型，请先在模型管理拉取 YOLO 权重")
+        if not m or m.status != "0" or (model_id and int(m.id) != model_id):
+            raise ValueError(f"指定检测模型不可用: {model_id or model_key or '请先选择模型'}")
         _lib, path = _resolve_detect_runtime(m)
         return path, m.model_key
+
+
+def prepare_graph(app, norm, pinned=None):
+    models = {}
+    for key in norm["detectIds"]:
+        cfg = norm["nodes"][key]["config"]
+        if cfg.get("releaseId"):
+            if not pinned or key not in pinned:
+                raise ValueError("版本模型请从项目部署页选择并试运行")
+            models[key] = pinned[key]
+        else:
+            models[key] = _resolve_model_path(
+                app, int(cfg["modelId"]) if cfg.get("modelId") else None, cfg.get("modelKey")
+            )
+    return Graph(norm, models)
+
+
+def _register(sess):
+    with _sessions_lock:
+        if sess.run_key in _sessions:
+            raise ValueError("运行标识重复")
+        for old in _sessions.values():
+            if old.running and (old.pipeline_id, old.camera_id, old.trial) == (
+                sess.pipeline_id,
+                sess.camera_id,
+                sess.trial,
+            ):
+                raise ValueError("该应用在此相机已运行，请查看现有实例或先停止")
+        sess.running = True
+        _sessions[sess.run_key] = sess
 
 
 def start_run(
@@ -223,6 +252,9 @@ def start_run(
     run_key: str | None = None,
     phase: int | None = None,
     executor_mode: str = "inprocess",
+    trial=False,
+    binding=None,
+    pinned=None,
 ) -> PipelineSession:
     if phase is None:
         phase = max(1, dag_required_phase(dag))
@@ -238,18 +270,8 @@ def start_run(
         )
 
     camera_id = int(norm["cameraId"])
-    det_id = norm["detectIds"][0]
-    det_cfg = norm["nodes"][det_id]["config"]
-    conf = float(det_cfg.get("conf") or 0.35)
-    sample_fps = float(det_cfg.get("sampleFps") or 4.0)
-    model_id = det_cfg.get("modelId")
-    model_key = det_cfg.get("modelKey")
-    abs_path, resolved_key = _resolve_model_path(
-        app,
-        int(model_id) if model_id not in (None, "") else None,
-        str(model_key) if model_key else None,
-    )
-
+    graph = prepare_graph(app, norm, pinned)
+    sample_fps = max(norm["nodes"][k]["config"].get("sampleFps", 4) for k in graph.models)
     from models.camera import Camera
 
     with app.app_context():
@@ -273,25 +295,17 @@ def start_run(
             alert_region = cfg.get("region")
         if cfg.get("line"):
             alert_line = cfg.get("line")
+    for key in norm["order"]:
+        entry = norm["nodes"][key]
+        if entry["type"] == "detect.yolo" and entry["config"].get("cameraRegion"):
+            draw_region = True
+            alert_region = entry["config"]["cameraRegion"]
+        if entry["type"] == "logic.roi" and entry["config"].get("show", True):
+            draw_region = True
+            alert_region = entry["config"]["region"]
     for oid in norm.get("overlayIds") or []:
         if norm["nodes"][oid]["config"].get("drawRegion"):
             draw_region = True
-
-    tracker = None
-    association_conf = None
-    if norm.get("trackIds"):
-        from services.mtmc_local_track import ASSOCIATION_CONF, create_local_tracker, bytetrack_available
-
-        tcfg = norm["nodes"][norm["trackIds"][0]]["config"]
-        backend = "bytetrack" if bytetrack_available() else "iou"
-        if backend == "bytetrack":
-            association_conf = min(conf, ASSOCIATION_CONF)
-        tracker = create_local_tracker(
-            backend,
-            iou_thresh=float(tcfg.get("iouThresh") or 0.3),
-            max_age=int(tcfg.get("maxAge") or 30),
-            track_activation_threshold=max(0.25, conf),
-        )
 
     rk = (run_key or f"plrun_{uuid.uuid4().hex[:12]}").strip()
     sess = PipelineSession(
@@ -300,13 +314,13 @@ def start_run(
         version_id=version_id,
         camera_id=camera_id,
         dag_norm=norm,
-        model_abs_path=abs_path,
-        model_key=resolved_key,
-        conf=conf,
+        model_abs_path="",
+        model_key=None,
+        graph=graph,
+        trial=trial,
+        binding=binding,
         sample_fps=max(0.5, min(sample_fps, 15.0)),
         app=app,
-        _tracker=tracker,
-        _association_conf=association_conf,
         _alert_region=alert_region,
         _alert_line=alert_line,
         _draw_region=draw_region,
@@ -314,20 +328,19 @@ def start_run(
     sess.executor_mode = executor_mode or "inprocess"
     sess.stats["mode"] = "classic"
 
-    with _sessions_lock:
-        for old in list(_sessions.values()):
-            if old.running and old.camera_id == camera_id:
-                _stop_session_unlocked(old)
-        _sessions[rk] = sess
-
-    sess.running = True
+    _register(sess)
     sess._thread = threading.Thread(
         target=_worker_loop,
         args=(sess, source_type, source, width, fps),
         name=f"pipeline-{rk}",
         daemon=True,
     )
-    sess._thread.start()
+    try:
+        sess._thread.start()
+    except Exception:
+        sess.running = False
+        graph.close()
+        raise
     return sess
 
 
@@ -375,24 +388,22 @@ def _start_mtmc_run(
     sess._mtmc_owned = owned
     sess.stats["mtmcSessionId"] = sess._mtmc_session_id
 
-    with _sessions_lock:
-        for old in list(_sessions.values()):
-            if old.running and old.camera_id == camera_id and old.stats.get("mode") == "mtmc":
-                _stop_session_unlocked(old)
-        _sessions[rk] = sess
-
-    sess.running = True
-    sess._thread = spawn_mtmc_bridge(sess, mtmc_sess, _dispatch_event_sinks)
+    try:
+        _register(sess)
+        sess._thread = spawn_mtmc_bridge(sess, mtmc_sess, _dispatch_event_sinks)
+    except Exception:
+        _stop_session_unlocked(sess)
+        raise
     return sess
 
 
 def stop_run(run_key: str) -> bool:
     with _sessions_lock:
         sess = _sessions.get(run_key)
-        if not sess:
-            return False
-        _stop_session_unlocked(sess)
-        return True
+    if not sess:
+        return False
+    _stop_session_unlocked(sess)
+    return True
 
 
 def _stop_session_unlocked(sess: PipelineSession):
@@ -466,13 +477,19 @@ def _persist_alert_event(app, sess: PipelineSession, rule, title, message, detai
             message=message,
             source_type="pipeline",
             source_key=f"pipeline:{sess.run_key}:cam:{sess.camera_id}",
-            payload_json=json.dumps({
-                "detail": detail,
-                "pipelineId": sess.pipeline_id,
-                "runKey": sess.run_key,
-                "cameraId": sess.camera_id,
-                "frameSeq": sess.frame_seq,
-            }, ensure_ascii=False, default=str),
+            payload_json=json.dumps(
+                {
+                    "detail": detail,
+                    "pipelineId": sess.pipeline_id,
+                    "versionId": sess.version_id,
+                    "bindingId": sess.binding,
+                    "runKey": sess.run_key,
+                    "cameraId": sess.camera_id,
+                    "frameSeq": sess.frame_seq,
+                },
+                ensure_ascii=False,
+                default=str,
+            ),
         )
         db.session.add(ev)
         db.session.commit()
@@ -489,7 +506,6 @@ def _run_alerts(sess: PipelineSession, dets: list[dict], img_shape) -> list[dict
     h, w = img_shape[:2]
     events: list[dict] = []
     app = sess.app
-    has_db_sink = bool(sess.dag_norm.get("dbIds"))
     for aid in alert_ids:
         cfg = sess.dag_norm["nodes"][aid]["config"]
         rules = _load_alert_rules(app, cfg)
@@ -499,16 +515,11 @@ def _run_alerts(sess: PipelineSession, dets: list[dict], img_shape) -> list[dict
         line = cfg.get("line") or sess._alert_line
         region_px = _region_to_pixels(region, w, h) if region else None
         line_px = _region_to_pixels(line, w, h) if line else None
-        persist = bool(cfg.get("persist")) or has_db_sink
-
-        def _persist(rule, title, message, detail, _sess=sess):
-            return _persist_alert_event(app, _sess, rule, title, message, detail)
-
         triggered = evaluate_rules(
             rules,
             dets,
-            source_key=f"pipeline:{sess.run_key}:cam:{sess.camera_id}",
-            persist_event=_persist if persist else None,
+            source_key=f"pipeline:{sess.run_key}:cam:{sess.camera_id}:{aid}",
+            persist_event=None,  # Only write events that reach the selected output after any VLM gate.
             frame_width=float(w),
             frame_height=float(h),
             region=region_px,
@@ -740,6 +751,104 @@ def _update_stall_state(sess: PipelineSession, now: float, got_frame: bool):
         sess.error = "source stalled / reconnecting"
 
 
+def _tick(sess, jpeg, img, now, detect, debug=False):
+    graph = sess.graph
+    norm = graph.norm
+    events = []
+    # Never promote a partially processed trial frame into live output.
+    preview = debug or sess.trial
+    requested = set()
+    persisted = set()
+
+    def record(node, key, items):
+        from types import SimpleNamespace
+
+        direct_db = any(d in norm["dbIds"] for d in norm["outAdj"][key])
+        for event in items:
+            eid = event["eventId"]
+            if (
+                preview
+                or sess.trial
+                or sess._stop.is_set()
+                or eid in persisted
+                or not (direct_db or eid in requested)
+            ):
+                continue
+            item = event["payload"]
+            rule = SimpleNamespace(
+                id=item.get("ruleId"),
+                rule_key=item.get("ruleKey"),
+                name=item.get("ruleName"),
+                severity=item.get("severity"),
+            )
+            row = _persist_alert_event(sess.app, node, rule, item["title"], item["message"], item["detail"])
+            item.update(eventId=row["id"], createTime=row.get("createTime"))
+            persisted.add(eid)
+
+    def visit(key, kind, p):
+        cfg = norm["nodes"][key]["config"]
+        node = copy.copy(sess)
+        node.dag_norm = dict(norm)
+        node.frame_seq = getattr(sess, "_processing_seq", sess.frame_seq)
+        if kind == "track.bytetrack":
+            state = graph.state[key]
+            upstream = norm["parents"][key]
+            conf = max(norm["nodes"][n]["config"].get("conf", 0.35) for n in upstream)
+            if "tracker" not in state:
+                from services.mtmc_local_track import create_local_tracker, bytetrack_available
+
+                state["tracker"] = create_local_tracker(
+                    "bytetrack" if bytetrack_available() else "iou",
+                    iou_thresh=float(cfg.get("iouThresh", 0.3)),
+                    max_age=int(cfg.get("maxAge", 30)),
+                    track_activation_threshold=float(cfg.get("activation", conf)),
+                )
+            node._tracker = state["tracker"]
+            node.conf = float(cfg.get("activation", conf))
+            tracked = _apply_tracking(node, p.boxes)
+            p.boxes = [dict(b, detectionId=f"{key}-{b['trackId']}") for b in tracked]
+        elif kind == "logic.alert" and not debug and not sess._stop.is_set():
+            node.dag_norm["alertIds"] = [key]
+            node._alert_region = cfg.get("region")
+            node._alert_line = cfg.get("line")
+            p.events = _run_alerts(node, p.boxes, img.shape)
+            gated = any(d in norm["vlmGateIds"] for d in norm["outAdj"][key])
+            if cfg.get("persist"):
+                requested.update(event["eventId"] for event in p.events)
+            if not gated or preview:
+                record(node, key, p.events)
+                events.extend(p.events)
+            elif any(d in norm["dbIds"] for d in norm["outAdj"][key]):
+                # Explicit parallel, ungated DB branch.
+                record(node, key, p.events)
+        elif kind == "logic.vlm_gate" and not preview and not sess.trial and not sess._stop.is_set():
+            node.dag_norm["vlmGateIds"] = [key]
+            p.events = _run_vlm_gate(node, p.events, img, p.boxes)
+            sess.last_events = node.last_events
+            record(node, key, p.events)
+            events.extend(p.events)
+        elif (
+            kind in ("sink.webhook", "sink.mqtt")
+            and not preview
+            and not sess.trial
+            and not sess._stop.is_set()
+        ):
+            node.dag_norm["webhookIds"] = [key] if kind == "sink.webhook" else []
+            node.dag_norm["mqttIds"] = [key] if kind == "sink.mqtt" else []
+            _dispatch_event_sinks(node, p.events)
+        return p
+
+    dets = graph.tick(jpeg, img, now, detect, visit)
+    sess.stats["nodes"] = graph.metrics
+    sess.stats["results"] = {
+        k: dict(boxes=p.boxes[:100], count=len(p.boxes), ready=p.ready)
+        for k, p in graph.outputs.items()
+        if norm["nodes"][k]["type"] == "logic.result"
+    }
+    sess.last_events = (sess.last_events + events)[-50:]
+    return dets, events
+
+
 def _worker_loop(sess: PipelineSession, source_type: str, source: str, width: int, fps: int):
     from services.camera_stream import ensure_shared_hub
     from inference import detect_image
@@ -760,6 +869,18 @@ def _worker_loop(sess: PipelineSession, source_type: str, source: str, width: in
         sess._last_frame_at = time.time()
 
         while not sess._stop.is_set():
+            if sess.binding and time.monotonic() >= sess.permission_check_at:
+                from models.project import Binding
+                from extensions import db
+                from services.releases import require
+
+                with sess.app.app_context():
+                    binding = db.session.get(Binding, sess.binding)
+                    for key in sess.graph.models:
+                        require(
+                            binding.project, sess.dag_norm["nodes"][key]["config"]["releaseId"], kind="model"
+                        )
+                sess.permission_check_at = time.monotonic() + 5
             jpeg, seq = hub.get_latest()
             now = time.time()
             if not jpeg or seq == last_seq:
@@ -775,35 +896,21 @@ def _worker_loop(sess: PipelineSession, source_type: str, source: str, width: in
             last_seq = seq
 
             t0 = time.time()
-            try:
-                result = detect_image(
-                    sess.model_abs_path,
-                    jpeg,
-                    conf=sess._association_conf if sess._association_conf is not None else sess.conf,
-                    draw=False,
-                    model_key=sess.model_key,
-                )
-            except Exception as e:  # noqa: BLE001
-                sess.error = str(e)
-                log.warning("pipeline detect failed %s: %s", sess.run_key, e)
-                time.sleep(0.5)
-                continue
-
-            infer_ms = (time.time() - t0) * 1000.0
-            dets = result.get("detections") or []
-            dets = _apply_tracking(sess, dets)
-
-            arr = np.frombuffer(jpeg, np.uint8)
-            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
             if img is None:
                 continue
-
-            events = _run_alerts(sess, dets, img.shape)
-            if events:
-                events = _run_vlm_gate(sess, events, img, dets)
-            if events:
-                sess.last_events = (sess.last_events + events)[-50:]
-                _dispatch_event_sinks(sess, events)
+            sess._processing_seq = seq
+            try:
+                dets, events = _tick(sess, jpeg, img, now, detect_image)
+            except Exception as e:
+                sess.error = str(e)
+                log.warning("pipeline %s failed: %s", sess.run_key, e)
+                time.sleep(0.5)
+                continue
+            if sess._stop.is_set():
+                break
+            infer_ms = (time.time() - t0) * 1000
+            sess.original_jpeg = jpeg
 
             plotted = _draw_overlay(
                 img, dets,
@@ -848,6 +955,11 @@ def _worker_loop(sess: PipelineSession, source_type: str, source: str, width: in
         log.exception("pipeline worker crashed %s", sess.run_key)
     finally:
         sess.running = False
+        sess.graph.close()
+        sess.graph.outputs = {}
+        sess.graph = None
+        sess.overlay_jpeg = None
+        sess.original_jpeg = None
         if hub is not None:
             with hub._cond:
                 hub.clients = max(0, hub.clients - 1)

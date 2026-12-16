@@ -6,6 +6,8 @@ import time
 import uuid
 from typing import Any
 
+from services.pipeline_graph import PLUGINS, check_graph
+
 NODE_TYPES: dict[str, dict[str, Any]] = {
     "source.rtsp": {
         "category": "source",
@@ -99,13 +101,33 @@ NODE_TYPES: dict[str, dict[str, Any]] = {
     },
 }
 
+
+for _name, (_label, _description, _fields) in PLUGINS.items():
+    NODE_TYPES[_name] = dict(
+        category="logic",
+        label=_label,
+        description=_description,
+        fields=_fields,
+        requiredConfig=[],
+        portsIn=["frame"],
+        portsOut=["frame"],
+        phase=1,
+        color="#7354bc",
+    )
+
 PHASE0_EXECUTABLE = frozenset({"source.rtsp", "detect.yolo", "sink.overlay"})
-PHASE1_EXECUTABLE = PHASE0_EXECUTABLE | frozenset({
-    "track.bytetrack",
-    "logic.alert",
-    "sink.db",
-    "sink.webhook",
-})
+PHASE1_EXECUTABLE = (
+    PHASE0_EXECUTABLE
+    | frozenset(PLUGINS)
+    | frozenset(
+        {
+            "track.bytetrack",
+            "logic.alert",
+            "sink.db",
+            "sink.webhook",
+        }
+    )
+)
 PHASE2_EXECUTABLE = PHASE1_EXECUTABLE | frozenset({
     "sink.mqtt",
     "logic.vlm_gate",
@@ -273,6 +295,7 @@ def validate_dag(dag: dict, *, phase0_only: bool | None = None, phase: int | Non
         out_adj[a].append(b)
 
     order = topological_order(by_id, out_adj)
+    parents, levels = check_graph(by_id, edges, order)
     mtmc_ids = [nid for nid, n in by_id.items() if n["type"] == "composite.mtmc"]
     sources = [nid for nid, n in by_id.items() if n["type"].startswith("source.")]
     overlays = [nid for nid, n in by_id.items() if n["type"] == "sink.overlay"]
@@ -308,8 +331,15 @@ def validate_dag(dag: dict, *, phase0_only: bool | None = None, phase: int | Non
     else:
         if len(sources) != 1:
             raise ValueError(f"要求恰好 1 个 source 节点，当前 {len(sources)} 个")
-        if not overlays:
-            raise ValueError("要求至少 1 个 sink.overlay")
+        outputs = (
+            overlays
+            + db_ids
+            + webhook_ids
+            + mqtt_ids
+            + [nid for nid, n in by_id.items() if n["type"] == "logic.result"]
+        )
+        if not outputs:
+            raise ValueError("请添加画面、结果或事件输出")
         if not detects:
             raise ValueError("要求至少 1 个 detect.yolo")
         reachable = set()
@@ -320,8 +350,8 @@ def validate_dag(dag: dict, *, phase0_only: bool | None = None, phase: int | Non
                 continue
             reachable.add(cur)
             stack.extend(out_adj.get(cur) or [])
-        if not any(o in reachable for o in overlays):
-            raise ValueError("source 无法沿边到达 sink.overlay")
+        if not any(o in reachable for o in outputs):
+            raise ValueError("输入源无法到达输出节点")
         camera_id = int(by_id[sources[0]]["config"]["cameraId"])
         source_id = sources[0]
 
@@ -330,6 +360,8 @@ def validate_dag(dag: dict, *, phase0_only: bool | None = None, phase: int | Non
         "edges": edges,
         "outAdj": out_adj,
         "order": order,
+        "parents": parents,
+        "levels": levels,
         "sourceId": source_id,
         "detectIds": detects,
         "overlayIds": overlays,
@@ -341,7 +373,9 @@ def validate_dag(dag: dict, *, phase0_only: bool | None = None, phase: int | Non
         "dbIds": db_ids,
         "mqttIds": mqtt_ids,
         "cameraId": camera_id,
-        "cameraIds": _parse_camera_ids(by_id[mtmc_ids[0]]["config"].get("cameraIds")) if mtmc_ids else [camera_id],
+        "cameraIds": _parse_camera_ids(by_id[mtmc_ids[0]]["config"].get("cameraIds"))
+        if mtmc_ids
+        else [camera_id],
         "phase": phase,
         "mode": "mtmc" if mtmc_ids else "classic",
     }
@@ -675,9 +709,42 @@ def template_mtmc_composite(
     }
 
 
+def ship_template(camera_id):
+    specs = [
+        ("camera", "source.rtsp", 0, 140, dict(cameraId=camera_id)),
+        ("ship", "detect.yolo", 240, 20, dict(conf=0.35, sampleFps=4)),
+        ("roi", "logic.roi", 480, 20, dict(region=[[0, 0], [1, 0], [1, 1], [0, 1]], coverage=0.5)),
+        ("crop", "logic.crop", 720, 20, dict(limit=8, padding=0.1)),
+        ("detail", "detect.yolo", 960, 20, dict(conf=0.35, sampleFps=4)),
+        ("full", "detect.yolo", 720, 270, dict(conf=0.35, sampleFps=4)),
+        ("match", "logic.join", 1200, 140, dict(mode="and")),
+        ("alert", "logic.alert", 1440, 140, dict(persist=True)),
+        ("overlay", "sink.overlay", 1680, 20, {}),
+        ("db", "sink.db", 1680, 270, {}),
+    ]
+    return dict(
+        name="船上烟火复核",
+        version=1,
+        nodes=[dict(id=k, type=t, position=dict(x=x, y=y), config=c) for k, t, x, y, c in specs],
+        edges=[
+            ["camera", "ship"],
+            ["ship", "roi"],
+            ["roi", "crop"],
+            ["crop", "detail"],
+            ["camera", "full"],
+            ["detail", "match"],
+            ["full", "match"],
+            ["match", "alert"],
+            ["alert", "overlay"],
+            ["alert", "db"],
+        ],
+    )
+
+
 def list_templates() -> list[dict]:
     return [
         {"id": "tpl_rtsp_yolo_overlay", "name": "基础检测叠加", "phase": 0, "builder": "phase0"},
+        {"id": "ship_review", "name": "船上烟火复核 · 双分支", "phase": 1, "builder": "ship_review"},
         {"id": "tpl_security_alert", "name": "安防检测告警", "phase": 1, "builder": "security"},
         {"id": "tpl_zone_intrusion", "name": "区域入侵", "phase": 1, "builder": "zone"},
         {"id": "tpl_vlm_gated_alert", "name": "VLM门控+MQTT", "phase": 2, "builder": "vlm"},
@@ -688,6 +755,8 @@ def list_templates() -> list[dict]:
 
 def build_template(template_id: str, **kwargs) -> dict:
     tid = (template_id or "").strip()
+    if tid == "ship_review":
+        return ship_template(int(kwargs.get("cameraId") or 1))
     if tid in ("tpl_rtsp_yolo_overlay", "phase0", "basic"):
         return example_phase0_dag(
             camera_id=int(kwargs.get("cameraId") or 1),

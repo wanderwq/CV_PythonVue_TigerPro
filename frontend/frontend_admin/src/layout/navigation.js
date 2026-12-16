@@ -59,6 +59,7 @@ export function buildNavigation(routers, canListModels) {
       take('/camera/wall', shortcuts[3]),
     ] },
     { name: '模型开发', items: [
+      train && { path: '/ai/projects', name: '项目中心', icon: 'FolderOpened' },
       group('models', '模型管理', 'Files', ['/ai/model', '/ai/model/convert']),
       ...(train ? training.map(m => ({ ...m, alias: train.name })) : []),
     ] },

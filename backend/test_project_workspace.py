@@ -1,0 +1,382 @@
+"""Offline checks only. No server, weights, cameras or real inference required."""
+
+import importlib.util
+from pathlib import Path
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+from flask import Flask, g
+from flask_jwt_extended import create_access_token
+from werkzeug.exceptions import Forbidden
+
+from extensions import db, jwt
+from models.project import Release
+from models.training import TrainingDataset, TrainingJob
+from services import pipeline_runtime as rt
+from services import releases
+from services.pipeline_graph import Graph, Packet, join
+from services.pipeline_schema import build_template, list_templates, validate_dag
+
+
+@pytest.fixture
+def workspace(tmp_path, monkeypatch):
+    app = Flask(__name__)
+    app.config.update(
+        SQLALCHEMY_DATABASE_URI="sqlite://",
+        JWT_SECRET_KEY="test-only" * 5,
+        UPLOAD_FOLDER=str(tmp_path / "uploads"),
+        TESTING=True,
+    )
+    jwt.init_app(app)
+    db.init_app(app)
+    spec = importlib.util.spec_from_file_location("project_api", Path(__file__).parent / "routes/projects.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    app.register_blueprint(module.project_bp)
+    import sys
+
+    monkeypatch.setitem(sys.modules, "routes.projects", module)
+    for name in ("training", "pipeline"):
+        route_spec = importlib.util.spec_from_file_location(
+            name + "_api", Path(__file__).parent / "routes" / (name + ".py")
+        )
+        api = importlib.util.module_from_spec(route_spec)
+        route_spec.loader.exec_module(api)
+        app.register_blueprint(getattr(api, name + "_bp"))
+    monkeypatch.setattr("security.has_perm", lambda *a: True)
+    monkeypatch.setattr(module, "current_context", lambda u: None)
+    user = SimpleNamespace(id=1, is_admin=True)
+
+    @app.before_request
+    def set_user():
+        g.current_user = user
+
+    with app.app_context():
+        db.create_all()
+        client = app.test_client()
+        client.environ_base["HTTP_AUTHORIZATION"] = "Bearer " + create_access_token(identity="1")
+        for name in ("River", "Other", "Third"):
+            assert client.post("/api/ai/projects", json=dict(name=name)).status_code == 200
+        ds = TrainingDataset(
+            name="ships", format="yolo", yaml_path="datasets/1/yolo/data.yaml", status="ready"
+        )
+        ds.set_class_list(["ship"])
+        db.session.add(ds)
+        db.session.commit()
+        folder = tmp_path / "uploads/datasets/1/yolo"
+        for i, split in enumerate(["train", "val", "test"]):
+            for tree in ("images", "labels"):
+                (folder / tree / split).mkdir(parents=True)
+            cv2.imwrite(str(folder / f"images/{split}/{i}.jpg"), np.full((24, 24, 3), i * 50, dtype=np.uint8))
+            (folder / f"labels/{split}/{i}.txt").write_text("0 .5 .5 .5 .5")
+        yield client, folder, user
+        db.session.remove()
+
+
+def test_freeze_fork_train(workspace):
+    client, folder, user = workspace
+
+    def call(path, **data):
+        res = client.post("/api/ai/projects/1/" + path, json=data)
+        assert res.status_code == 200, res.get_json()
+        return res.get_json()["data"]
+
+    a = call("data", datasetId=1)
+    assert a["info"]["counts"] == dict(train=1, val=1, test=1)
+    frozen = db.session.get(Release, a["id"])
+    (folder / "labels/train/0.txt").write_text("broken")
+    assert releases.verify(frozen).is_file()
+    did = call("fork/1")["datasetId"]
+    raw = folder.parent.parent / str(did) / "raw"
+    (raw / "labels/0.txt").write_text("0 .5 .5 .2 .2")
+    b = call("data", datasetId=did, parent=a["id"])
+    assert b["version"] == 2 and b["info"]["modified"] == 1
+    assert call("data", datasetId=did, parent=a["id"])["id"] == b["id"]
+    job = call("jobs", snapshotId=1)
+    assert job["status"] == "pending"
+    ds, _ = releases.job_inputs(db.session.get(TrainingJob, job["id"]))
+    assert Path(ds.yaml_path) == releases.root(frozen) / "data.yaml"
+    (releases.root(frozen) / "labels/train/0.txt").write_text("tamper")
+    with pytest.raises(ValueError):
+        releases.verify(frozen)
+
+
+def test_grant_chain(workspace):
+    client, folder, user = workspace
+    url = "/api/ai/projects/"
+    assert client.post(url + "1/data", json=dict(datasetId=1)).status_code == 200
+    assert (
+        client.post(url + "1/grant", json=dict(asset=1, target=2, rights=["use", "delegate"])).status_code
+        == 200
+    )
+    assert client.post(url + "2/grant", json=dict(asset=1, target=3, rights=["download"])).status_code == 403
+    assert client.post(url + "2/grant", json=dict(asset=1, target=3, rights=["use"])).status_code == 200
+    assert releases.require(3, 1)
+    assert client.get(url + "2/download/1").status_code == 403
+    assert client.post(url + "2/fork/1").status_code == 403
+    assert client.post(url + "1/revoke/1", json={}).status_code == 200
+    with pytest.raises(Forbidden):
+        releases.require(3, 1)
+    user.is_admin = False
+    user.id = 55
+    assert client.get(url + "1").status_code == 403
+
+
+def test_duplicate_across_splits(workspace):
+    client, folder, _ = workspace
+    (folder / "images/test/2.jpg").write_bytes((folder / "images/train/0.jpg").read_bytes())
+    assert client.post("/api/ai/projects/1/data", json=dict(datasetId=1)).status_code == 400
+    assert Release.query.count() == 0
+
+
+def test_connectivity_and_execution():
+    for row in list_templates():
+        validate_dag(build_template(row["id"]), phase=3)
+    dag = build_template("ship_review")
+    norm = validate_dag(dag, phase=3)
+    graph = Graph(norm, {k: (k, k) for k in norm["detectIds"]})
+    image = np.zeros((100, 100, 3), np.uint8)
+    jpeg = cv2.imencode(".jpg", image)[1].tobytes()
+    calls = []
+
+    def detect(path, data, **kwargs):
+        calls.append(path)
+        box = dict(ship=[10, 10, 60, 60], detail=[10, 10, 20, 20], full=[15, 15, 25, 25])[path]
+        return {"detections": [dict(bbox=box, confidence=0.9, className=path)]}
+
+    try:
+        dets = graph.tick(jpeg, image, 1, detect, lambda k, t, p: p)
+        assert sorted(calls) == ["detail", "full", "ship"]
+        assert dets[0]["bbox"] == [15, 15, 25, 25]
+        assert len(dets) == 1
+        assert graph.tick(jpeg, image, 1.01, detect, lambda k, t, p: p) == []
+        for key in norm["detectIds"]:
+            norm["nodes"][key]["config"]["cameraRegion"] = [[0.7, 0.7], [1, 0.7], [1, 1], [0.7, 1]]
+        assert not graph.tick(jpeg, image, 2, detect, lambda k, t, p: p)
+    finally:
+        graph.close()
+    dag["edges"].pop(0)
+    with pytest.raises(ValueError):
+        validate_dag(dag, phase=3)
+
+
+def test_scope_of_joins():
+    a = Packet([dict(bbox=[1, 1, 4, 4])])
+    b = Packet([dict(bbox=[6, 6, 8, 8])])
+    assert not join([a, b], "and").boxes
+    assert len(join([a, b], "and", "frame").boxes) == 2
+    assert not join([a, Packet()], "and", "frame").boxes
+    assert len(join([a, b], "or").boxes) == 2
+    assert not join([a, Packet(ready=False)], "and").ready
+
+
+def test_independent_camera_sessions(monkeypatch):
+    monkeypatch.setattr(rt, "_sessions", {})
+    a, b, c = [rt.PipelineSession(str(i), p, 1, 42, {}, "", None) for i, p in enumerate((1, 2, 2))]
+    rt._register(a)
+    rt._register(b)
+    with pytest.raises(ValueError):
+        rt._register(c)
+    rt.stop_run(a.run_key)
+    assert b.running and rt.get_session_for_camera(42) == b
+    assert rt.get_session_for_camera(42, a.run_key) is None
+
+
+def test_trial_rollout_failure_and_revert(workspace, monkeypatch):
+    import json
+
+    from models.camera import Camera
+    from models.pipeline import AiPipeline, AiPipelineVersion
+    from models.project import Activity, Binding
+    from services import project_deploy as deployment
+
+    client, folder, _ = workspace
+    weight = folder / "base.pt"
+    weight.write_bytes(b"mock weights")
+    a = releases.publish_weight(1, 1, weight, "model", None, {})
+    p = AiPipeline(name="project pipeline", current_version=2)
+    db.session.add_all([p, Camera(name="first", source="test"), Camera(name="second", source="test2")])
+    db.session.flush()
+    dag = build_template("basic")
+    dag.update(projectId=1)
+    dag["nodes"][1]["config"]["releaseId"] = a.id
+    for ver in [1, 2]:
+        db.session.add(AiPipelineVersion(pipeline_id=p.id, version=ver, dag_json=json.dumps(dag)))
+    db.session.commit()
+    monkeypatch.setattr(rt, "_sessions", {})
+    data = dict(action="check", version=1, cameras=[dict(cameraId=1), dict(cameraId=2, conf=0.5)])
+    with pytest.raises(ValueError, match="尚未通过"):
+        deployment.execute(1, data)
+    db.session.add(Activity(project=1, author=1, action="允许试运行", asset=a.id))
+    db.session.commit()
+
+    def full(plans):
+        raise ValueError("算力不足")
+
+    monkeypatch.setattr(deployment, "capacity", full)
+    with pytest.raises(ValueError, match="算力不足"):
+        deployment.execute(1, data)
+    assert not rt.list_sessions()
+    monkeypatch.setattr(deployment, "capacity", lambda plans: {})
+    fail = set()
+
+    def start(**kwargs):
+        cid = kwargs["dag"]["nodes"][0]["config"]["cameraId"]
+        s = rt.PipelineSession(
+            str(len(rt._sessions) + 1),
+            kwargs["pipeline_id"],
+            kwargs["version_id"],
+            cid,
+            {},
+            "",
+            None,
+            binding=kwargs["binding"],
+            trial=kwargs["trial"],
+        )
+        rt._register(s)
+        s.frame_seq = 10
+        s.stats["frames"] = 10
+        if cid in fail:
+            s.error = "offline"
+        return s
+
+    monkeypatch.setattr(rt, "start_run", start)
+    for version in [1, 2]:
+        data["version"] = version
+        data["digest"] = deployment.execute(1, data)["digest"]
+        trial = deployment.execute(1, dict(data, action="trial"))
+        key = trial["key"]
+        assert rt.get_session(key).trial
+        if version == 2:
+            assert rt.get_session_for_camera(1).version_id == 1
+            fail.add(2)
+        with pytest.raises(ValueError, match="重新预检"):
+            deployment.execute(
+                1, dict(data, action="publish", confirm=True, trialKey=key, cameras=data["cameras"][:1])
+            )
+        result = deployment.execute(1, dict(data, action="publish", confirm=True, trialKey=key))
+        assert rt.get_session_for_camera(1).version_id == version
+        assert rt.get_session_for_camera(2).version_id == 1
+    assert result["paused"] == 2
+    deployment.execute(1, dict(action="rollback", binding=Binding.query.filter_by(camera=1).one().id))
+    assert rt.get_session_for_camera(1).version_id == 1
+    assert len([s for s in rt.list_sessions() if s["running"]]) == 2
+
+
+def test_registration_and_held_out_comparison(workspace, monkeypatch):
+    import yaml
+
+    from services import training
+
+    client, folder, user = workspace
+    prefix = "/api/ai/projects/1/"
+    data = client.post(prefix + "data", json=dict(datasetId=1)).get_json()["data"]
+    plan = client.post(prefix + "jobs", json=dict(snapshotId=data["id"])).get_json()["data"]
+    job = db.session.get(TrainingJob, plan["id"])
+    job.status = "done"
+    job.output_weight_path = "best.pt"
+    (folder.parents[2] / "best.pt").write_bytes(b"test-weight")
+    model = releases.register_training_result(job)
+    assert model.info["snapshotId"] == data["id"] and model.info["job"] == job.id
+    assert releases.register_training_result(job).id == model.id
+
+    def validate(path, spec, device):
+        assert yaml.safe_load(spec.read_text())["val"] == "images/test"
+        assert path.read_bytes() == b"test-weight"
+        return {"metric": 0.93}
+
+    monkeypatch.setattr(training, "validate_model", validate)
+    res = client.post(
+        prefix + "compare", data=dict(models=str(model.id), dataset=str(data["id"]), split="test")
+    )
+    assert res.status_code == 200
+    report = res.get_json()["data"]["report"]
+    assert (
+        client.post(
+            prefix + "review", json=dict(asset=model.id, report=report, reason="通过", approve=True)
+        ).status_code
+        == 200
+    )
+
+
+def test_trial_isolation_and_gated_database(monkeypatch):
+    dag = build_template("vlm")
+    dag["nodes"] = [n for n in dag["nodes"] if n["id"] != "n_trk"]
+    dag["edges"] = [["n_det", "n_alert"]] + [e for e in dag["edges"] if "n_trk" not in e]
+    norm = validate_dag(dag, phase=3)
+    graph = Graph(norm, {"n_det": ("stub", "stub")})
+    sess = rt.PipelineSession("test", 1, 1, 42, norm, "", None, graph=graph, trial=True)
+    calls = []
+
+    def trigger(*args):
+        return [dict(type="alert.fired", eventId="test", payload=dict(title="test", message="", detail={}))]
+
+    def persist(*args):
+        calls.append("db")
+        return dict(id=1)
+
+    monkeypatch.setattr(rt, "_run_alerts", trigger)
+    monkeypatch.setattr(rt, "_persist_alert_event", persist)
+    monkeypatch.setattr(rt, "_dispatch_event_sinks", lambda s, e: calls.extend(["notify"] * len(e)))
+    monkeypatch.setattr(rt, "_vlm_confirm_event", lambda *args: "reject")
+
+    def tick(t):
+        return rt._tick(sess, b"", np.zeros((16, 16, 3), np.uint8), t, lambda *a, **k: dict(detections=[]))
+
+    try:
+        assert tick(1)[1] and calls == []
+        sess.trial = False
+        assert not tick(2)[1] and calls == []
+        monkeypatch.setattr(rt, "_vlm_confirm_event", lambda *args: "confirm")
+        assert tick(3)[1] and calls == ["db", "notify"]
+    finally:
+        graph.close()
+
+
+def test_project_drafts_are_private(workspace):
+    client, folder, user = workspace
+    url = "/api/ai/training/datasets"
+    data = client.post(url, json=dict(name="project-only", projectId=1, format="yolo"))
+    assert data.status_code == 200
+    did = data.get_json()["data"]["id"]
+    assert client.get(url + "?projectId=1").get_json()["data"]["total"] == 1
+    assert client.get(url + "?projectId=2").get_json()["data"]["total"] == 0
+    assert client.post("/api/ai/projects/2/data", json=dict(datasetId=did)).status_code == 403
+    user.id = 2
+    user.is_admin = False
+    assert client.get(url).get_json()["data"]["total"] == 1
+    assert client.get(url + "/" + str(did)).status_code == 403
+    assert client.get(url + "/1").status_code == 200
+    assert client.options(url + "/" + str(did)).status_code == 200
+
+
+def test_project_pipeline_versions_and_access(workspace):
+    client, folder, user = workspace
+    path = folder / "model.pt"
+    path.write_bytes(b"test")
+    model = releases.publish_weight(1, 1, path, "ship", None, {})
+    dag = build_template("basic")
+    dag["projectId"] = 1
+    url = "/api/ai/pipeline"
+
+    def save():
+        return client.post(url, json=dict(name="river", dag=dag))
+
+    assert save().status_code == 400
+    for node in dag["nodes"]:
+        if node["type"] == "detect.yolo":
+            node["config"]["releaseId"] = model.id
+    result = save()
+    assert result.status_code == 200, result.get_json()
+    url += "/" + str(result.get_json()["data"]["id"])
+    assert client.post(url + "/start").status_code == 400
+    assert client.put(url, json=dict(dag=dag)).status_code == 200
+    assert len(client.get(url + "/versions").get_json()["data"]) == 2
+    assert len(client.get("/api/ai/projects/1/applications").get_json()["data"]["versions"]) == 2
+    assert client.delete(url).status_code == 400
+    user.id = 2
+    user.is_admin = False
+    assert client.get(url).status_code == 403
+    assert client.get(url + "/versions").status_code == 403

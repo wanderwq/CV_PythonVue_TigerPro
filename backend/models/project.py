@@ -1,0 +1,71 @@
+"""Additive tables only. Legacy assets are never assigned to projects implicitly."""
+
+from datetime import datetime
+
+from extensions import db
+
+
+class Project(db.Model):
+    __tablename__ = "ai_project"
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(100), nullable=False)
+    owner = db.Column(db.Integer, nullable=False)
+    members = db.Column(db.JSON, nullable=False, default=list)
+    org = db.Column(db.Integer)
+    created = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class Release(db.Model):
+    __tablename__ = "ai_asset_release"
+    id = db.Column(db.Integer, primary_key=True)
+    project = db.Column(db.Integer, nullable=False, index=True)
+    kind = db.Column(db.String(16), nullable=False)
+    family = db.Column(db.String(100), nullable=False)
+    version = db.Column(db.Integer, nullable=False)
+    parent = db.Column(db.Integer)
+    source = db.Column(db.Integer)
+    digest = db.Column(db.String(64), nullable=False)
+    folder = db.Column(db.String(40), nullable=False)
+    info = db.Column(db.JSON, nullable=False)
+    author = db.Column(db.Integer)
+    created = db.Column(db.DateTime, default=datetime.utcnow)
+    __table_args__ = (
+        db.UniqueConstraint("project", "kind", "family", "version"),
+        db.UniqueConstraint("project", "kind", "family", "digest"),
+    )
+
+
+class Grant(db.Model):
+    __tablename__ = "ai_release_grant"
+    id = db.Column(db.Integer, primary_key=True)
+    asset = db.Column(db.Integer, nullable=False, index=True)
+    issuer = db.Column(db.Integer, nullable=False)
+    target = db.Column(db.Integer, nullable=False, index=True)
+    parent = db.Column(db.Integer)
+    rights = db.Column(db.JSON, nullable=False)
+    expires = db.Column(db.DateTime, nullable=False)
+    revoked = db.Column(db.Boolean, default=False)
+    author = db.Column(db.Integer)
+
+
+class Activity(db.Model):
+    __tablename__ = "ai_project_activity"
+    id = db.Column(db.Integer, primary_key=True)
+    project = db.Column(db.Integer, nullable=False, index=True)
+    action = db.Column(db.String(32), nullable=False)
+    author = db.Column(db.Integer, nullable=False)
+    asset = db.Column(db.Integer, index=True)
+    info = db.Column(db.JSON, nullable=False, default=dict)
+    created = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class Binding(db.Model):
+    __tablename__ = "ai_camera_binding"
+    id = db.Column(db.Integer, primary_key=True)
+    project = db.Column(db.Integer, nullable=False, index=True)
+    pipeline = db.Column(db.Integer, nullable=False)
+    camera = db.Column(db.Integer, nullable=False)
+    active = db.Column(db.JSON)
+    previous = db.Column(db.JSON)
+    candidate = db.Column(db.JSON)
+    __table_args__ = (db.UniqueConstraint("pipeline", "camera"),)

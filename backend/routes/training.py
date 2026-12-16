@@ -11,7 +11,8 @@ from werkzeug.utils import secure_filename
 from extensions import db
 from models.training import TrainingDataset, TrainingJob
 from services import image_detection
-from security import permission_required
+from security import permission_required, login_required
+from services.releases import job_inputs
 from services.training import (
     build_yolo_dataset,
     build_dataset_unified,
@@ -52,6 +53,43 @@ from services.dataset_convert import get_convert_types, run_convert
 from services import admin_jobs
 
 training_bp = Blueprint("training", __name__, url_prefix="/api/ai/training")
+
+def _visible_projects():
+    from models.project import Project
+    from routes.projects import project_for
+    from werkzeug.exceptions import Forbidden
+
+    result = set()
+    for project in Project.query.all():
+        try:
+            project_for(project.id)
+        except Forbidden:
+            continue
+        result.add(project.id)
+    return result
+
+
+@training_bp.before_request
+def project_guard():
+    if request.method != "OPTIONS" and request.view_args:
+        return _check_project_access()
+
+
+@login_required
+def _check_project_access():
+    from routes.projects import project_for
+
+    args = request.view_args or {}
+    if "jid" in args:
+        job = db.session.get(TrainingJob, args["jid"])
+        pid = job and job.hyperparams_dict().get("projectId")
+        if pid:
+            project_for(pid)
+    if "did" in args:
+        marker = _dataset_dir(args["did"]) / ".project"
+        if marker.exists():
+            project_for(int(marker.read_text()))
+
 
 _IMG_EXT = set(IMG_EXTENSIONS) | {".xml", ".txt", ".yaml", ".yml", ".zip"}
 _XML_EXT = {".xml"}
@@ -123,11 +161,23 @@ def list_datasets():
     size = int(request.args.get("pageSize", 10))
     name = request.args.get("name", "").strip()
     q = TrainingDataset.query
+    visible = _visible_projects()
+    projects = {
+        int(marker.parent.name): int(marker.read_text())
+        for marker in (_upload_root() / "datasets").glob("*/.project")
+        if marker.parent.name.isdigit()
+    }
+    hidden = [did for did, pid in projects.items() if pid not in visible]
+    if hidden:
+        q = q.filter(~TrainingDataset.id.in_(hidden))
+    if request.args.get("projectId"):
+        pid = request.args.get("projectId", type=int)
+        q = q.filter(TrainingDataset.id.in_([did for did, owner in projects.items() if owner == pid]))
     if name:
         q = q.filter(TrainingDataset.name.like(f"%{name}%"))
     total = q.count()
     rows = q.order_by(TrainingDataset.id.desc()).offset((page - 1) * size).limit(size).all()
-    return jsonify(code=0, data={"rows": [r.to_dict() for r in rows], "total": total})
+    return jsonify(code=0, data={"rows": [dict(r.to_dict(), projectId=projects.get(r.id)) for r in rows], "total": total})
 
 
 @training_bp.get("/datasets/<int:did>")
@@ -163,6 +213,11 @@ def create_dataset():
     elif not class_names and fmt not in ("yolo", "auto", "coco", "labelme", "import"):
         return jsonify(code=400, message="请至少填写一个类别名称（YOLO/COCO/LabelMe 可从标注文件推断）"), 400
 
+    project = None
+    if data.get("projectId") is not None:
+        from routes.projects import project_for
+        project = project_for(data["projectId"])
+
     ds = TrainingDataset(
         name=name,
         format=fmt,
@@ -178,6 +233,8 @@ def create_dataset():
     ds_root = _dataset_dir(ds.id)
     raw_dir = ds_root / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
+    if project:
+        (ds_root / ".project").write_text(str(project.id))
     ds.storage_path = str(raw_dir.relative_to(_upload_root())).replace("\\", "/")
     db.session.commit()
     return jsonify(code=0, message="创建成功", data=ds.to_dict())
@@ -865,6 +922,11 @@ def list_jobs():
     size = int(request.args.get("pageSize", 10))
     status = request.args.get("status", "").strip()
     q = TrainingJob.query
+    visible = _visible_projects()
+    candidates = TrainingJob.query.filter(TrainingJob.hyperparams.contains('"projectId"')).all()
+    hidden = [j.id for j in candidates if j.hyperparams_dict().get("projectId") not in visible]
+    if hidden:
+        q = q.filter(~TrainingJob.id.in_(hidden))
     if status:
         q = q.filter(TrainingJob.status == status)
     total = q.count()
@@ -930,6 +992,8 @@ def create_job():
     if not dataset_id:
         return jsonify(code=400, message="请选择数据集"), 400
     ds = TrainingDataset.query.get(dataset_id)
+    if (_dataset_dir(int(dataset_id)) / ".project").exists():
+        return jsonify(code=400, message="项目草稿须先发布版本，再到项目中心建任务"), 400
     if not ds or ds.status != "ready":
         return jsonify(code=400, message="数据集未就绪，请先构建"), 400
 
@@ -959,13 +1023,17 @@ def resume_job(jid):
     active = admin_jobs.state(job.worker_job_id) if job.worker_job_id else None
     if active and active["status"] in ("queued", "running"):
         return jsonify(code=409, message="原训练进程尚未退出，请稍后再试"), 409
-    if not job.dataset or job.dataset.status != "ready" or not job.dataset.yaml_path:
+    try:
+        dataset, _ = job_inputs(job)
+    except (ValueError, OSError) as exc:
+        return jsonify(code=400, message=str(exc)), 400
+    if not dataset or dataset.status != "ready" or not dataset.yaml_path:
         return jsonify(code=400, message="原数据集未就绪"), 400
     try:
         checkpoint, epoch = resume_checkpoint(job, _upload_root())
     except (ValueError, OSError) as exc:
         return jsonify(code=400, message=str(exc)), 400
-    yaml_path = _upload_root() / job.dataset.yaml_path
+    yaml_path = _upload_root() / dataset.yaml_path
     if not yaml_path.is_file() or yaml_path.stat().st_mtime_ns > checkpoint.stat().st_mtime_ns:
         return jsonify(code=400, message="原数据集已重新构建或不存在，不能直接续训"), 400
     data = request.get_json(silent=True) or {}
@@ -994,7 +1062,11 @@ def start_job(jid):
         return jsonify(code=400, message="任务正在训练中"), 400
     if job.status == "done":
         return jsonify(code=400, message="任务已完成，请新建任务"), 400
-    if not job.dataset or job.dataset.status != "ready" or not job.dataset.yaml_path:
+    try:
+        dataset, _ = job_inputs(job)
+    except (ValueError, OSError) as exc:
+        return jsonify(code=400, message=str(exc)), 400
+    if not dataset or dataset.status != "ready" or not dataset.yaml_path:
         return jsonify(code=400, message="数据集已修改或未就绪，请先重新构建"), 400
     if job.current_epoch or job.hyperparams_dict().get("resumeEpoch"):
         return jsonify(code=400, message="已有训练进度，请使用断点续训，避免覆盖原权重"), 400

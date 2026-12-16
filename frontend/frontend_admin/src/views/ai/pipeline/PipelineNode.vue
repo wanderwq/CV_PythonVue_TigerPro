@@ -113,7 +113,7 @@ const snapSides = ['top', 'right', 'bottom', 'left']
       </div>
       <div class="eva-node-text">
         <div class="eva-node-title">{{ label }}</div>
-        <div class="eva-node-type">{{ data.nodeType }}</div>
+        <div class="eva-node-type">{{ data.config?.releaseId ? '模型 #'+data.config.releaseId : data.config?.modelKey || data.config?.mode?.toUpperCase() || data.nodeType }}</div>
       </div>
     </div>
 

@@ -24,6 +24,7 @@ from .open_app_admin import open_app_bp
 from .portal import portal_bp
 from .mtmc import mtmc_bp
 from .defect import defect_bp
+from .projects import project_bp
 from .pipeline import pipeline_bp
 from .model_scenario import model_scenario_bp
 from .squat import squat_bp
@@ -35,6 +36,7 @@ all_blueprints = [auth_bp, user_bp, role_bp, dept_bp, job_bp, menu_bp, organizat
                   camera_bp, water_level_bp, training_bp, badminton_bp, face_bp, reid_bp, alert_bp,
                   table_recog_bp, vehicle_bp, absence_bp, handpose_bp, fall_bp, openapi_v1_bp, open_app_bp,
                   portal_bp, mtmc_bp, defect_bp, pipeline_bp]
+all_blueprints.append(project_bp)
 all_blueprints.append(model_scenario_bp)
 all_blueprints.append(squat_bp)
 all_blueprints.append(radar_bp)

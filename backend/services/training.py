@@ -564,7 +564,7 @@ def _is_standard_yolo_layout(source_dir: Path) -> bool:
 
 def _copy_roboflow_yolo_splits(source_dir: Path, yolo_dir: Path):
     """将 Roboflow 目录复制为标准 YOLO images/train|val + labels/train|val。"""
-    split_map = (("train", "train"), ("valid", "val"), ("val", "val"))
+    split_map = (("train", "train"), ("valid", "val"), ("val", "val"), ("test", "test"))
     copied = set()
     for src_split, dst_split in split_map:
         if dst_split in copied:
@@ -1127,7 +1127,11 @@ def is_allowed_import_path(path: Path, app_base_dir: Path):
         app_base_dir.resolve(),
         (app_base_dir / "uploads").resolve(),
     ]
-    return any(str(resolved).startswith(str(root)) for root in allowed_roots)
+    if ".ai-releases" in resolved.parts or any(
+        (p / ".project").exists() for p in [resolved, *resolved.parents]
+    ):
+        return False
+    return any(resolved.is_relative_to(root) for root in allowed_roots)
 
 
 def extract_zip_dataset(zip_path: Path, dest_dir: Path):
@@ -1349,7 +1353,7 @@ def build_from_native_yolo(source_dir: Path, yolo_dir: Path, class_names=None):
     else:
         # 复制标准 images/labels 结构
         for sub in ("images", "labels"):
-            for split in ("train", "val"):
+            for split in ("train", "val", "test"):
                 src = source_dir / sub / split
                 if src.exists():
                     dst = yolo_dir / sub / split
@@ -1788,7 +1792,7 @@ def run_training_worker(app, job_id):
     """后台训练线程。"""
     with app.app_context():
         from extensions import db
-        from models.training import TrainingJob, TrainingDataset
+        from models.training import TrainingJob
 
         job = TrainingJob.query.get(job_id)
         if not job:
@@ -1804,7 +1808,15 @@ def run_training_worker(app, job_id):
             clear_cancel(job_id, upload_root)
             return
 
-        ds = TrainingDataset.query.get(job.dataset_id)
+        from services.releases import job_inputs
+
+        try:
+            ds, parent_weight = job_inputs(job)
+        except Exception as exc:
+            job.status = "failed"
+            job.error_message = f"数据或基座版本校验失败: {exc}"
+            db.session.commit()
+            return
         if not ds or ds.status != "ready" or not ds.yaml_path:
             job.status = "failed"
             job.error_message = "数据集未就绪，请先构建数据集"
@@ -1930,7 +1942,11 @@ def run_training_worker(app, job_id):
                         raise ValueError("排队后断点轮次发生变化，已停止续训")
                     base_resolved = str(checkpoint)
                 else:
-                    base_resolved = resolve_base_model(job.base_model or "yolo11n.pt", upload_root)
+                    base_resolved = (
+                        str(parent_weight)
+                        if parent_weight
+                        else resolve_base_model(job.base_model or "yolo11n.pt", upload_root)
+                    )
             except ValueError as e:
                 job.status = "failed"
                 job.error_message = str(e)
@@ -2015,14 +2031,22 @@ def run_training_worker(app, job_id):
             db.session.commit()
             clear_cancel(job_id, upload_root)
             j = TrainingJob.query.get(job_id)
+            if j and j.status == "done" and j.hyperparams_dict().get("snapshotId"):
+                from services.releases import register_training_result
+
+                try:
+                    asset = register_training_result(j)
+                    _log(f"已登记候选模型版本 #{asset.id}")
+                except Exception as exc:
+                    db.session.rollback()
+                    _log(f"登记候选版本失败，可在项目中心重新登记: {exc}")
             _log(f"训练线程结束: status={j.status if j else 'unknown'}")
 
 
 def run_validate_worker(app, job_id):
     """后台验证线程：写入 logs/<job_id>/val.log，并返回 metrics。"""
     with app.app_context():
-        from extensions import db
-        from models.training import TrainingJob, TrainingDataset
+        from models.training import TrainingJob
 
         upload_root = Path(app.config["UPLOAD_FOLDER"])
         log_root = upload_root / "training" / "logs" / str(job_id)
@@ -2043,7 +2067,9 @@ def run_validate_worker(app, job_id):
         if not job.output_weight_path:
             _log("任务无训练权重，无法验证")
             return None
-        ds = TrainingDataset.query.get(job.dataset_id)
+        from services.releases import job_inputs
+
+        ds, _ = job_inputs(job)
         if not ds or not ds.yaml_path:
             _log("数据集 yaml 不可用")
             return None

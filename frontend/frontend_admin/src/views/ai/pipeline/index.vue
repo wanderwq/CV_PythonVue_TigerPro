@@ -4,21 +4,19 @@
       <div class="eva-topbar-left">
         <div class="eva-brand">EVA</div>
         <div class="eva-title-block">
-          <el-input
-            v-model="form.name"
-            class="eva-name-input"
-            placeholder="流水线名称"
-          />
-          <span class="eva-sub">视频分析流水编排 · Phase {{ graphPhase }}</span>
+          <el-input v-model="form.name" class="eva-name-input" placeholder="流水线名称" />
+          <span class="eva-sub"
+            >{{ projectId ? '项目 #' + projectId : '独立应用' }} ·
+            {{ editId ? '应用 #' + editId : '新草稿' }}</span
+          >
         </div>
       </div>
       <div class="eva-topbar-actions">
         <el-select v-model="templateId" placeholder="选择模板" style="width: 160px" @change="applyTemplate">
           <el-option v-for="t in templates" :key="t.id" :label="t.name" :value="t.id" />
         </el-select>
-        <el-button @click="compDialog = true">
-          <el-icon><Plus /></el-icon>添加组件
-        </el-button>
+        <el-button @click="newApp">另存为新应用</el-button>
+        <el-button v-if="projectId" @click="goDeploy">项目部署</el-button>
         <el-button @click="onValidate">校验</el-button>
         <el-button type="primary" v-permission="'ai:pipeline:edit'" :loading="busy" @click="onSave">
           {{ editId ? '保存新版本' : '保存' }}
@@ -34,6 +32,36 @@
     </el-tabs>
 
     <div v-show="mainTab === 'flow'" class="eva-body">
+      <aside class="eva-rail library">
+        <div class="rail-hd">插件库 <small>点击或拖入</small></div>
+        <el-input v-model="search" placeholder="搜索名称或用途" clearable />
+        <div class="categories">
+          <button
+            v-for="g in componentGroups"
+            :key="g.key"
+            :class="{ active: category === g.key }"
+            @click="() => {
+              category = g.key
+              search = ''
+            }"
+          >
+            {{ g.label }}
+          </button>
+        </div>
+        <button
+          v-for="nt in shownPlugins"
+          :key="nt.type"
+          class="plugin"
+          :style="{ '--tone': nt.color }"
+          draggable="true"
+          @dragstart="$event.dataTransfer.setData('application/vueflow', nt.type)"
+          @click="addComponent(nt.type)"
+        >
+          <b>{{ nt.label }}</b
+          ><small>{{ describe(nt) }}</small>
+        </button>
+        <el-empty v-if="!shownPlugins.length" description="无匹配插件" :image-size="36" />
+      </aside>
       <div
         ref="canvasRef"
         class="eva-canvas"
@@ -66,31 +94,280 @@
         </button>
       </div>
 
-      <aside class="eva-rail">
-        <div class="rail-hd">
-          <span>流水线列表</span>
-          <el-button link type="primary" @click="loadList">刷新</el-button>
-        </div>
-        <div
-          v-for="row in rows"
-          :key="row.id"
-          class="rail-card"
-          :class="{ active: editId === row.id }"
-          @click="onPick(row)"
-        >
-          <div class="rail-card-hd">
-            <strong>{{ row.name }}</strong>
-            <el-tag size="small" type="info">v{{ row.currentVersion }}</el-tag>
+      <aside class="eva-rail inspector">
+        <template v-if="selected">
+          <div class="rail-hd">
+            {{ selectedMetaLabel }} <el-button link @click="onPaneClick">应用列表</el-button>
           </div>
-          <div class="rail-card-meta">#{{ row.id }}</div>
-          <div class="rail-card-acts" @click.stop>
-            <el-button type="primary" size="small" v-permission="'ai:pipeline:edit'" @click="onStart(row)">
-              查看运行
-            </el-button>
-            <el-button size="small" type="danger" plain v-permission="'ai:pipeline:edit'" @click="onRemove(row)">删除</el-button>
+          <div class="io">
+            {{ describe(metaOf(selectedNodeType)) }}
+            <p>上游　{{ adjacent(true) }}</p>
+            <p>下游　{{ adjacent(false) }}</p>
           </div>
-        </div>
-        <el-empty v-if="!rows.length" description="暂无流水线" :image-size="48" />
+          <el-form v-if="selected" label-position="top" size="default">
+            <el-form-item v-if="selectedNodeType === 'source.rtsp'" label="摄像头 ID">
+              <el-input-number v-model="editConfig.cameraId" :min="1" @change="applyEditConfig" />
+            </el-form-item>
+            <template v-else-if="selectedNodeType === 'detect.yolo'">
+              <el-form-item v-if="projectId" label="模型版本 · 冻结权重">
+                <el-select filterable v-model="editConfig.releaseId" @change="bindModel">
+                  <el-option
+                    v-for="a in versions"
+                    :key="a.id"
+                    :label="a.family + ' · v' + a.version + ' #' + a.id"
+                    :value="a.id"
+                  />
+                </el-select>
+              </el-form-item>
+              <el-form-item v-else label="检测模型标识">
+                <el-select filterable allow-create v-model="editConfig.modelKey" @change="bindModel">
+                  <el-option
+                    v-for="m in legacyModels"
+                    :key="m.id"
+                    :label="m.modelName + ' · ' + m.modelKey"
+                    :value="m.modelKey"
+                  />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="置信度阈值">
+                <el-input-number
+                  v-model="editConfig.conf"
+                  :min="0.05"
+                  :max="0.95"
+                  :step="0.05"
+                  @change="applyEditConfig"
+                />
+              </el-form-item>
+              <el-form-item label="推理帧率">
+                <el-input-number
+                  v-model="editConfig.sampleFps"
+                  :min="0.5"
+                  :max="15"
+                  :step="0.5"
+                  @change="applyEditConfig"
+                />
+              </el-form-item>
+            </template>
+            <template v-else-if="selectedNodeType === 'logic.alert'">
+              <el-form-item label="ruleIds（空=全部启用）">
+                <el-input v-model="ruleIdsText" placeholder="1,2,3" @change="applyRuleIds" />
+              </el-form-item>
+              <el-form-item label="保存告警">
+                <el-switch v-model="editConfig.persist" @change="applyEditConfig" />
+              </el-form-item>
+            </template>
+            <template v-else-if="selectedNodeType === 'sink.webhook'">
+              <el-form-item label="url">
+                <el-input v-model="editConfig.url" @change="applyEditConfig" />
+              </el-form-item>
+              <el-form-item label="secret">
+                <el-input v-model="editConfig.secret" placeholder="可选 HMAC" @change="applyEditConfig" />
+              </el-form-item>
+            </template>
+            <template v-else-if="selectedNodeType === 'sink.mqtt'">
+              <el-form-item label="topic">
+                <el-input
+                  v-model="editConfig.topic"
+                  placeholder="alerts/{site}/{ruleKey}"
+                  @change="applyEditConfig"
+                />
+              </el-form-item>
+              <el-form-item label="qos">
+                <el-input-number v-model="editConfig.qos" :min="0" :max="2" @change="applyEditConfig" />
+              </el-form-item>
+              <el-form-item label="site">
+                <el-input v-model="editConfig.site" placeholder="default" @change="applyEditConfig" />
+              </el-form-item>
+            </template>
+            <template v-else-if="selectedNodeType === 'logic.vlm_gate'">
+              <el-form-item label="enabled">
+                <el-switch v-model="editConfig.enabled" @change="applyEditConfig" />
+              </el-form-item>
+              <el-form-item label="timeoutSec">
+                <el-input-number
+                  v-model="editConfig.timeoutSec"
+                  :min="5"
+                  :max="60"
+                  @change="applyEditConfig"
+                />
+              </el-form-item>
+              <el-form-item label="useCrop">
+                <el-switch v-model="editConfig.useCrop" @change="applyEditConfig" />
+              </el-form-item>
+              <el-form-item label="onBusy">
+                <el-select v-model="editConfig.onBusy" @change="applyEditConfig">
+                  <el-option label="忙碌时放行" value="pass" />
+                  <el-option label="忙碌时丢弃" value="drop" />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="prompt">
+                <el-input v-model="editConfig.prompt" type="textarea" :rows="3" @change="applyEditConfig" />
+              </el-form-item>
+            </template>
+            <template v-else-if="selectedNodeType === 'composite.mtmc'">
+              <el-form-item label="cameraIds">
+                <el-input v-model="mtmcCamsText" placeholder="1,2,3" @change="applyMtmcCams" />
+              </el-form-item>
+              <el-form-item label="persistEvents">
+                <el-switch v-model="editConfig.persistEvents" @change="applyEditConfig" />
+              </el-form-item>
+              <el-form-item label="enablePerson">
+                <el-switch v-model="editConfig.enablePerson" @change="applyEditConfig" />
+              </el-form-item>
+              <el-form-item label="enableVehicle">
+                <el-switch v-model="editConfig.enableVehicle" @change="applyEditConfig" />
+              </el-form-item>
+              <el-form-item label="appearThresh">
+                <el-input-number
+                  v-model="editConfig.appearThresh"
+                  :min="0.2"
+                  :max="0.95"
+                  :step="0.02"
+                  @change="applyEditConfig"
+                />
+              </el-form-item>
+            </template>
+            <el-form-item v-else-if="selectedNodeType === 'track.bytetrack'" label="跟踪保留帧数">
+              <el-input-number v-model="editConfig.maxAge" :min="5" :max="120" @change="applyEditConfig" />
+            </el-form-item>
+            <el-form-item
+              v-if="['detect.yolo', 'logic.classes'].includes(selectedNodeType)"
+              label="类别名称或编号 · 逗号分隔"
+            >
+              <el-input
+                :model-value="editConfig.classes?.join(', ')"
+                placeholder="留空不过滤"
+                @change="setClasses"
+              />
+            </el-form-item>
+            <el-form-item
+              v-if="
+                ['logic.roi', 'logic.count', 'logic.region_crop', 'logic.alert'].includes(selectedNodeType)
+              "
+              label="感兴趣区域"
+            >
+              <RegionEditor
+                v-model="editConfig.region"
+                :camera-id="form.cameraId"
+                @change="applyEditConfig"
+              />
+            </el-form-item>
+            <el-form-item v-if="['logic.cross', 'logic.alert'].includes(selectedNodeType)" label="越界线">
+              <RegionEditor
+                line
+                v-model="editConfig.line"
+                :camera-id="form.cameraId"
+                @change="applyEditConfig"
+              />
+            </el-form-item>
+            <el-form-item v-if="selectedNodeType === 'logic.join'" label="匹配范围">
+              <el-select v-model="editConfig.scope" @change="applyEditConfig">
+                <el-option label="同一目标 · 父目标或位置重合" value="target" />
+                <el-option label="同一帧 · 位置可不同" value="frame" />
+              </el-select>
+            </el-form-item>
+            <el-form-item v-if="selectedNodeType === 'logic.join'" label="组合条件">
+              <el-select v-model="editConfig.mode" @change="applyEditConfig">
+                <el-option label="同时满足 AND" value="and" /><el-option label="任一满足 OR" value="or" />
+              </el-select>
+            </el-form-item>
+            <el-form-item v-for="(f, k) in metaOf(selectedNodeType).fields" :key="k" :label="f[0]">
+              <el-input-number
+                v-model="editConfig[k]"
+                :min="f[2]"
+                :max="f[3]"
+                :step="f[3] === 1 ? 0.05 : 1"
+                @change="applyEditConfig"
+              />
+            </el-form-item>
+            <el-form-item v-if="selectedNodeType === 'logic.roi'" label="显示监测区"
+              ><el-switch v-model="editConfig.show" @change="applyEditConfig"
+            /></el-form-item>
+            <el-form-item v-if="selectedNodeType === 'sink.overlay'" label="显示区域"
+              ><el-switch v-model="editConfig.drawRegion" @change="applyEditConfig"
+            /></el-form-item>
+            <details v-if="selectedNodeType === 'track.bytetrack'">
+              <summary>高级配置</summary>
+              <el-form-item label="关联 IoU"
+                ><el-input-number
+                  v-model="editConfig.iouThresh"
+                  :min="0.01"
+                  :max="1"
+                  :step="0.05"
+                  @change="applyEditConfig"
+              /></el-form-item>
+              <el-form-item label="激活阈值"
+                ><el-input-number
+                  v-model="editConfig.activation"
+                  :min="0.01"
+                  :max="1"
+                  :step="0.05"
+                  @change="applyEditConfig"
+              /></el-form-item>
+            </details>
+            <div class="debug" v-loading="testing">
+              <b>节点预览</b>
+              <p>上传图片执行当前图，预览所选节点。单帧不发送告警。</p>
+              <input type="file" accept="image/*" aria-label="上传图片调试" @change="previewFile" />
+              <el-button v-if="sample" link type="primary" @click="previewNode">重跑当前图片</el-button>
+              <template v-if="preview">
+                <img :src="'data:image/jpeg;base64,' + preview.image" alt="节点输出" />
+                <small>{{ preview.nodes[selectedId]?.ms }} ms · {{ preview.boxes.length }} 个目标</small>
+                <details>
+                  <summary>查看结果与耗时</summary>
+                  <pre>{{ JSON.stringify({ nodes: preview.nodes, boxes: preview.boxes }, null, 2) }}</pre>
+                </details>
+              </template>
+            </div>
+            <el-button type="danger" plain @click="removeSelected">删除节点</el-button>
+          </el-form>
+        </template>
+        <template v-else>
+          <el-select
+            v-if="history.length"
+            :model-value="oldId"
+            placeholder="打开历史版本"
+            @change="openHistory"
+          >
+            <el-option
+              v-for="v in history"
+              :key="v.id"
+              :value="v.id"
+              :label="'v' + v.version + ' · ' + v.createTime?.slice(0, 16)"
+            />
+          </el-select>
+          <div class="rail-hd">
+            <span>流水线列表</span>
+            <el-button link type="primary" @click="loadList">刷新</el-button>
+          </div>
+          <div
+            v-for="row in rows"
+            :key="row.id"
+            class="rail-card"
+            :class="{ active: editId === row.id }"
+            @click="onPick(row)"
+          >
+            <div class="rail-card-hd">
+              <strong>{{ row.name }}</strong>
+              <el-tag size="small" type="info">v{{ row.currentVersion }}</el-tag>
+            </div>
+            <div class="rail-card-meta">#{{ row.id }}</div>
+            <div class="rail-card-acts" @click.stop>
+              <el-button type="primary" size="small" v-permission="'ai:pipeline:edit'" @click="onStart(row)">
+                查看运行
+              </el-button>
+              <el-button
+                size="small"
+                type="danger"
+                plain
+                v-permission="'ai:pipeline:edit'"
+                @click="onRemove(row)"
+                >删除</el-button
+              >
+            </div>
+          </div>
+          <el-empty v-if="!rows.length" description="暂无流水线" :image-size="48" />
+        </template>
       </aside>
     </div>
 
@@ -119,7 +396,13 @@
       <div class="run-toolbar">
         <span v-if="runKey" class="hint">runKey: {{ runKey }}</span>
         <el-button size="small" :disabled="!runKey" @click="goWall">监控墙</el-button>
-        <el-button size="small" type="danger" :disabled="!runKey" v-permission="'ai:pipeline:edit'" @click="onStop">
+        <el-button
+          size="small"
+          type="danger"
+          :disabled="!runKey"
+          v-permission="'ai:pipeline:edit'"
+          @click="onStop"
+        >
           停止
         </el-button>
       </div>
@@ -156,99 +439,6 @@
         </div>
       </div>
     </el-dialog>
-
-    <!-- 节点编辑抽屉 -->
-    <el-drawer
-      v-model="drawerOpen"
-      :title="`配置 · ${selectedMetaLabel}`"
-      size="360px"
-      destroy-on-close
-    >
-      <el-form v-if="selected" label-position="top" size="default">
-        <el-form-item v-if="selectedNodeType === 'source.rtsp'" label="cameraId">
-          <el-input-number v-model="editConfig.cameraId" :min="1" @change="applyEditConfig" />
-        </el-form-item>
-        <template v-else-if="selectedNodeType === 'detect.yolo'">
-          <el-form-item label="modelKey">
-            <el-input v-model="editConfig.modelKey" @change="applyEditConfig" />
-          </el-form-item>
-          <el-form-item label="conf">
-            <el-input-number v-model="editConfig.conf" :min="0.05" :max="0.95" :step="0.05" @change="applyEditConfig" />
-          </el-form-item>
-          <el-form-item label="sampleFps">
-            <el-input-number v-model="editConfig.sampleFps" :min="0.5" :max="15" :step="0.5" @change="applyEditConfig" />
-          </el-form-item>
-        </template>
-        <template v-else-if="selectedNodeType === 'logic.alert'">
-          <el-form-item label="ruleIds（空=全部启用）">
-            <el-input v-model="ruleIdsText" placeholder="1,2,3" @change="applyRuleIds" />
-          </el-form-item>
-          <el-form-item label="persist">
-            <el-switch v-model="editConfig.persist" @change="applyEditConfig" />
-          </el-form-item>
-        </template>
-        <template v-else-if="selectedNodeType === 'sink.webhook'">
-          <el-form-item label="url">
-            <el-input v-model="editConfig.url" @change="applyEditConfig" />
-          </el-form-item>
-          <el-form-item label="secret">
-            <el-input v-model="editConfig.secret" placeholder="可选 HMAC" @change="applyEditConfig" />
-          </el-form-item>
-        </template>
-        <template v-else-if="selectedNodeType === 'sink.mqtt'">
-          <el-form-item label="topic">
-            <el-input v-model="editConfig.topic" placeholder="alerts/{site}/{ruleKey}" @change="applyEditConfig" />
-          </el-form-item>
-          <el-form-item label="qos">
-            <el-input-number v-model="editConfig.qos" :min="0" :max="2" @change="applyEditConfig" />
-          </el-form-item>
-          <el-form-item label="site">
-            <el-input v-model="editConfig.site" placeholder="default" @change="applyEditConfig" />
-          </el-form-item>
-        </template>
-        <template v-else-if="selectedNodeType === 'logic.vlm_gate'">
-          <el-form-item label="enabled">
-            <el-switch v-model="editConfig.enabled" @change="applyEditConfig" />
-          </el-form-item>
-          <el-form-item label="timeoutSec">
-            <el-input-number v-model="editConfig.timeoutSec" :min="5" :max="60" @change="applyEditConfig" />
-          </el-form-item>
-          <el-form-item label="useCrop">
-            <el-switch v-model="editConfig.useCrop" @change="applyEditConfig" />
-          </el-form-item>
-          <el-form-item label="onBusy">
-            <el-select v-model="editConfig.onBusy" @change="applyEditConfig">
-              <el-option label="忙碌时放行" value="pass" />
-              <el-option label="忙碌时丢弃" value="drop" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="prompt">
-            <el-input v-model="editConfig.prompt" type="textarea" :rows="3" @change="applyEditConfig" />
-          </el-form-item>
-        </template>
-        <template v-else-if="selectedNodeType === 'composite.mtmc'">
-          <el-form-item label="cameraIds">
-            <el-input v-model="mtmcCamsText" placeholder="1,2,3" @change="applyMtmcCams" />
-          </el-form-item>
-          <el-form-item label="persistEvents">
-            <el-switch v-model="editConfig.persistEvents" @change="applyEditConfig" />
-          </el-form-item>
-          <el-form-item label="enablePerson">
-            <el-switch v-model="editConfig.enablePerson" @change="applyEditConfig" />
-          </el-form-item>
-          <el-form-item label="enableVehicle">
-            <el-switch v-model="editConfig.enableVehicle" @change="applyEditConfig" />
-          </el-form-item>
-          <el-form-item label="appearThresh">
-            <el-input-number v-model="editConfig.appearThresh" :min="0.2" :max="0.95" :step="0.02" @change="applyEditConfig" />
-          </el-form-item>
-        </template>
-        <el-form-item v-else-if="selectedNodeType === 'track.bytetrack'" label="maxAge">
-          <el-input-number v-model="editConfig.maxAge" :min="5" :max="120" @change="applyEditConfig" />
-        </el-form-item>
-        <el-button type="danger" plain @click="removeSelected">删除节点</el-button>
-      </el-form>
-    </el-drawer>
 
     <!-- 画布右键菜单 -->
     <Teleport to="body">
@@ -296,7 +486,10 @@
 
 <script setup>
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
+import request from '../../../api/request'
+import { useUserStore } from '../../../store/user'
+import RegionEditor from '../projects/RegionEditor.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import { VueFlow, MarkerType, useVueFlow } from '@vue-flow/core'
@@ -312,6 +505,93 @@ import { defaultHandlesForMeta, applyAutoRouteHandles } from './handleGeometry'
 import { applyNodeConfig } from './pipelineGraphState'
 
 const router = useRouter()
+const route = useRoute()
+const projectId = ref(Number(route.query.project) || null)
+const versions = ref([]),
+  legacyModels = ref([]),
+  history = ref([]),
+  oldId = ref()
+const search = ref(''),
+  category = ref('biz'),
+  testing = ref(false),
+  sample = ref(),
+  preview = ref()
+const descriptions = {
+  'source.rtsp': '从摄像头或视频文件读取图像，多个应用共用相机流',
+  'detect.yolo': '输入原图或裁剪图，输出类别、分数与原图坐标框',
+  'track.bytetrack': '跨帧分配跟踪 ID，连接越界计数或告警',
+  'logic.alert': '按启用的规则判断事件，可限定监测区域',
+  'logic.vlm_gate': '通过视觉模型复核事件',
+  'sink.overlay': '渲染画面，输出检测框、跟踪编号与分数',
+  'sink.db': '保存告警事件至告警中心',
+  'sink.webhook': '向指定 HTTP 服务推送事件',
+  'sink.mqtt': '发布结构化 MQTT 消息',
+  'composite.mtmc': '跨多个摄像头关联目标身份',
+}
+const describe = (nt) => nt.description || descriptions[nt.type] || nt.label
+function adjacent(up) {
+  return (
+    edges.value
+      .filter((e) => (up ? e.target : e.source) === selectedId.value)
+      .map((e) => nodes.value.find((n) => n.id === (up ? e.source : e.target))?.data.label)
+      .join('、') || '无'
+  )
+}
+function goDeploy() {
+  router.push({ path: '/ai/projects', query: { project: projectId.value, tab: 3 } })
+}
+function newApp() {
+  editId.value = null
+  history.value = []
+  oldId.value = null
+  form.name += ' 副本'
+  ElMessage.info('已转为草稿，保存后创建新应用')
+}
+function setClasses(s) {
+  editConfig.classes = s
+    .split(/[,，]/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+  applyEditConfig()
+}
+function bindModel() {
+  delete editConfig.modelId
+  if (projectId.value) delete editConfig.modelKey
+  applyEditConfig()
+}
+async function loadVersions() {
+  versions.value = projectId.value
+    ? (await request.get('/ai/projects/' + projectId.value)).data.assets.filter(
+        (a) => a.kind === 'model' && a.rights.includes('use'),
+      )
+    : []
+}
+function openHistory(id) {
+  oldId.value = id
+  const version = history.value.find((v) => v.id === id)
+  if (version) dagToGraph(version.dag)
+}
+function previewFile(e) {
+  sample.value = e.target.files[0]
+  e.target.value = ''
+  if (sample.value) previewNode()
+}
+async function previewNode() {
+  const dag = graphToDag(),
+    key = selectedId.value
+  const body = new FormData()
+  body.append('file', sample.value)
+  body.append('node', key)
+  body.append('dag', JSON.stringify(dag))
+  testing.value = true
+  try {
+    const res = await request.post('/ai/pipeline/preview', body, { timeout: 0 })
+    if (key === selectedId.value && JSON.stringify(dag) === JSON.stringify(graphToDag()))
+      preview.value = res.data
+  } finally {
+    testing.value = false
+  }
+}
 const { screenToFlowCoordinate, updateNodeInternals } = useVueFlow({ id: 'eva-pipeline' })
 const nodeTypes = { eva: markRaw(PipelineNode) }
 const edgeTypes = { eva: markRaw(PipelineEdge) }
@@ -344,7 +624,6 @@ const edges = ref([])
 const canvasRef = ref(null)
 const mainTab = ref('flow')
 const compDialog = ref(false)
-const drawerOpen = ref(false)
 const ctxMenu = reactive({
   visible: false,
   x: 0,
@@ -364,23 +643,38 @@ const form = reactive({
   cameraIdsText: '1,2',
 })
 
-const paletteTypes = computed(() =>
-  (nodeTypeMeta.value || []).filter((t) => (t.phase ?? 0) <= 3),
-)
+const paletteTypes = computed(() => (nodeTypeMeta.value || []).filter((t) => (t.phase ?? 0) <= 3))
 
 const componentGroups = computed(() => {
   const items = paletteTypes.value
   const buckets = [
-    { key: 'in', label: '输入处理', pred: (t) => t.category === 'source' || String(t.type).startsWith('source.') },
-    { key: 'algo', label: '算法动作', pred: (t) => ['detect', 'track', 'composite'].includes(t.category) || /^(detect|track|composite)\./.test(t.type) },
-    { key: 'biz', label: '业务处理', pred: (t) => t.category === 'logic' || String(t.type).startsWith('logic.') },
-    { key: 'out', label: '告警输出', pred: (t) => t.category === 'sink' || String(t.type).startsWith('sink.') },
+    {
+      key: 'in',
+      label: '输入',
+      pred: (t) => t.category === 'source' || String(t.type).startsWith('source.'),
+    },
+    {
+      key: 'algo',
+      label: '推理',
+      pred: (t) => ['detect', 'composite'].includes(t.category) || /^(detect|composite)\./.test(t.type),
+    },
+    {
+      key: 'biz',
+      label: '后处理',
+      pred: (t) => t.category === 'track' || t.category === 'logic' || String(t.type).startsWith('logic.'),
+    },
+    { key: 'out', label: '输出', pred: (t) => t.category === 'sink' || String(t.type).startsWith('sink.') },
   ]
-  return buckets
-    .map((b) => ({ ...b, items: items.filter(b.pred) }))
-    .filter((b) => b.items.length)
+  return buckets.map((b) => ({ ...b, items: items.filter(b.pred) })).filter((b) => b.items.length)
 })
 
+const shownPlugins = computed(() =>
+  search.value.trim()
+    ? paletteTypes.value.filter((nt) =>
+        (nt.label + describe(nt) + nt.type).toLowerCase().includes(search.value.trim().toLowerCase()),
+      )
+    : componentGroups.value.find((g) => g.key === category.value)?.items || [],
+)
 const graphPhase = computed(() => {
   let p = 0
   for (const n of nodes.value) {
@@ -395,6 +689,9 @@ const selectedNodeType = computed(() => selected.value?.data?.nodeType || '')
 const selectedMetaLabel = computed(() => metaOf(selectedNodeType.value).label || selectedNodeType.value)
 
 const dagJson = computed(() => JSON.stringify(graphToDag(), null, 2))
+watch([selectedId, dagJson], () => {
+  preview.value = null
+})
 
 const overlaySrc = computed(() => {
   if (!runKey.value) return ''
@@ -415,9 +712,14 @@ const ctxMenuStyle = computed(() => {
   return { left: `${x}px`, top: `${y}px` }
 })
 
-const metaOf = (type) => (nodeTypeMeta.value || []).find((t) => t.type === type) || { label: type, color: '#409eff' }
+const metaOf = (type) =>
+  (nodeTypeMeta.value || []).find((t) => t.type === type) || { label: type, color: '#409eff' }
 
 function defaultConfig(type) {
+  if (type === 'logic.roi') return { show: true, coverage: 0.5 }
+  if (type === 'logic.join') return { mode: 'and', scope: 'target' }
+  if (metaOf(type).fields)
+    return Object.fromEntries(Object.entries(metaOf(type).fields).map(([k, v]) => [k, v[1]]))
   if (type === 'source.rtsp') return { cameraId: form.cameraId }
   if (type === 'detect.yolo') return { modelKey: 'yolo26n', conf: 0.35, sampleFps: 4 }
   if (type === 'track.bytetrack') return { maxAge: 30 }
@@ -483,6 +785,7 @@ function graphToDag() {
   return {
     id: editId.value ? `pipeline_${editId.value}` : 'draft',
     version: 1,
+    projectId: projectId.value,
     name: form.name,
     nodes: nodes.value.map((n) => ({
       id: n.id,
@@ -507,13 +810,9 @@ function graphToDag() {
 
 function dagToGraph(dag) {
   nodes.value = (dag.nodes || []).map((n, i) =>
-    makeFlowNode(
-      n.id,
-      n.type,
-      n.config || {},
-      n.position || { x: 48 + i * 200, y: 180 },
-      { handles: n.handles },
-    ),
+    makeFlowNode(n.id, n.type, n.config || {}, n.position || { x: 48 + i * 200, y: 180 }, {
+      handles: n.handles,
+    }),
   )
   edges.value = (dag.edges || []).map((e, i) => {
     const pair = Array.isArray(e) ? e : [e.from || e.source, e.to || e.target]
@@ -524,14 +823,13 @@ function dagToGraph(dag) {
       type: 'eva',
       source: s,
       target: t,
-      sourceHandle: Array.isArray(e) ? 'source' : (e.sourceHandle || 'source'),
-      targetHandle: Array.isArray(e) ? 'target' : (e.targetHandle || 'target'),
+      sourceHandle: Array.isArray(e) ? 'source' : e.sourceHandle || 'source',
+      targetHandle: Array.isArray(e) ? 'target' : e.targetHandle || 'target',
       data: edgeData,
       ...defaultEdgeOptions,
     }
   })
   selectedId.value = ''
-  drawerOpen.value = false
   const src = nodes.value.find((n) => n.data.nodeType === 'source.rtsp')
   if (src?.data?.config?.cameraId) form.cameraId = src.data.config.cameraId
   if (dag.name) form.name = dag.name
@@ -595,8 +893,7 @@ function applyMtmcCams() {
 function onCanvasDrop(ev) {
   const type = ev.dataTransfer.getData('application/vueflow')
   if (!type || !canvasRef.value) return
-  const bounds = canvasRef.value.getBoundingClientRect()
-  const position = { x: ev.clientX - bounds.left - 40, y: ev.clientY - bounds.top - 20 }
+  const position = screenToFlowCoordinate({ x: ev.clientX, y: ev.clientY })
   addNodeAt(type, position)
 }
 
@@ -607,8 +904,12 @@ function addComponent(type) {
 }
 
 function addNodeAt(type, position) {
-  const id = `n_${type.split('.').pop()}_${nodeSeq++}`
+  let id
+  do {
+    id = `n_${type.split('.').pop()}_${nodeSeq++}`
+  } while (nodes.value.some((n) => n.id === id))
   nodes.value = [...nodes.value, makeFlowNode(id, type, defaultConfig(type), position)]
+  selectNode(nodes.value.at(-1))
 }
 
 function patchNodeHandle(nodeId, role, handle) {
@@ -664,15 +965,27 @@ function onEdgeClick() {
 }
 
 function onConnect(params) {
+  const a = nodes.value.find((n) => n.id === params.source)?.data
+  const b = nodes.value.find((n) => n.id === params.target)?.data
+  if (!a?.portsOut.some((t) => b?.portsIn.includes(t))) return ElMessage.warning('端口类型不匹配')
+
+  if (
+    params.source === params.target ||
+    edges.value.some((e) => e.source === params.source && e.target === params.target)
+  )
+    return ElMessage.warning('不能重复连接或自连接')
   const id = `e_${params.source}_${params.target}_${Date.now()}`
-  edges.value = [...edges.value, {
-    ...params,
-    id,
-    type: 'eva',
-    sourceHandle: params.sourceHandle || 'source',
-    targetHandle: params.targetHandle || 'target',
-    ...defaultEdgeOptions,
-  }]
+  edges.value = [
+    ...edges.value,
+    {
+      ...params,
+      id,
+      type: 'eva',
+      sourceHandle: params.sourceHandle || 'source',
+      targetHandle: params.targetHandle || 'target',
+      ...defaultEdgeOptions,
+    },
+  ]
   nextTick(() => autoRouteAllEdges())
 }
 
@@ -686,13 +999,11 @@ function selectNode(node) {
 
 function onNodeClick({ node }) {
   selectNode(node)
-  drawerOpen.value = false
 }
 
 function onPaneClick() {
   closeCtxMenu()
   selectedId.value = ''
-  drawerOpen.value = false
 }
 
 function flowPosFromEvent(event) {
@@ -745,7 +1056,6 @@ function ctxEditNode() {
   if (!ctxMenu.nodeId) return
   const node = nodes.value.find((n) => n.id === ctxMenu.nodeId)
   if (node) selectNode(node)
-  drawerOpen.value = true
   closeCtxMenu()
 }
 
@@ -760,7 +1070,6 @@ function removeNode(id) {
   edges.value = edges.value.filter((e) => e.source !== id && e.target !== id)
   if (selectedId.value === id) {
     selectedId.value = ''
-    drawerOpen.value = false
   }
 }
 
@@ -802,6 +1111,10 @@ async function onPick(row) {
   editId.value = row.id
   const res = await pipelineApi.get(row.id)
   form.name = res.data.name
+  projectId.value = res.data.dag?.projectId || null
+  await loadVersions()
+  history.value = (await request.get('/ai/pipeline/' + row.id + '/versions')).data
+  oldId.value = res.data.versionId
   dagToGraph(res.data.dag || {})
   mainTab.value = 'flow'
 }
@@ -820,6 +1133,8 @@ async function onSave() {
       editId.value = res.data.id
       ElMessage.success('已创建')
     }
+    history.value = (await request.get('/ai/pipeline/' + editId.value + '/versions')).data
+    oldId.value = history.value[0]?.id
     await loadList()
   } catch (e) {
     ElMessage.error(e?.response?.data?.message || e.message || '保存失败')
@@ -829,6 +1144,19 @@ async function onSave() {
 }
 
 async function onStart(row) {
+  const saved = (await pipelineApi.get(row.id)).data
+  if (saved.dag?.projectId) {
+    projectId.value = saved.dag.projectId
+    return goDeploy()
+  }
+  const existing = (await pipelineApi.listRuns({ pipelineId: row.id })).data.rows?.find(
+    (r) => r.live?.running,
+  )
+  if (existing) {
+    runKey.value = existing.runKey
+    mainTab.value = 'run'
+    return refreshLive()
+  }
   try {
     const res = await pipelineApi.start(row.id)
     runKey.value = res.data.runKey
@@ -870,10 +1198,15 @@ async function refreshLive() {
     const res = await pipelineApi.getRun(runKey.value)
     const live = res.data.live
     liveStats.value = live ? JSON.stringify({ stats: live.stats, lastEvents: live.lastEvents }, null, 2) : ''
-  } catch (_) { /* ignore */ }
+  } catch (_) {
+    /* ignore */
+  }
 }
 
-watch(() => form.cameraId, () => syncCameraIntoGraph())
+watch(
+  () => form.cameraId,
+  () => syncCameraIntoGraph(),
+)
 
 function onCtxKeydown(ev) {
   if (ev.key === 'Escape') closeCtxMenu()
@@ -884,7 +1217,17 @@ onMounted(async () => {
   nodeTypeMeta.value = nt.data.rows || []
   const tpl = await pipelineApi.templates()
   templates.value = tpl.data.rows || []
-  await applyTemplate()
+  if (route.query.app) {
+    await onPick({ id: +route.query.app })
+    if (route.query.version) openHistory(+route.query.version)
+  } else {
+    await loadVersions()
+    await applyTemplate()
+  }
+  if (useUserStore().hasPerm('ai:model:list'))
+    request.get('/ai/model', { params: { pageSize: 1000 } }).then((r) => {
+      legacyModels.value = r.data.rows.filter((m) => m.task === 'object-detection')
+    })
   await loadList()
   pollTimer = setInterval(refreshLive, 2000)
   window.addEventListener('keydown', onCtxKeydown)
@@ -897,6 +1240,17 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.library,.inspector{overflow:auto;min-height:0;min-width:0}
+.categories{display:flex;margin:12px 0;border-bottom:1px solid #dce5ef}
+.categories button{padding:8px 0;color:#536885;flex:1;background:none;border:0;cursor:pointer}
+.categories button.active{color:#115bcd;box-shadow:inset 0 -2px #115bcd}
+.plugin{width:100%;display:grid;gap:5px;text-align:left;background:#f7faff;border:1px solid #dae4ef;border-left:3px solid var(--tone);padding:11px;border-radius:7px;cursor:grab;color:#163756;margin-bottom:9px}
+.plugin:hover{background:#eef6ff;border-color:#3b80d9}
+.plugin small,.debug p,.io{font-size:12px;color:#4e6581;line-height:1.6}
+.io,.debug{background:#f0f6fc;padding:11px;border-radius:8px;margin:10px 0 18px}
+.io p{margin:5px 0}.debug img,.debug input{width:100%}.debug pre{white-space:pre-wrap;overflow-wrap:anywhere}
+details{margin-bottom:10px}summary{cursor:pointer;color:#1458b4}
+
 .eva-studio {
   --eva-blue: #409eff;
   --eva-blue-deep: #2f6fed;
@@ -958,7 +1312,7 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 1fr 280px;
+  grid-template-columns: clamp(202px,19%,275px) minmax(0,1fr) clamp(260px,24%,345px);
   gap: 0;
 }
 .eva-canvas {
@@ -1127,7 +1481,8 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 960px) {
-  .eva-body { grid-template-columns: 1fr; }
+  .eva-body {grid-template-columns: minmax(0,1fr);overflow:auto;grid-template-rows:auto 420px auto}
+  .eva-studio{height:auto}
   .eva-rail { border-left: none; border-top: 1px solid var(--eva-line); max-height: 240px; }
   .eva-canvas { min-height: 420px; }
 }

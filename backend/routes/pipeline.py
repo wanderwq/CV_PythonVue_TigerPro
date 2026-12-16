@@ -27,6 +27,66 @@ from services.pipeline_schema import (
 pipeline_bp = Blueprint("pipeline", __name__, url_prefix="/api/ai/pipeline")
 
 
+def _project_id(pl):
+    v = AiPipelineVersion.query.filter_by(pipeline_id=pl.id, version=pl.current_version).first()
+    return v.dag().get("projectId") if v else None
+
+
+def _check_access(pl):
+    from routes.projects import project_for
+
+    pid = _project_id(pl)
+    if pid:
+        project_for(pid)
+    return pid
+
+
+def _visible_pipelines():
+    from werkzeug.exceptions import Forbidden
+
+    visible = []
+    for pl in AiPipeline.query.all():
+        try:
+            _check_access(pl)
+        except Forbidden:
+            continue
+        visible.append(pl.id)
+    return visible
+
+
+def _check_run_access(live):
+    if live:
+        _check_access(AiPipeline.query.get_or_404(live.pipeline_id))
+
+
+def _visible_sessions():
+    allowed = set(_visible_pipelines())
+    return [s for s in pipeline_runtime.list_sessions() if s["pipelineId"] in allowed]
+
+
+def _project_dag(dag):
+    from routes.projects import project_for
+    from services.releases import require
+
+    pid = dag.get("projectId")
+    if pid is not None and (type(pid) is not int or pid < 1):
+        raise ValueError("项目编号无效")
+    if pid:
+        project_for(pid)
+    for node in dag["nodes"]:
+        if node["type"] != "detect.yolo":
+            continue
+        cfg = node.get("config", {})
+        if pid:
+            if not cfg.get("releaseId"):
+                raise ValueError("项目应用需要为每个检测节点绑定模型版本")
+            require(pid, cfg["releaseId"], kind="model")
+        elif cfg.get("releaseId"):
+            raise ValueError("请先选择所属项目")
+        elif not cfg.get("modelId") and not cfg.get("modelKey"):
+            raise ValueError("请为检测节点选择模型")
+
+
 def _uid():
     try:
         return int(get_jwt_identity())
@@ -136,7 +196,7 @@ def validate():
 @permission_required("ai:pipeline:query")
 def pipeline_metrics():
     """独立指标：live 会话 + 近期 run 历史快照。"""
-    live = pipeline_runtime.list_sessions()
+    live = _visible_sessions()
     pids = {int(s["pipelineId"]) for s in live if s.get("pipelineId") is not None}
     name_map: dict[int, str] = {}
     if pids:
@@ -181,7 +241,12 @@ def pipeline_metrics():
         d["mode"] = d.get("mode") or (d.get("stats") or {}).get("mode") or "classic"
         enriched.append(d)
 
-    history_rows = AiPipelineRun.query.order_by(AiPipelineRun.id.desc()).limit(50).all()
+    history_rows = (
+        AiPipelineRun.query.filter(AiPipelineRun.pipeline_id.in_(_visible_pipelines()))
+        .order_by(AiPipelineRun.id.desc())
+        .limit(50)
+        .all()
+    )
     history = []
     for r in history_rows:
         d = r.to_dict()
@@ -221,7 +286,8 @@ def pipeline_metrics():
 def list_pipelines():
     page = max(1, int(request.args.get("pageNum") or 1))
     size = min(100, max(1, int(request.args.get("pageSize") or 20)))
-    q = AiPipeline.query.order_by(AiPipeline.id.desc())
+    visible = _visible_pipelines()
+    q = AiPipeline.query.filter(AiPipeline.id.in_(visible)).order_by(AiPipeline.id.desc())
     total = q.count()
     rows = q.offset((page - 1) * size).limit(size).all()
     return jsonify(code=0, data={"rows": [r.to_dict() for r in rows], "total": total})
@@ -237,6 +303,7 @@ def create_pipeline():
     try:
         dag = parse_dag_json(data.get("dag"))
         validate_dag(dag, phase=_phase_for_dag(dag, data.get("phase")))
+        _project_dag(dag)
     except ValueError as e:
         return jsonify(code=400, message=str(e)), 400
 
@@ -266,6 +333,7 @@ def get_pipeline(pid):
     pl = AiPipeline.query.get(pid)
     if not pl:
         return jsonify(code=404, message="流水线不存在"), 404
+    _check_access(pl)
     return jsonify(code=0, data=pl.to_dict(with_dag=True))
 
 
@@ -275,6 +343,7 @@ def update_pipeline(pid):
     pl = AiPipeline.query.get(pid)
     if not pl:
         return jsonify(code=404, message="流水线不存在"), 404
+    _check_access(pl)
     data = request.get_json(silent=True) or {}
     if "name" in data and str(data.get("name") or "").strip():
         pl.name = str(data.get("name")).strip()
@@ -287,6 +356,9 @@ def update_pipeline(pid):
         try:
             dag = parse_dag_json(data.get("dag"))
             validate_dag(dag, phase=_phase_for_dag(dag, data.get("phase")))
+            _project_dag(dag)
+            if dag.get("projectId") != _project_id(pl):
+                raise ValueError("请另存为新应用，不能切换归属项目")
         except ValueError as e:
             return jsonify(code=400, message=str(e)), 400
         new_ver = int(pl.current_version or 1) + 1
@@ -310,6 +382,9 @@ def delete_pipeline(pid):
     pl = AiPipeline.query.get(pid)
     if not pl:
         return jsonify(code=404, message="流水线不存在"), 404
+    project_id = _check_access(pl)
+    if project_id:
+        return jsonify(code=400, message="项目版本需保留追溯记录，请停用应用"), 400
     # 停掉相关运行中会话
     for s in pipeline_runtime.list_sessions():
         if s.get("pipelineId") == pid and s.get("running"):
@@ -326,6 +401,9 @@ def start_pipeline(pid):
     pl = AiPipeline.query.get(pid)
     if not pl:
         return jsonify(code=404, message="流水线不存在"), 404
+    project_id = _check_access(pl)
+    if project_id:
+        return jsonify(code=400, message="请通过项目中心预检并试运行"), 400
     if pl.status == "1":
         return jsonify(code=400, message="流水线已停用"), 400
     ver = AiPipelineVersion.query.filter_by(
@@ -375,6 +453,11 @@ def start_pipeline(pid):
 @pipeline_bp.post("/runs/<run_key>/stop")
 @permission_required("ai:pipeline:edit")
 def stop_run(run_key):
+    session = pipeline_runtime.get_session(run_key)
+    saved = AiPipelineRun.query.filter_by(run_key=run_key).first()
+    target = session or saved
+    if target and _check_access(AiPipeline.query.get_or_404(target.pipeline_id)):
+        return jsonify(code=400, message="请在项目中心管理此实例"), 400
     ok = pipeline_runtime.stop_run(run_key)
     pipeline_runtime.persist_run_stopped(current_app._get_current_object(), run_key, state="stopped")
     if not ok:
@@ -389,11 +472,11 @@ def stop_run(run_key):
 @permission_required("ai:pipeline:query")
 def list_runs():
     pid = request.args.get("pipelineId")
-    q = AiPipelineRun.query
+    q = AiPipelineRun.query.filter(AiPipelineRun.pipeline_id.in_(_visible_pipelines()))
     if pid:
         q = q.filter_by(pipeline_id=int(pid))
     rows = q.order_by(AiPipelineRun.id.desc()).limit(50).all()
-    live = {s["runKey"]: s for s in pipeline_runtime.list_sessions()}
+    live = {s["runKey"]: s for s in _visible_sessions()}
     out = []
     for r in rows:
         d = r.to_dict()
@@ -408,6 +491,9 @@ def list_runs():
 def get_run(run_key):
     row = AiPipelineRun.query.filter_by(run_key=run_key).first()
     live = pipeline_runtime.get_session(run_key)
+    _check_run_access(live)
+    if row:
+        _check_run_access(row)
     data = row.to_dict() if row else {"runKey": run_key}
     if live:
         data["live"] = live.to_dict()
@@ -421,6 +507,7 @@ def get_run(run_key):
 @permission_required("ai:pipeline:query")
 def run_alive(run_key):
     live = pipeline_runtime.get_session(run_key)
+    _check_run_access(live)
     active = bool(live and live.running)
     return jsonify(code=0, data={"active": active, "runKey": run_key, "live": live.to_dict() if live else None})
 
@@ -439,6 +526,7 @@ def overlay_stream(run_key):
     if not has_perm(user, "ai:pipeline:query") and not has_perm(user, "ai:pipeline:list"):
         return jsonify(code=403, message="没有访问权限"), 403
     live = pipeline_runtime.get_session(run_key)
+    _check_run_access(live)
     if not live:
         return jsonify(code=404, message="运行实例不存在或未启动"), 404
     gen = pipeline_runtime.iter_overlay_mjpeg(run_key)
@@ -466,7 +554,8 @@ def overlay_by_camera(cid):
         or has_perm(user, "camera:query")
     ):
         return jsonify(code=403, message="没有访问权限"), 403
-    live = pipeline_runtime.get_session_for_camera(cid)
+    live = pipeline_runtime.get_session_for_camera(cid, request.args.get("runKey"))
+    _check_run_access(live)
     if not live or not live.running:
         return jsonify(code=404, message="该摄像头无运行中的流水线"), 404
     gen = pipeline_runtime.iter_overlay_mjpeg(live.run_key)
@@ -482,9 +571,70 @@ def overlay_by_camera(cid):
 @pipeline_bp.get("/by-camera/<int:cid>/alive")
 @permission_required("ai:pipeline:query")
 def alive_by_camera(cid):
-    live = pipeline_runtime.get_session_for_camera(cid)
-    return jsonify(code=0, data={
-        "active": bool(live and live.running),
-        "runKey": live.run_key if live else None,
-        "live": live.to_dict() if live else None,
-    })
+    live = pipeline_runtime.get_session_for_camera(cid, request.args.get("runKey"))
+    _check_run_access(live)
+    return jsonify(
+        code=0,
+        data={
+            "active": bool(live and live.running),
+            "instances": [s for s in _visible_sessions() if s["running"] and s["cameraId"] == cid],
+            "runKey": live.run_key if live else None,
+            "live": live.to_dict() if live else None,
+        },
+    )
+
+
+@pipeline_bp.get("/<int:pid>/versions")
+@permission_required("ai:pipeline:query")
+def list_versions(pid):
+    _check_access(AiPipeline.query.get_or_404(pid))
+    query = AiPipelineVersion.query.filter_by(pipeline_id=pid).order_by(AiPipelineVersion.version.desc())
+    return jsonify(code=0, data=[v.to_dict() for v in query])
+
+
+@pipeline_bp.post("/preview")
+@permission_required("ai:pipeline:edit")
+def preview_graph():
+    """Process an image once. No camera connection, persistence or external delivery."""
+    import cv2
+    import numpy as np
+    from base64 import b64encode
+    from inference import detect_image
+    from services.project_deploy import pinned
+    from routes.projects import project_for
+
+    graph = None
+    try:
+        dag = parse_dag_json(request.form["dag"])
+        norm = validate_dag(dag, phase=3)
+        if norm["mode"] != "classic":
+            raise ValueError("跨镜流程需在线运行")
+        raw = request.files["file"].read(12 * 1024 * 1024 + 1)
+        if len(raw) > 12 * 1024 * 1024:
+            raise ValueError("图片超过 12 MB")
+        img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        if img is None or img.shape[0] * img.shape[1] > 40000000:
+            raise ValueError("图片无效或尺寸过大")
+        pid = dag.get("projectId")
+        models = pinned(project_for(pid).id, norm, False) if pid else None
+        graph = pipeline_runtime.prepare_graph(current_app._get_current_object(), norm, models)
+        sess = pipeline_runtime.PipelineSession(
+            "preview", 0, None, norm["cameraId"], norm, "", None, graph=graph, trial=True
+        )
+        pipeline_runtime._tick(sess, raw, img, 0, detect_image, True)
+        key = request.form["node"]
+        if key not in graph.outputs:
+            raise ValueError("请选择节点")
+        packet = graph.outputs[key]
+        out = pipeline_runtime._draw_overlay(
+            img, packet.boxes, region=norm["nodes"][key]["config"].get("region"), draw_region=True
+        )
+        jpg = packet.crops[0][0] if packet.crops else cv2.imencode(".jpg", out)[1].tobytes()
+        return jsonify(
+            code=0, data=dict(image=b64encode(jpg).decode(), nodes=graph.metrics, boxes=packet.boxes)
+        )
+    except ValueError as exc:
+        return jsonify(code=400, message=str(exc)), 400
+    finally:
+        if graph:
+            graph.close()

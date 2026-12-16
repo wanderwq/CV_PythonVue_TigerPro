@@ -28,7 +28,7 @@ test('only permitted links and nonempty sections remain for restricted roles', (
 test('preserve absolute, relative, custom and duplicate server destinations exactly once', () => {
   const entries = links([...tree, tree[1], { name: '场景', path: '/ai/scenarios' }], true)
   assert.deepEqual(new Set(entries.map(m => m.path)),
-    new Set(['/index', '/ai/workshop', '/ai/scenarios', ...menuLinks(tree).map(m => m.path)]))
+    new Set(['/index', '/ai/workshop', '/ai/scenarios', '/ai/projects', ...menuLinks(tree).map(m => m.path)]))
   assert.equal(entries.length, new Set(entries.map(activeMenuKey)).size)
   assert.equal(entries.find(x => x.path === '/local/report').name, '自定义统计')
   assert.equal(entries.find(x => x.path === '/ai/scenarios').name, '场景')

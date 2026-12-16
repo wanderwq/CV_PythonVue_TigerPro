@@ -109,7 +109,15 @@ class TrainingJob(db.Model):
             "framework": self.framework,
             "baseModel": self.base_model,
             "datasetId": self.dataset_id,
-            "datasetName": self.dataset.name if self.dataset else None,
+            "datasetName": self.dataset.name
+            if self.dataset
+            else (
+                f"数据版本 #{self.hyperparams_dict()['snapshotId']}"
+                if self.hyperparams_dict().get("snapshotId")
+                else None
+            ),
+            "snapshotId": self.hyperparams_dict().get("snapshotId"),
+            "projectId": self.hyperparams_dict().get("projectId"),
             "currentEpoch": self.current_epoch,
             "totalEpochs": self.total_epochs,
             "progress": self.progress,

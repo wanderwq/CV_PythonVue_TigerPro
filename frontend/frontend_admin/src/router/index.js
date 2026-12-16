@@ -81,6 +81,7 @@ const routes = [
       { path: 'camera/wall', name: 'cameraWall', component: () => import('../views/camera/wall/index.vue'), meta: { title: '实时监控大屏' } },
       { path: 'ai/water', name: 'aiWater', component: () => import('../views/ai/water/index.vue'), meta: { title: '水位检测' } },
       { path: 'ai/badminton', name: 'aiBadminton', component: () => import('../views/ai/badminton/index.vue'), meta: { title: '羽毛球分析' } },
+      { path: 'ai/projects', name: 'aiProjects', component: () => import('../views/ai/projects/index.vue'), meta: { title: '项目中心' } },
       { path: 'ai/training', name: 'aiTraining', component: () => import('../views/ai/training/index.vue'), meta: { title: '模型训练' } }
     ]
   },

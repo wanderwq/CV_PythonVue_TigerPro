@@ -1,5 +1,9 @@
 <template>
   <div class="training-root">
+    <div v-if="route.query.project" class="toolbar">
+      <el-button @click="$router.push({ path:'/ai/projects', query:{ project: route.query.project } })">返回项目 #{{ route.query.project }}</el-button>
+      <span>新建数据集将保存到当前项目。请在项目中心发布数据版本，再创建训练任务。</span>
+    </div>
     <el-tabs v-model="activeTab" type="border-card" :before-leave="beforeLeave">
       <el-tab-pane label="训练向导" name="guide" lazy>
         <TrainingGuide v-if="activeTab==='guide'" ref="guide"
@@ -14,6 +18,7 @@
         <div class="toolbar">
           <el-input v-model="dsQuery.name" placeholder="数据集名称" clearable style="width:200px" @keyup.enter="loadDatasets" />
           <el-button type="primary" :icon="Plus" @click="openDsDialog()">新建数据集</el-button>
+          <el-button @click="$router.push('/ai/projects')">项目版本管理</el-button>
           <el-button type="warning" plain @click="applyBadmintonPreset">羽毛球自训预设</el-button>
           <el-button :icon="Refresh" @click="loadDatasets">刷新</el-button>
         </div>
@@ -825,7 +830,7 @@ function dsStatusText(s) {
 async function loadDatasets() {
   dsLoading.value = true
   try {
-    const res = await trainingApi.listDatasets({ pageNum: dsPage.value, pageSize: dsSize.value, name: dsQuery.name })
+    const res = await trainingApi.listDatasets({ pageNum: dsPage.value, pageSize: dsSize.value, name: dsQuery.name, projectId:route.query.project })
     datasets.value = res.data.rows
     dsTotal.value = res.data.total
   } finally { dsLoading.value = false }
@@ -876,6 +881,7 @@ async function saveDs() {
       guide.value?.acceptDataset(res.data)
       ElMessage.success('更新成功')
     } else {
+      if (route.query.project) payload.projectId = route.query.project
       const res = await trainingApi.addDataset(payload)
       guide.value?.acceptDataset(res.data)
       ElMessage.success('创建成功，请上传数据或构建')

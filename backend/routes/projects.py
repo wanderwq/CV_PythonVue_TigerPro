@@ -1,0 +1,579 @@
+"""Project workspace, explicit lineage, controlled reuse and evaluation."""
+
+import hashlib
+import json
+import shutil
+import tempfile
+import zipfile
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from flask import Blueprint, current_app, jsonify, request, send_file
+from sqlalchemy.exc import IntegrityError
+from werkzeug.exceptions import Forbidden
+
+from extensions import db
+from models import User
+from models.ai_model import AiModel
+from models.project import Activity, Grant, Project, Release
+from models.training import TrainingDataset, TrainingJob
+from security import current_user, has_perm, permission_required
+from services import releases as rel
+from services.organization_auth import current_context
+from services.training import normalize_train_hyperparams, test_predict
+
+project_bp = Blueprint("projects", __name__, url_prefix="/api/ai/projects")
+
+
+@project_bp.errorhandler(ValueError)
+@project_bp.errorhandler(OSError)
+@project_bp.errorhandler(IntegrityError)
+def invalid(exc):
+    db.session.rollback()
+    message = str(exc) if isinstance(exc, ValueError) else "文件不可用或版本冲突，请刷新后检查"
+    return jsonify(code=400, message=message), 400
+
+
+def ok(data=None):
+    return jsonify(code=0, data=data)
+
+
+def project_for(pid, owner=False):
+    user = current_user()
+    p = db.session.get(Project, int(pid))
+    if not p or (not user.is_admin and user.id != p.owner and (owner or user.id not in p.members)):
+        raise Forbidden("无项目权限")
+    org = current_context(user)
+    if p.org != org and not (user.is_admin and org is None):
+        raise Forbidden("请切换项目所属组织")
+    return p
+
+
+def audit(pid, action, aid=None, **info):
+    entry = Activity(project=pid, asset=aid, author=current_user().id, action=action, info=info)
+    db.session.add(entry)
+    db.session.commit()
+    return ok(entry.id)
+
+
+def project_detail(p):
+    return dict(
+        id=p.id,
+        name=p.name,
+        members=p.members,
+        owner=p.owner,
+        org=p.org,
+        manage=current_user().is_admin or p.owner == current_user().id,
+    )
+
+
+@project_bp.get("")
+@permission_required("ai:training:list")
+def projects():
+    rows = []
+    for p in Project.query.order_by(Project.id.desc()).all():
+        try:
+            rows.append(project_detail(project_for(p.id)))
+        except Forbidden:
+            continue
+    return ok(rows)
+
+
+@project_bp.post("")
+@permission_required("ai:training:add")
+def create():
+    u = current_user()
+    name = str(request.json.get("name") or "").strip()
+    if not name or len(name) > 100:
+        raise ValueError("项目名称须在 1 到 100 字之间")
+    p = Project(name=name, owner=u.id, org=current_context(u))
+    db.session.add(p)
+    db.session.commit()
+    return ok(project_detail(p))
+
+
+@project_bp.put("/<int:pid>/members")
+@permission_required("ai:training:edit")
+def members(pid):
+    p = project_for(pid, True)
+    ids = set(map(int, request.json.get("members", [])))
+    if any(not db.session.get(User, i) for i in ids):
+        raise ValueError("成员不存在")
+    p.members = sorted(ids)
+    return audit(pid, "更新成员", members=p.members)
+
+
+def asset_data(pid, a):
+    return dict(
+        id=a.id,
+        kind=a.kind,
+        project=a.project,
+        family=a.family,
+        version=a.version,
+        parent=a.parent,
+        source=a.source,
+        digest=a.digest,
+        info=a.info,
+        rights=sorted(rel.rights(pid, a)),
+        created=a.created.isoformat(),
+        author=a.author,
+    )
+
+
+@project_bp.get("/<int:pid>")
+@permission_required("ai:training:query")
+def overview(pid):
+    p = project_for(pid)
+    grants = Grant.query.filter((Grant.issuer == pid) | (Grant.target == pid)).order_by(Grant.id.desc()).all()
+    shared = [g.asset for g in grants if g.target == pid and rel.accessible(g)]
+    assets = (
+        Release.query.filter((Release.project == pid) | Release.id.in_(shared))
+        .order_by(Release.id.desc())
+        .all()
+    )
+    activity = Activity.query.filter_by(project=pid).order_by(Activity.id.desc()).limit(100).all()
+    jobs = [
+        dict(j.to_dict(), inputs=j.hyperparams_dict())
+        for j in TrainingJob.query.order_by(TrainingJob.id.desc()).all()
+        if j.hyperparams_dict().get("projectId") == pid
+    ]
+    return ok(
+        dict(
+            project=project_detail(p),
+            assets=[asset_data(pid, a) for a in assets],
+            jobs=jobs,
+            grants=[
+                dict(
+                    id=g.id,
+                    asset=g.asset,
+                    issuer=g.issuer,
+                    target=g.target,
+                    rights=g.rights,
+                    expires=g.expires.isoformat(),
+                    active=rel.accessible(g),
+                )
+                for g in grants
+            ],
+            activity=[
+                dict(
+                    id=e.id,
+                    action=e.action,
+                    asset=e.asset,
+                    author=e.author,
+                    created=e.created.isoformat(),
+                    info=e.info,
+                )
+                for e in activity
+            ],
+        )
+    )
+
+
+@project_bp.post("/<int:pid>/data")
+@permission_required("ai:training:edit")
+def freeze(pid):
+    project_for(pid, True)
+    d = request.json
+    ds = TrainingDataset.query.get_or_404(int(d["datasetId"]))
+    marker = Path(current_app.config["UPLOAD_FOLDER"]) / "datasets" / str(ds.id) / ".project"
+    if marker.exists() and int(marker.read_text()) != pid:
+        raise Forbidden("草稿属于其他项目")
+    parent = rel.require(pid, d["parent"], "copy", "data") if d.get("parent") else None
+    family = d.get("family", "").strip() or (parent.family if parent else ds.name)
+    latest = (
+        Release.query.filter_by(project=pid, kind="data", family=family)
+        .order_by(Release.version.desc())
+        .first()
+    )
+    if latest and not parent:
+        if latest.source == ds.id:
+            parent = latest
+        else:
+            raise ValueError("已有同名数据集，请明确选择父版本")
+    if latest and parent and latest.project == pid and parent.project != pid:
+        raise ValueError("请使用新系列名称复制其他项目的版本")
+    if parent and latest and parent.family != family:
+        raise ValueError("父版本与系列不匹配")
+    a = rel.publish(
+        pid,
+        current_user().id,
+        "data",
+        family,
+        ds.id,
+        lambda dest: rel.snapshot_data(ds, dest, parent, d.get("negative") is True),
+        parent.id if parent else None,
+    )
+    return ok(asset_data(pid, a))
+
+
+@project_bp.post("/<int:pid>/fork/<int:aid>")
+@permission_required("ai:training:add")
+def fork(pid, aid):
+    project_for(pid, True)
+    a = rel.require(pid, aid, "copy")
+    path = rel.verify(a)
+    if a.kind == "model":
+        item = rel.publish_weight(
+            pid, current_user().id, path, a.family + " 副本", None, dict(a.info, origin=aid), aid
+        )
+        return ok(dict(asset=item.id))
+    ds = TrainingDataset(name=f"{a.family} · v{a.version} 派生草稿", format="yolo_flat", status="draft")
+    ds.set_class_list(a.info["classes"])
+    db.session.add(ds)
+    db.session.flush()
+    raw = Path(current_app.config["UPLOAD_FOLDER"]) / "datasets" / str(ds.id) / "raw"
+    splits = {}
+    try:
+        for tree in ("images", "labels"):
+            (raw / tree).mkdir(parents=True)
+        for split in ("train", "val"):
+            for f in (rel.root(a) / "images" / split).iterdir():
+                if f.name in splits:
+                    raise ValueError("跨集合文件重名，请先整理")
+                splits[f.name] = split
+                shutil.copyfile(f, raw / "images" / f.name)
+                label = f.stem + ".txt"
+                shutil.copyfile(rel.root(a) / "labels" / split / label, raw / "labels" / label)
+        (raw.parent / ".project").write_text(str(pid))
+        (raw.parent / ".parent.json").write_text(json.dumps(dict(release=aid, splits=splits)))
+        ds.storage_path = f"datasets/{ds.id}/raw"
+        audit(pid, "派生标注草稿", aid, datasetId=ds.id)
+        return ok(dict(datasetId=ds.id))
+    except Exception:
+        shutil.rmtree(raw, ignore_errors=True)
+        raise
+
+
+@project_bp.post("/<int:pid>/jobs")
+@permission_required("ai:training:add")
+def plan_job(pid):
+    project_for(pid)
+    d = request.json
+    a = rel.require(pid, d["snapshotId"], kind="data")
+    base = d.get("baseModel", "yolo11s.pt")
+    if base not in {"yolo11n.pt", "yolo11s.pt", "yolov8n.pt", "yolov8s.pt"}:
+        raise ValueError("基座模型不可用")
+    hp = normalize_train_hyperparams(d)
+    hp.update(snapshotId=a.id, projectId=pid, createdBy=current_user().id, digest=a.digest)
+    if d.get("parentModelId"):
+        parent = rel.require(pid, d["parentModelId"], "copy", "model")
+        if not parent.info["filename"].endswith(".pt"):
+            raise ValueError("微调需要 PT 权重")
+        if parent.info.get("classes") and parent.info["classes"] != a.info["classes"]:
+            raise ValueError("请先核对父模型类别表")
+        hp.update(parentModelId=parent.id, parentDigest=parent.digest)
+        base = f"{parent.family} v{parent.version}"
+    job = TrainingJob(
+        job_name=(d.get("jobName") or a.family)[:128],
+        base_model=base,
+        status="pending",
+        total_epochs=hp["epochs"],
+    )
+    job.set_hyperparams(hp)
+    db.session.add(job)
+    db.session.flush()
+    job.run_name = f"train_{job.id}"
+    audit(pid, "新建待启动任务", a.id, job=job.id, parent=hp.get("parentModelId"))
+    return ok(job.to_dict())
+
+
+@project_bp.post("/<int:pid>/models")
+@permission_required("ai:training:edit")
+def register(pid):
+    project_for(pid, True)
+    d = request.json
+    parent = None
+    if d.get("jobId"):
+        job = TrainingJob.query.get_or_404(int(d["jobId"]))
+        hp = job.hyperparams_dict()
+        if hp.get("projectId", pid) != pid:
+            raise Forbidden("任务不属于此项目")
+        if job.status != "done" or not job.output_weight_path:
+            raise ValueError("请先完成训练")
+        path = Path(current_app.config["UPLOAD_FOLDER"]) / job.output_weight_path
+        src = job.id
+        parent = hp.get("parentModelId")
+        a = rel.require(pid, hp["snapshotId"], kind="data") if hp.get("snapshotId") else None
+        info = dict(
+            job=src,
+            snapshotId=hp.get("snapshotId"),
+            metrics=job.metrics_dict().get("latest", {}),
+            classes=a.info["classes"] if a else [],
+            legacy=a is None,
+            params=hp,
+        )
+        name = a.family if a else job.job_name
+    else:
+        if not has_perm(current_user(), "ai:model:download"):
+            raise Forbidden("缺少权重导出权限")
+        from routes.ai_model import _resolve_detect_runtime
+
+        m = AiModel.query.get_or_404(int(d["modelId"]))
+        if m.task != "object-detection" or m.status != "0":
+            raise ValueError("仅支持启用的目标检测模型")
+        path = Path(_resolve_detect_runtime(m)[1])
+        src = m.id
+        info = dict(modelKey=m.model_key, legacy=True)
+        name = m.model_name
+    a = rel.publish_weight(
+        pid, current_user().id, path, (d.get("family") or name).strip()[:100], src, info, parent
+    )
+    return ok(asset_data(pid, a))
+
+
+@project_bp.post("/<int:pid>/compare")
+@permission_required("ai:training:query")
+def compare(pid):
+    project_for(pid)
+    ids = list(dict.fromkeys(map(int, request.form.getlist("models"))))
+    if not 1 <= len(ids) <= 2:
+        raise ValueError("请选择一到两个版本")
+    assets = [rel.require(pid, i, kind="model") for i in ids]
+    if request.form.get("dataset"):
+        dataset = rel.require(pid, request.form["dataset"], kind="data")
+        if dataset.project != pid:
+            raise Forbidden("独立评估需使用本项目的验证或测试集")
+        split = request.form.get("split", "val")
+        if split not in ("val", "test") or not dataset.info["counts"].get(split):
+            raise ValueError("选定划分无样本")
+        if any(a.info.get("classes") and a.info["classes"] != dataset.info["classes"] for a in assets):
+            raise ValueError("评估集和模型的类别表不一致")
+        rel.verify(dataset)
+        results = []
+        import yaml
+
+        from services.training import validate_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = rel.spec(rel.root(dataset), dataset.info["classes"])
+            spec["val"] = "images/" + split
+            path = Path(tmp) / "evaluation.yaml"
+            path.write_text(yaml.safe_dump(spec, allow_unicode=True))
+            for a in assets:
+                metrics = validate_model(
+                    rel.verify(a),
+                    path,
+                    device=request.form.get("device", "0")
+                    if request.form.get("device") in ("cpu", "0")
+                    else "0",
+                )
+                results.append(dict(metrics=metrics))
+        entry = audit(
+            pid,
+            "数据集评估",
+            ids[0],
+            models=ids,
+            dataset=dataset.id,
+            split=split,
+            digest=dataset.digest,
+            metrics=results,
+        )
+        return ok(dict(results=results, report=entry.get_json()["data"]))
+    image = request.files["file"].read(12 * 1024 * 1024 + 1)
+    conf = float(request.form.get("conf", 0.25))
+    if not 0 < conf < 1 or len(image) > 12 * 1024 * 1024:
+        raise ValueError("请检查阈值及图片大小")
+    results = [test_predict(rel.verify(a), image, conf) for a in assets]
+    record = audit(
+        pid,
+        "同图评估",
+        ids[0],
+        models=ids,
+        image=hashlib.sha256(image).hexdigest(),
+        conf=conf,
+        counts=[r["count"] for r in results],
+    )
+    return ok(dict(results=results, report=record.get_json()["data"]))
+
+
+@project_bp.post("/<int:pid>/review")
+@permission_required("ai:training:edit")
+def review(pid):
+    project_for(pid, True)
+    d = request.json
+    report = (
+        Activity.query.filter_by(id=d["report"], project=pid)
+        .filter(Activity.action.in_(["同图评估", "数据集评估"]))
+        .first_or_404()
+    )
+    model = rel.require(pid, d["asset"], kind="model")
+    if model.id not in report.info["models"] or not d.get("reason", "").strip():
+        raise ValueError("请填写有效的评估结论")
+    return audit(
+        pid,
+        "允许试运行" if d.get("approve") else "退回评估",
+        model.id,
+        report=report.id,
+        reason=d["reason"][:500],
+    )
+
+
+@project_bp.post("/<int:pid>/grant")
+@permission_required("ai:training:edit")
+def grant(pid):
+    p = project_for(pid, True)
+    d = request.json
+    a = rel.require(pid, d["asset"], "delegate")
+    target = db.session.get(Project, int(d["target"]))
+    if (
+        not target
+        or target.id == pid
+        or target.id == a.project
+        or (target.org != p.org and not current_user().is_admin)
+    ):
+        raise ValueError("目标项目无效")
+    allowed = set(d.get("rights") or [])
+    if not allowed or allowed - rel.RIGHTS:
+        raise ValueError("请选择授权范围")
+    expires = datetime.utcnow() + timedelta(days=min(365, max(1, int(d.get("days", 30)))))
+    parent = None
+    if a.project != pid:
+        parent = next(
+            (g for g in Grant.query.filter_by(asset=a.id, target=pid) if accessible_parent(g, allowed)), None
+        )
+        if not parent:
+            raise Forbidden("超出上级授权")
+        expires = min(expires, parent.expires)
+    g = Grant(
+        asset=a.id,
+        issuer=pid,
+        target=target.id,
+        rights=sorted(allowed),
+        expires=expires,
+        author=current_user().id,
+        parent=parent.id if parent else None,
+    )
+    db.session.add(g)
+    return audit(pid, "授予版本权限", a.id, target=target.id, rights=g.rights)
+
+
+def accessible_parent(grant, allowed):
+    return rel.accessible(grant) and allowed.union({"delegate"}).issubset(grant.rights)
+
+
+@project_bp.post("/<int:pid>/revoke/<int:gid>")
+@permission_required("ai:training:edit")
+def revoke(pid, gid):
+    project_for(pid, True)
+    g = Grant.query.filter_by(id=gid, issuer=pid).first_or_404()
+    g.revoked = True
+    return audit(pid, "撤销授权", g.asset, grant=gid)
+
+
+@project_bp.get("/<int:pid>/download/<int:aid>")
+@permission_required("ai:training:query")
+def download(pid, aid):
+    project_for(pid)
+    a = rel.require(pid, aid, "download")
+    path = rel.verify(a)
+    audit(pid, "下载版本", aid)
+    if a.kind == "model":
+        return send_file(path, as_attachment=True, download_name=f"v{a.id}{path.suffix}")
+    f = tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024)
+    with zipfile.ZipFile(f, "w") as archive:
+        for file in rel.root(a).rglob("*"):
+            if file.is_file() and file.suffix != ".cache" and file.name != "data.yaml":
+                archive.write(file, file.relative_to(rel.root(a)))
+        import yaml
+
+        archive.writestr(
+            "data.yaml",
+            yaml.safe_dump(dict(rel.spec(Path("."), a.info["classes"]), path="."), allow_unicode=True),
+        )
+    f.seek(0)
+    return send_file(f, mimetype="application/zip", as_attachment=True, download_name=f"dataset-{aid}.zip")
+
+
+@project_bp.get("/<int:pid>/applications")
+@permission_required("ai:pipeline:query")
+def applications(pid):
+    from models.pipeline import AiPipelineVersion
+    from models.project import Binding
+    from services.project_deploy import live
+
+    project_for(pid)
+    versions = [
+        dict(id=v.id, name=v.pipeline.name, pipelineId=v.pipeline_id, version=v.version)
+        for v in AiPipelineVersion.query.order_by(AiPipelineVersion.id.desc()).all()
+        if v.dag().get("projectId") == pid and v.pipeline
+    ]
+    bindings = []
+    for b in Binding.query.filter_by(project=pid).all():
+
+        def status(r):
+            s = live(r)
+            if r:
+                return dict(
+                    r,
+                    running=bool(s and s.running),
+                    frames=s.stats.get("frames") if s else 0,
+                    error=s.error if s else "",
+                )
+
+        bindings.append(
+            dict(
+                id=b.id,
+                pipeline=b.pipeline,
+                camera=b.camera,
+                active=status(b.active),
+                candidate=status(b.candidate),
+                previous=b.previous,
+            )
+        )
+    return ok(dict(versions=versions, bindings=bindings))
+
+
+@project_bp.post("/<int:pid>/deploy")
+@permission_required("ai:pipeline:edit")
+def deploy(pid):
+    from services.project_deploy import execute, lock
+
+    if not has_perm(current_user(), "camera:query"):
+        raise Forbidden("缺少相机访问权限")
+    project_for(pid, True)
+    with lock:
+        outcome = execute(pid, request.json)
+        audit(
+            pid,
+            "应用发布 / " + str(request.json.get("action"))[:12],
+            version=request.json.get("version"),
+            result=outcome,
+        )
+        return ok(outcome)
+
+
+@project_bp.post("/<int:pid>/feedback")
+@permission_required("ai:training:edit")
+def feedback(pid):
+    import uuid
+
+    from models.project import Binding
+    from services.project_deploy import live
+
+    project_for(pid)
+    d = request.json
+    b = Binding.query.filter_by(project=pid, id=d["binding"]).first_or_404()
+    record = b.candidate or b.active
+    s = live(record)
+    if not s or not s.running or not s.original_jpeg:
+        raise ValueError("请先确认预览中有可用画面")
+    did = int(d["datasetId"])
+    folder = Path(current_app.config["UPLOAD_FOLDER"]) / "datasets" / str(did)
+    if (
+        not (folder / ".parent.json").is_file()
+        or not (folder / ".project").exists()
+        or int((folder / ".project").read_text()) != pid
+    ):
+        raise ValueError("请选择本项目派生草稿")
+    name = "review_" + uuid.uuid4().hex + ".jpg"
+    (folder / "raw/images" / name).write_bytes(s.original_jpeg)
+    return audit(
+        pid,
+        "待复核回流",
+        datasetId=did,
+        camera=b.camera,
+        file=name,
+        version=record["version"],
+        frame=s.frame_seq,
+        runKey=s.run_key,
+    )
