@@ -7,7 +7,7 @@
       </div>
       <div class="metrics-acts">
         <el-button size="small" @click="load">刷新</el-button>
-        <el-button size="small" type="primary" @click="$router.push('/ai/pipeline')">全部任务 →</el-button>
+        <el-button size="small" type="primary" @click="$router.push('/ai/applications')">应用管理 →</el-button>
       </div>
     </div>
 
@@ -47,8 +47,8 @@
           <li v-else>MQTT {{ row.stats?.mqttOk ?? 0 }}/{{ row.stats?.mqttFail ?? 0 }} · VLM ✓{{ row.stats?.vlmConfirm ?? 0 }}</li>
         </ul>
         <div class="task-acts">
-          <el-button type="primary" size="small" @click="$router.push('/ai/pipeline')">查看运行</el-button>
-          <el-button size="small" @click="stopOne(row)">停止</el-button>
+          <el-button type="primary" size="small" @click="$router.push({path:'/ai/applications', query:{app:row.pipelineId}})">查看运行</el-button>
+          <el-button v-if="!row.bindingId" v-permission="'ai:pipeline:edit'" size="small" @click="stopOne(row)">停止</el-button>
         </div>
       </div>
     </div>

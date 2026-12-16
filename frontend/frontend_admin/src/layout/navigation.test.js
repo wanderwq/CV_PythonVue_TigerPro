@@ -17,6 +17,15 @@ const tree = [
 ]
 const links = (items, permission = false) => navigationEntries(buildNavigation(items, permission))
 
+test('application management follows the editor menu and stays independently searchable', () => {
+  const entries = links([{ path: '/ai/pipeline', name: '视频分析流水线' }])
+  assert.equal(searchNavigation(entries, '应用管理')[0].path, '/ai/applications')
+  assert.equal(searchNavigation(entries, '应用编排')[0].path, '/ai/pipeline')
+  assert.equal(links(tree).some(e => e.path === '/ai/applications'), false)
+  assert.equal(navigationEntries(buildNavigation([{path:'/ai/pipeline'}], false, false))
+    .some(e => e.path === '/ai/applications'), false)
+})
+
 test('only permitted links and nonempty sections remain for restricted roles', () => {
   assert.deepEqual(links([]).map(x => x.path), ['/index'])
   assert.deepEqual(links([], true).map(x => x.path), ['/index', '/ai/workshop', '/ai/scenarios'])

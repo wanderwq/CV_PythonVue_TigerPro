@@ -8,8 +8,9 @@
         :label="v.name + ' · v' + v.version + ' (#' + v.id + ')'"
       />
     </el-select>
-    <el-button @click="edit(null)">新建应用</el-button>
-    <el-button :disabled="!version" @click="edit(selected)">编辑选中版本</el-button>
+    <el-button v-if="!pipelineId" @click="edit(null)">新建应用</el-button>
+    <el-button v-if="!pipelineId" :disabled="!version" @click="edit(selected)">编辑选中版本</el-button>
+    <el-button v-if="!pipelineId" @click="router.push({ path: '/ai/applications', query: { project: pid } })">应用管理</el-button>
     <el-button @click="refresh">刷新实例</el-button>
   </div>
   <el-alert
@@ -54,7 +55,7 @@
       ><template #default="{ row }">
         <template v-if="row[k]">
           <el-button link type="primary" @click="view = row[k].key"
-            >版本 #{{ row[k].version }} · {{ row[k].running ? row[k].frames + ' 帧' : '已停止' }}</el-button
+            >{{ versionLabel(row[k].version) }} · {{ row[k].running ? row[k].frames + ' 帧' : '已停止' }}</el-button
           >
           <div>{{ row[k].error }}</div>
         </template>
@@ -65,14 +66,14 @@
         <el-button link v-if="row.candidate" @click="act('abort', row)">结束试运行</el-button>
         <el-button link type="primary" @click="feedback(row)">回流待标注</el-button>
         <el-button link v-if="row.previous && !row.candidate" type="warning" @click="act('rollback', row)"
-          >恢复 #{{ row.previous.version }}</el-button
+          >恢复 {{ versionLabel(row.previous.version) }}</el-button
         >
         <el-button link type="danger" v-if="row.active" @click="act('stop', row)">停止正式实例</el-button>
       </template></el-table-column
     >
   </el-table>
-  <el-dialog title="当前实例预览" :model-value="!!view" @close="view = ''" destroy-on-close>
-    <img v-if="view" :src="pipelineApi.overlayUrl(view)" alt="实例输出" style="width: 100%" />
+  <el-dialog title="当前实例预览" :model-value="!!view" @close="view = ''" destroy-on-close append-to-body>
+    <img v-if="view" :src="pipelineApi.overlayUrl(view)" alt="实例输出" style="width: 100%; max-height: 65vh; object-fit: contain" />
   </el-dialog>
 </template>
 <script setup>
@@ -83,7 +84,8 @@ import request from '../../../api/request'
 import { pipelineApi } from '../../../api/pipeline'
 import { cameraApi } from '../../../api/camera'
 import RegionEditor from './RegionEditor.vue'
-const props = defineProps({ pid: Number })
+const props = defineProps({ pid: Number, pipelineId: Number, initialVersion: Number })
+const emit = defineEmits(['changed'])
 const router = useRouter(),
   base = '/ai/projects/' + props.pid
 const items = ref({ versions: [], bindings: [] }),
@@ -95,6 +97,10 @@ const items = ref({ versions: [], bindings: [] }),
   pre = ref({}),
   trial = ref('')
 const selected = computed(() => items.value.versions.find((v) => v.id === version.value))
+function versionLabel(id) {
+  const revision = items.value.versions.find(v => v.id === id)
+  return revision ? 'v' + revision.version + ' (#' + id + ')' : '版本 #' + id
+}
 const ready = computed(() => version.value && cameras.value.length && cameras.value.every((c) => c.cameraId))
 watch(
   [version, cameras],
@@ -105,10 +111,17 @@ watch(
   { deep: true },
 )
 async function refresh() {
-  items.value = (await request.get(base + '/applications')).data
+  const data = (await request.get(base + '/applications')).data
+  if (props.pipelineId) {
+    data.versions = data.versions.filter(v => v.pipelineId === props.pipelineId)
+    data.bindings = data.bindings.filter(b => b.pipeline === props.pipelineId)
+  }
+  items.value = data
 }
 onMounted(async () => {
   await refresh()
+  if (props.initialVersion && items.value.versions.some(v => v.id === props.initialVersion))
+    version.value = props.initialVersion
   options.value = (await cameraApi.list({ pageSize: 1000, status: '0' })).data.rows
 })
 function edit(v) {
@@ -141,6 +154,7 @@ async function act(action, row) {
         digest: pre.value.digest,
         trialKey: trial.value,
         binding: row?.id,
+        runKey: action === 'abort' ? row?.candidate?.key : action === 'stop' ? row?.active?.key : undefined,
         confirm: action === 'publish',
       },
       { timeout: 0 },
@@ -161,6 +175,7 @@ async function act(action, row) {
     else ElMessage.success('操作完成')
   } finally {
     busy.value = false
+    emit('changed')
     await refresh()
   }
 }

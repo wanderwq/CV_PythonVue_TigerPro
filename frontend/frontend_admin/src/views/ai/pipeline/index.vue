@@ -460,7 +460,7 @@
 
     <!-- 组件管理弹窗 -->
     <footer class="studio-footer">
-      <button @click="openList">应用列表</button><button @click="newApp">另存为</button>
+      <button @click="toManagement()">应用管理</button><button @click="openList">应用列表</button><button @click="newApp">另存为</button>
       <button @click="mainTab = mainTab === 'params' ? 'flow' : 'params'">
         {{ mainTab === 'params' ? '返回画布' : '参数配置' }}
       </button>
@@ -618,6 +618,7 @@ function adjacent(up) {
   )
 }
 function goDeploy() {
+  if (route.query.from === 'apps' && editId.value) return toManagement(true)
   router.push({ path: '/ai/projects', query: { project: projectId.value, tab: 3 } })
 }
 function newApp() {
@@ -649,7 +650,7 @@ async function loadVersions() {
 function openHistory(id) {
   oldId.value = id
   const version = history.value.find((v) => v.id === id)
-  if (version) dagToGraph(version.dag)
+  if (version) dagToGraph({ ...version.dag, name: form.name })
 }
 const liveUrl = ref()
 function clearLive() {
@@ -709,7 +710,7 @@ const defaultEdgeOptions = {
 
 const rows = ref([])
 const templates = ref([])
-const templateId = ref('application')
+const templateId = ref(route.query.template || 'application')
 const nodeTypeMeta = ref([])
 const editId = ref(null)
 const busy = ref(false)
@@ -775,7 +776,12 @@ function openList() {
   selectedId.value = ''
   listOpen.value = true
 }
+function toManagement(deploy = false) {
+  router.push({ path: '/ai/applications', query: { project: projectId.value || undefined,
+    app: deploy ? editId.value : undefined, deploy: deploy ? 1 : undefined } })
+}
 function leave() {
+  if (route.query.from === 'apps') return toManagement()
   if (projectId.value) goDeploy()
   else router.push('/')
 }
@@ -1362,7 +1368,8 @@ async function applyTemplate() {
     params.cameraIds = form.cameraIdsText || '1,2'
   }
   const res = await pipelineApi.getTemplate(templateId.value, params)
-  dagToGraph(res.data)
+  dagToGraph(route.query.from === 'apps' && (editId.value || nodes.value.length)
+    ? { ...res.data, name: form.name } : res.data)
   if (templateId.value === 'application') {
     const roi = nodes.value.find((n) => n.data.nodeType === 'logic.roi')
     if (roi) {
@@ -1396,6 +1403,7 @@ async function onPick(row) {
   history.value = (await request.get('/ai/pipeline/' + row.id + '/versions')).data
   oldId.value = res.data.versionId
   dagToGraph(res.data.dag || {})
+  form.name = res.data.name
   await nextTick()
   baseline.value = dagJson.value
   mainTab.value = 'flow'
@@ -1510,6 +1518,7 @@ onMounted(async () => {
     await loadVersions()
     if (!templates.value.some((t) => t.id === templateId.value)) templateId.value = templates.value[0]?.id
     await applyTemplate()
+    if (route.query.from === 'apps' && route.query.name) form.name = String(route.query.name).slice(0, 128)
   }
   if (useUserStore().hasPerm('ai:model:list'))
     request.get('/ai/model', { params: { pageSize: 1000 } }).then((r) => {

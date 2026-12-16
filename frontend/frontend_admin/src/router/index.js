@@ -40,7 +40,8 @@ const routes = [
       { path: 'ai/handpose', name: 'aiHandpose', component: () => import('../views/ai/handpose/index.vue'), meta: { title: '手势识别' } },
       { path: 'ai/fall', name: 'aiFall', component: () => import('../views/ai/fall/index.vue'), meta: { title: '跌倒检测' } },
       { path: 'ai/defect', name: 'aiDefect', component: () => import('../views/ai/defect/index.vue'), meta: { title: '缺陷诊断' } },
-      { path: 'ai/pipeline', name: 'aiPipeline', component: () => import('../views/ai/pipeline/index.vue'), meta: { title: '视频分析流水线' } },
+      { path: 'ai/applications', name: 'aiApplications', component: () => import('../views/ai/pipeline/Applications.vue'), meta: { title: '应用管理' } },
+      { path: 'ai/pipeline', name: 'aiPipeline', component: () => import('../views/ai/pipeline/index.vue'), meta: { title: '应用编排' } },
       { path: 'ai/pipeline/metrics', name: 'aiPipelineMetrics', component: () => import('../views/ai/pipeline/metrics.vue'), meta: { title: '流水线指标' } },
       { path: 'ai/alert', name: 'aiAlert', component: () => import('../views/ai/alert/index.vue'), meta: { title: '告警中心' } },
       { path: 'ai/text', name: 'aiText', component: () => import('../views/ai/text/index.vue'), meta: { title: '文本分析' } },
@@ -130,6 +131,7 @@ router.beforeEach(async (to) => {
     }
   }
   if (to.name === 'workshop' && !store.hasPerm('ai:model:list')) return '/index'
+  if (to.name === 'aiApplications' && (!store.hasPerm('ai:pipeline:list') || !store.hasPerm('ai:pipeline:query'))) return '/index'
   return true
 })
 

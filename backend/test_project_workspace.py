@@ -424,3 +424,54 @@ def test_project_pipeline_versions_and_access(workspace):
     user.is_admin = False
     assert client.get(url).status_code == 403
     assert client.get(url + "/versions").status_code == 403
+
+
+def test_application_catalog_and_live_guards(workspace, monkeypatch):
+    client, _, user = workspace
+    monkeypatch.setattr(rt, "_sessions", {})
+    url = "/api/ai/pipeline"
+    dag = build_template("basic")
+    item = client.post(url, json=dict(name="Standalone", dag=dag)).get_json()["data"]
+    path = f"{url}/{item['id']}"
+    assert client.put(path, json={"name": "  "}).status_code == 400
+    assert client.put(path, json={"status": "1"}).status_code == 200
+    assert client.post(path + "/start").status_code == 400
+    assert client.put(path, json={"status": "0", "name": "Renamed"}).status_code == 200
+    assert client.put(path, json={"dag": dag}).status_code == 200
+    live = rt.PipelineSession("run", item["id"], item["versionId"], 1, {}, "", None)
+    rt._register(live)
+    row = client.get(url + "/applications").get_json()["data"]["rows"][0]
+    assert row["currentVersion"] == 2 and row["instances"][0]["version"] == 1
+    assert row["name"] == "Renamed" and row["nodeCount"] == 3 and "dag" not in row
+    assert client.put(path, json={"status": "1"}).status_code == 400
+    assert client.delete(path).status_code == 400
+    assert live.running
+    rt.stop_run(live.run_key)
+    assert client.delete(path).status_code == 200
+    assert client.get(url + "/applications").get_json()["data"]["rows"] == []
+
+
+def test_application_catalog_stale_binding_and_project_isolation(workspace):
+    from models.project import Binding
+
+    client, folder, user = workspace
+    weight = folder / "test.pt"
+    weight.write_bytes(b"fixture")
+    release = releases.publish_weight(1, 1, weight, "test", None, {})
+    url = "/api/ai/pipeline"
+    dag = build_template("basic")
+    dag["projectId"] = 1
+    dag["nodes"][1]["config"]["releaseId"] = release.id
+    item = client.post(url, json=dict(name="Private", dag=dag)).get_json()["data"]
+    b = Binding(project=1, pipeline=item["id"], camera=1, active=dict(key="latest", version=item["versionId"]))
+    db.session.add(b)
+    db.session.commit()
+    data = client.get(url + "/applications").get_json()["data"]
+    assert data["rows"][0]["instances"][0]["running"] is False
+    path = "/api/ai/projects/1/deploy"
+    assert client.post(path, json=dict(action="stop", binding=b.id, runKey="previous")).status_code == 400
+    assert b.active["key"] == "latest"
+    assert client.post(path, json=dict(action="stop", binding=b.id, runKey="latest")).status_code == 200
+    user.id, user.is_admin = 21, False
+    assert client.get(url + "/applications").get_json()["data"] == {"rows": [], "projects": []}
+    assert client.put(f"{url}/{item['id']}", json={"status": "1"}).status_code == 403

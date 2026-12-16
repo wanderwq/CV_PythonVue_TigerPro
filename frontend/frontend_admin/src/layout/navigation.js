@@ -32,7 +32,7 @@ export function activeMenuKey({ path, query }) {
   return path
 }
 
-export function buildNavigation(routers, canListModels) {
+export function buildNavigation(routers, canListModels, canManageApps = true) {
   const available = new Map(leaves(routers).map(m => [m.path, m]))
   // The workshop is a client route. The scenarios page also supports older menu seeds.
   available.delete('/index')
@@ -51,6 +51,10 @@ export function buildNavigation(routers, canListModels) {
     if (children.length) return { key: id, name, icon, children }
   }
   const train = take('/ai/training')
+  if (available.has('/ai/pipeline')) {
+    if (canManageApps) available.set('/ai/applications', { path: '/ai/applications', name: '应用管理', icon: 'Grid' })
+    available.set('/ai/pipeline', { ...available.get('/ai/pipeline'), name: '应用编排', alias: '视频分析流水线' })
+  }
   const sections = [
     { name: '常用功能', items: [
       { path: '/index', name: '工作台', icon: 'House' },
@@ -64,6 +68,7 @@ export function buildNavigation(routers, canListModels) {
       ...(train ? training.map(m => ({ ...m, alias: train.name })) : []),
     ] },
     { name: '智能应用', items: [
+      take('/ai/applications'),
       group('vision', '图像与视频', 'Picture', [
         '/ai/video', '/ai/camera', '/ai/imgcls', '/ai/livecls', '/ai/segment', '/ai/inpaint',
       ]),

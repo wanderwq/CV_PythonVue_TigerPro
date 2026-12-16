@@ -286,6 +286,106 @@ def pipeline_metrics():
     })
 
 
+@pipeline_bp.get("/applications")
+@permission_required("ai:pipeline:list")
+def application_catalog():
+    """Latest edited version and live instances. Never include a DAG, stream URL or event payload."""
+    from werkzeug.exceptions import Forbidden
+
+    from models.camera import Camera
+    from models.project import Binding, Project
+    from routes.projects import project_for
+    from security import current_user, has_perm
+
+    user = current_user()
+    if not has_perm(user, "ai:pipeline:query"):
+        return jsonify(code=403, message="缺少应用查询权限"), 403
+    projects = {}
+    for project in Project.query.order_by(Project.id.desc()).all():
+        try:
+            project_for(project.id)
+        except Forbidden:
+            continue
+        projects[project.id] = dict(
+            id=project.id, name=project.name, manage=user.is_admin or user.id == project.owner
+        )
+    version = AiPipelineVersion
+    current = (
+        db.session.query(AiPipeline, version.id, version.dag_json)
+        .join(version, (AiPipeline.id == version.pipeline_id) & (AiPipeline.current_version == version.version))
+        .order_by(AiPipeline.update_time.desc(), AiPipeline.id.desc())
+    )
+    rows = {}
+    for app, vid, raw in current:
+        dag = json.loads(raw)
+        pid = dag.get("projectId")
+        if pid and pid not in projects:
+            continue
+        nodes = dag.get("nodes") or []
+        rows[app.id] = dict(
+            **app.to_dict(),
+            projectId=pid,
+            versionId=vid,
+            nodeCount=len(nodes),
+            modelCount=sum(n["type"].startswith("detect.") for n in nodes),
+            imageOnly=any(n["type"] == "source.image" for n in nodes),
+            instances=[],
+        )
+    if not rows:
+        return jsonify(code=0, data=dict(rows=list(rows.values()), projects=list(projects.values())))
+
+    # Bindings survive process restarts. A saved key alone is not evidence of a live camera.
+    live = {s["runKey"]: s for s in pipeline_runtime.list_sessions() if s["running"] and s["pipelineId"] in rows}
+    refs = {}
+    for binding in Binding.query.filter(Binding.pipeline.in_(list(rows))).all():
+        for slot in ("active", "candidate"):
+            ref = getattr(binding, slot)
+            if ref:
+                refs[ref["key"]] = (
+                    binding.pipeline, binding.camera, ref["version"], slot == "candidate", binding.id
+                )
+    for key, s in live.items():
+        refs.setdefault(key, (s["pipelineId"], s["cameraId"], s["versionId"], s["trial"], s["bindingId"]))
+    if refs:
+        ids = {r[2] for r in refs.values()}
+        versions = dict(db.session.query(version.id, version.version).filter(version.id.in_(ids)).all())
+        names = {}
+        if has_perm(user, "camera:list"):
+            cameras = {r[1] for r in refs.values()}
+            names = dict(db.session.query(Camera.id, Camera.name).filter(Camera.id.in_(cameras)).all())
+        for key, (app_id, camera, vid, trial, binding_id) in refs.items():
+            s = live.get(key, {})
+            stats = s.get("stats", {})
+            rows[app_id]["instances"].append(dict(
+                runKey=key, version=versions.get(vid), cameraId=camera, cameraName=names.get(camera),
+                trial=trial, bindingId=binding_id, running=bool(s),
+                stalled=bool(stats.get("sourceStalled") or s.get("error")),
+                fps=stats.get("lastFps"), frames=stats.get("frames", 0), alerts=stats.get("alerts", 0),
+            ))
+    return jsonify(code=0, data=dict(rows=list(rows.values()), projects=list(projects.values())))
+
+
+def _serialized(fn):
+    """Serialize app state transitions with project trial and publication."""
+    from functools import wraps
+    from services.project_deploy import lock
+
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        with lock:
+            return fn(*args, **kwargs)
+
+    return wrapped
+
+
+def _in_use(pid):
+    from models.project import Binding
+
+    return any(s["pipelineId"] == pid and s["running"] for s in pipeline_runtime.list_sessions()) or any(
+        b.active or b.candidate for b in Binding.query.filter_by(pipeline=pid)
+    )
+
+
 @pipeline_bp.get("")
 @permission_required("ai:pipeline:list")
 def list_pipelines():
@@ -303,8 +403,8 @@ def list_pipelines():
 def create_pipeline():
     data = request.get_json(silent=True) or {}
     name = (data.get("name") or "").strip()
-    if not name:
-        return jsonify(code=400, message="name 必填"), 400
+    if not name or len(name) > 128:
+        return jsonify(code=400, message="应用名称须为 1 到 128 字"), 400
     try:
         dag = parse_dag_json(data.get("dag"))
         validate_dag(dag, phase=_phase_for_dag(dag, data.get("phase")))
@@ -344,17 +444,29 @@ def get_pipeline(pid):
 
 @pipeline_bp.put("/<int:pid>")
 @permission_required("ai:pipeline:edit")
+@_serialized
 def update_pipeline(pid):
     pl = AiPipeline.query.get(pid)
     if not pl:
         return jsonify(code=404, message="流水线不存在"), 404
-    _check_access(pl)
+    project_id = _check_access(pl)
     data = request.get_json(silent=True) or {}
-    if "name" in data and str(data.get("name") or "").strip():
-        pl.name = str(data.get("name")).strip()
+    if "name" in data:
+        name = str(data.get("name") or "").strip()
+        if not name or len(name) > 128:
+            return jsonify(code=400, message="应用名称须为 1 到 128 字"), 400
+        pl.name = name
     if "description" in data:
         pl.description = (data.get("description") or "")[:500] or None
-    if "status" in data and str(data.get("status")) in ("0", "1"):
+    if "status" in data:
+        if project_id:
+            from routes.projects import project_for
+
+            project_for(project_id, True)
+        if str(data["status"]) not in ("0", "1"):
+            return jsonify(code=400, message="应用状态无效"), 400
+        if str(data["status"]) == "1" and _in_use(pid):
+            return jsonify(code=400, message="请先停止正式实例并结束试运行"), 400
         pl.status = str(data.get("status"))
 
     if "dag" in data:
@@ -383,6 +495,7 @@ def update_pipeline(pid):
 
 @pipeline_bp.delete("/<int:pid>")
 @permission_required("ai:pipeline:edit")
+@_serialized
 def delete_pipeline(pid):
     pl = AiPipeline.query.get(pid)
     if not pl:
@@ -390,11 +503,8 @@ def delete_pipeline(pid):
     project_id = _check_access(pl)
     if project_id:
         return jsonify(code=400, message="项目版本需保留追溯记录，请停用应用"), 400
-    # 停掉相关运行中会话
-    for s in pipeline_runtime.list_sessions():
-        if s.get("pipelineId") == pid and s.get("running"):
-            pipeline_runtime.stop_run(s["runKey"])
-            pipeline_runtime.persist_run_stopped(current_app._get_current_object(), s["runKey"])
+    if _in_use(pid):
+        return jsonify(code=400, message="请先停止运行实例再删除应用"), 400
     db.session.delete(pl)
     db.session.commit()
     return jsonify(code=0, message="已删除")
@@ -402,6 +512,7 @@ def delete_pipeline(pid):
 
 @pipeline_bp.post("/<int:pid>/start")
 @permission_required("ai:pipeline:edit")
+@_serialized
 def start_pipeline(pid):
     pl = AiPipeline.query.get(pid)
     if not pl:
@@ -481,7 +592,7 @@ def list_runs():
     if pid:
         q = q.filter_by(pipeline_id=int(pid))
     rows = q.order_by(AiPipelineRun.id.desc()).limit(50).all()
-    live = {s["runKey"]: s for s in _visible_sessions()}
+    live = {s["runKey"]: s for s in _visible_sessions() if not pid or s["pipelineId"] == int(pid)}
     out = []
     for r in rows:
         d = r.to_dict()

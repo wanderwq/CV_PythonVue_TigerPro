@@ -224,6 +224,10 @@ def execute(pid, data):
     action = data.get("action")
     if action in ("rollback", "stop", "abort"):
         b = Binding.query.filter_by(project=pid, id=data["binding"]).first_or_404()
+        if action in ("stop", "abort") and data.get("runKey"):
+            current = b.candidate if action == "abort" else b.active
+            if not current or current["key"] != data["runKey"]:
+                raise ValueError("实例已切换，请刷新后再操作")
         if action == "rollback":
             if not b.previous:
                 raise ValueError("无历史稳定版本")

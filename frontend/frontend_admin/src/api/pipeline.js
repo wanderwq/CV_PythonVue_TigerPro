@@ -9,6 +9,8 @@ function streamOrigin() {
 }
 
 export const pipelineApi = {
+  applications: () => request.get('/ai/pipeline/applications'),
+  versions: (id) => request.get(`/ai/pipeline/${id}/versions`),
   nodeTypes: () => request.get('/ai/pipeline/node-types'),
   templates: () => request.get('/ai/pipeline/templates'),
   getTemplate: (tid, params) => request.get(`/ai/pipeline/templates/${tid}`, { params }),
