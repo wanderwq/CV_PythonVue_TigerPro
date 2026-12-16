@@ -246,6 +246,18 @@ def _register(sess):
         _sessions[sess.run_key] = sess
 
 
+def camera_source(cam):
+    """Resolve upload-relative paths in the app context, before starting the reader."""
+    from services.camera_stream import _resolve_source
+
+    if cam.source_type not in ("file", "image"):
+        return cam.source or ""
+    try:
+        return _resolve_source(cam)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"相机 #{cam.id} 的本地文件不可用，请在摄像头管理中检查文件") from exc
+
+
 def start_run(
     *,
     app,
@@ -274,8 +286,6 @@ def start_run(
 
     eva_io.preflight(norm)
     camera_id = int(norm["cameraId"])
-    graph = prepare_graph(app, norm, pinned)
-    sample_fps = max((norm["nodes"][k]["config"].get("sampleFps", 4) for k in graph.models), default=4)
     from models.camera import Camera
 
     with app.app_context():
@@ -285,9 +295,12 @@ def start_run(
         if cam.status == "1":
             raise ValueError(f"摄像头 #{camera_id} 已停用")
         source_type = cam.source_type or "rtsp"
-        source = cam.source or ""
+        source = camera_source(cam)
         width = int(cam.resolution or 640)
         fps = int(cam.fps or 15)
+
+    graph = prepare_graph(app, norm, pinned)
+    sample_fps = max((norm["nodes"][k]["config"].get("sampleFps", 4) for k in graph.models), default=4)
 
     # alert geometry / overlay options
     alert_region = None
@@ -304,7 +317,7 @@ def start_run(
         if entry["type"] == "detect.yolo" and entry["config"].get("cameraRegion"):
             draw_region = True
             alert_region = entry["config"]["cameraRegion"]
-        if entry["type"] == "logic.roi" and entry["config"].get("show", True):
+        if entry["type"] == "logic.roi" and entry["config"].get("region") and entry["config"].get("show", True):
             draw_region = True
             alert_region = entry["config"]["region"]
     for oid in norm.get("overlayIds") or []:

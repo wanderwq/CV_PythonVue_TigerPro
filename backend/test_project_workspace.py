@@ -184,6 +184,39 @@ def test_independent_camera_sessions(monkeypatch):
     assert rt.get_session_for_camera(42, a.run_key) is None
 
 
+def test_trial_video_source_and_optional_roi(workspace, monkeypatch):
+    from flask import current_app
+
+    from models.camera import Camera
+
+    _, folder, _ = workspace
+    app = current_app._get_current_object()
+    video = folder / "sample.mp4"
+    video.write_bytes(b"fixture")
+    db.session.add(Camera(name="video", source="datasets/1/yolo/sample.mp4"))
+    db.session.commit()
+    dag = build_template("application")
+    dag["nodes"] = dag["nodes"][:-1]
+    dag["edges"] = [e for e in dag["edges"] if "report" not in e]
+    dag["nodes"][1]["config"]["releaseId"] = 1
+    seen = []
+    monkeypatch.setattr(rt, "_sessions", {})
+    monkeypatch.setattr(rt, "_worker_loop", lambda s, kind, src, w, fps: seen.append((kind, src)))
+    args = dict(app=app, pipeline_id=1, version_id=1, dag=dag, trial=True, pinned={"model": ("test", "test")})
+    session = rt.start_run(**args)
+    try:
+        session._thread.join(2)
+        assert seen == [("file", str(video))]
+        assert session._alert_region is None and not session._draw_region
+    finally:
+        rt.stop_run(session.run_key)
+        session.graph.close()
+    video.unlink()
+    with pytest.raises(ValueError, match="本地文件不可用"):
+        rt.start_run(**args)
+    assert len(seen) == 1
+
+
 def test_trial_rollout_failure_and_revert(workspace, monkeypatch):
     import json
 
@@ -197,7 +230,14 @@ def test_trial_rollout_failure_and_revert(workspace, monkeypatch):
     weight.write_bytes(b"mock weights")
     a = releases.publish_weight(1, 1, weight, "model", None, {})
     p = AiPipeline(name="project pipeline", current_version=2)
-    db.session.add_all([p, Camera(name="first", source="test"), Camera(name="second", source="test2")])
+    video = folder / "clip.mp4"
+    db.session.add_all(
+        [
+            p,
+            Camera(name="first", source="datasets/1/yolo/clip.mp4"),
+            Camera(name="second", source_type="rtsp", source="rtsp://second.invalid/video"),
+        ]
+    )
     db.session.flush()
     dag = build_template("basic")
     dag.update(projectId=1)
@@ -207,6 +247,10 @@ def test_trial_rollout_failure_and_revert(workspace, monkeypatch):
     db.session.commit()
     monkeypatch.setattr(rt, "_sessions", {})
     data = dict(action="check", version=1, cameras=[dict(cameraId=1), dict(cameraId=2, conf=0.5)])
+    with pytest.raises(ValueError, match="本地文件不可用"):
+        deployment.execute(1, data)
+    assert Binding.query.count() == 0
+    video.write_bytes(b"fixture")
     with pytest.raises(ValueError, match="尚未通过"):
         deployment.execute(1, data)
     db.session.add(Activity(project=1, author=1, action="允许试运行", asset=a.id))

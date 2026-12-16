@@ -90,6 +90,7 @@ def prepare(pid, version_id, config, rollback=False):
     cam = db.session.get(Camera, cid)
     if not cam or cam.status == "1" or not cam.source:
         raise ValueError(f"相机 #{cid} 不可用")
+    rt.camera_source(cam)
     for node in dag["nodes"]:
         cfg = node.setdefault("config", {})
         if node["type"] == "source.rtsp":
