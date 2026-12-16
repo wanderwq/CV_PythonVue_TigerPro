@@ -475,3 +475,83 @@ def test_application_catalog_stale_binding_and_project_isolation(workspace):
     user.id, user.is_admin = 21, False
     assert client.get(url + "/applications").get_json()["data"] == {"rows": [], "projects": []}
     assert client.put(f"{url}/{item['id']}", json={"status": "1"}).status_code == 403
+
+
+def test_creation_gallery_and_draft_lifecycle(workspace):
+    import base64
+
+    client, _, _ = workspace
+    url = "/api/ai/pipeline"
+    gallery = client.get(url + "/application-templates").get_json()["data"]
+    assert len(gallery["rows"]) == len({row["id"] for row in gallery["rows"]}) == 32
+    assert {row["category"] for row in gallery["rows"]} == set(gallery["categories"])
+    assert sum(row["service"] == "图片服务" for row in gallery["rows"]) == 11
+    for template in gallery["rows"]:
+        recipe = dict(name="  示例  ", chip="NVIDIA GPU", templateId=template["id"])
+        res = client.post(url + "/applications", json=recipe)
+        assert res.status_code == 200, (template["id"], res.get_json())
+        draft = res.get_json()["data"]
+        assert draft["name"] == "示例" and draft["currentVersion"] == 0
+        path = f"{url}/{draft['id']}"
+        dag = client.get(path).get_json()["data"]["dag"]
+        assert dag["nodes"][0]["type"] == ("source.image" if template["service"] == "图片服务" else "source.rtsp")
+        validate_dag(dag, phase=3)
+        assert client.get(path + "/versions").get_json()["data"] == []
+        assert client.post(path + "/start").status_code == 400
+        assert client.delete(path).status_code == 200
+
+    jpg = cv2.imencode(".jpg", np.zeros((90, 160, 3), dtype=np.uint8))[1]
+    cover = "data:image/jpeg;base64," + base64.b64encode(jpg).decode()
+    recipe = dict(name="位置检测", chip="NVIDIA GPU", templateId="video-detect", cover=cover)
+    for invalid in (dict(name=" "), dict(chip="unknown"), dict(projectId=True), dict(templateId="unknown"),
+                    dict(cover="data:image/jpeg;base64,QQ=="), dict(cover="data:image/svg+xml,test")):
+        assert client.post(url + "/applications", json={**recipe, **invalid}).status_code == 400
+    assert not client.get(url + "/applications").get_json()["data"]["rows"]
+
+    draft = client.post(url + "/applications", json=recipe).get_json()["data"]
+    path = f"{url}/{draft['id']}"
+    assert client.get(path + "/cover").data.startswith(b"\xff\xd8")
+    dag = client.get(path).get_json()["data"]["dag"]
+    assert client.put(path, json=dict(dag=dag)).status_code == 400
+    dag["nodes"][1]["config"]["modelKey"] = "sample"
+    for version in [1, 2]:
+        result = client.put(path, json=dict(dag=dag)).get_json()["data"]
+        assert result["currentVersion"] == version and result["hasCover"]
+        assert result["templateId"] == "video-detect"
+        assert len(client.get(path + "/versions").get_json()["data"]) == version
+    copy = client.post(url, json=dict(name="copy", dag=dag, copyFrom=draft["id"])).get_json()["data"]
+    assert copy["hasCover"] and copy["chip"] == "NVIDIA GPU"
+    assert client.delete(path).status_code == 200
+    assert client.get(path + "/cover").status_code == 404
+
+
+def test_application_project_drafts_and_edge_target(workspace):
+    from services.project_deploy import prepare
+
+    client, _, user = workspace
+    url = "/api/ai/pipeline"
+    body = dict(name="专用设备", chip="BM1684", templateId="video-ocr")
+    app = client.post(url + "/applications", json=body).get_json()["data"]
+    path = f"{url}/{app['id']}"
+    dag = client.get(path).get_json()["data"]["dag"]
+    assert client.put(path, json=dict(dag=dag)).status_code == 200
+    assert "尚未接入" in client.post(path + "/start").get_json()["message"]
+
+    body["projectId"] = 1
+    app = client.post(url + "/applications", json=body).get_json()["data"]
+    path = f"{url}/{app['id']}"
+    draft = client.get(path).get_json()["data"]
+    assert not client.get("/api/ai/projects/1/applications").get_json()["data"]["versions"]
+    with pytest.raises(ValueError, match="待配置"):
+        prepare(1, draft["versionId"], {})
+    user.id, user.is_admin = 2, False
+    assert client.get(path + "/cover").status_code == 403
+    assert client.post(url + "/applications", json=body).status_code == 403
+    assert client.delete(path).status_code == 403
+    user.id, user.is_admin = 1, True
+    version = client.put(path, json=dict(dag=draft["dag"])).get_json()["data"]
+    saved = client.get("/api/ai/projects/1/applications").get_json()["data"]["versions"]
+    assert "尚未接入" in saved[0]["blocked"]
+    with pytest.raises(ValueError, match="尚未接入"):
+        prepare(1, version["versionId"], {})
+    assert client.delete(path).status_code == 400

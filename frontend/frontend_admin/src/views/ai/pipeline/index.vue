@@ -4,8 +4,9 @@
       <strong>应用配置</strong><span>/</span>
       <input class="application-name" aria-label="应用名称" v-model="form.name" maxlength="128" />
       <span class="revision" :class="{ dirty }">{{
-        dirty ? '未保存版本' : 'v' + (history.find((h) => h.id === oldId)?.version || 1)
+        dirty ? '未保存版本' : editId && !history.length ? '待配置' : 'v' + (history.find((h) => h.id === oldId)?.version || 1)
       }}</span>
+      <span v-if="targetChip" class="revision">{{ targetChip }}{{ targetChip !== 'NVIDIA GPU' ? ' · 仅配置' : '' }}</span>
       <button title="查看和切换配置版本" @click="openList">
         <el-icon><Clock /></el-icon>
       </button>
@@ -396,11 +397,11 @@
           >
             <div class="rail-card-hd">
               <strong>{{ row.name }}</strong>
-              <el-tag size="small" type="info">v{{ row.currentVersion }}</el-tag>
+              <el-tag size="small" type="info">{{ row.currentVersion ? 'v' + row.currentVersion : '待配置' }}</el-tag>
             </div>
             <div class="rail-card-meta">#{{ row.id }}</div>
             <div class="rail-card-acts" @click.stop>
-              <el-button type="primary" size="small" v-permission="'ai:pipeline:edit'" @click="onStart(row)">
+              <el-button type="primary" size="small" v-if="row.currentVersion && (!row.chip || row.chip === 'NVIDIA GPU')" v-permission="'ai:pipeline:edit'" @click="onStart(row)">
                 查看运行
               </el-button>
               <el-button
@@ -469,7 +470,7 @@
       </button>
       <button @click="$router.push('/ai/pipeline/metrics')">流水线指标</button>
       <div class="spacer"></div>
-      <button v-if="projectId" @click="goDeploy">项目部署</button>
+      <button v-if="projectId && history.length && !imageSource && (!targetChip || targetChip === 'NVIDIA GPU')" @click="goDeploy">项目部署</button>
       <button @click="onValidate">校验</button>
       <el-button type="primary" plain v-permission="'ai:pipeline:edit'" :loading="busy" @click="onSave"
         >保存版本</el-button
@@ -621,7 +622,11 @@ function goDeploy() {
   if (route.query.from === 'apps' && editId.value) return toManagement(true)
   router.push({ path: '/ai/projects', query: { project: projectId.value, tab: 3 } })
 }
+const copyFrom = ref()
+const targetChip = ref()
+const imageSource = computed(() => nodes.value.some(n => n.data.nodeType === 'source.image'))
 function newApp() {
+  if (editId.value) copyFrom.value = editId.value
   editId.value = null
   history.value = []
   oldId.value = null
@@ -1397,11 +1402,14 @@ async function loadList() {
 async function onPick(row) {
   editId.value = row.id
   const res = await pipelineApi.get(row.id)
+  copyFrom.value = undefined
+  targetChip.value = res.data.chip
   form.name = res.data.name
   projectId.value = res.data.dag?.projectId || null
   await loadVersions()
   history.value = (await request.get('/ai/pipeline/' + row.id + '/versions')).data
-  oldId.value = res.data.versionId
+  oldId.value = res.data.currentVersion ? res.data.versionId : undefined
+  templateId.value = ''
   dagToGraph(res.data.dag || {})
   form.name = res.data.name
   await nextTick()
@@ -1419,7 +1427,7 @@ async function onSave() {
       await pipelineApi.update(editId.value, { name: form.name, dag, phase: graphPhase.value })
       ElMessage.success('已保存新版本')
     } else {
-      const res = await pipelineApi.create({ name: form.name, dag, phase: graphPhase.value })
+      const res = await pipelineApi.create({ name: form.name, copyFrom: copyFrom.value, dag, phase: graphPhase.value })
       editId.value = res.data.id
       ElMessage.success('已创建')
     }

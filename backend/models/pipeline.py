@@ -19,6 +19,9 @@ class AiPipeline(db.Model):
     create_time = db.Column(db.DateTime, default=datetime.utcnow)
     update_time = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
+    application = db.relationship(
+        "AiApplicationInfo", uselist=False, cascade="all, delete-orphan", lazy="joined"
+    )
     versions = db.relationship(
         "AiPipelineVersion",
         back_populates="pipeline",
@@ -43,6 +46,9 @@ class AiPipeline(db.Model):
             "createTime": self.create_time.isoformat() if self.create_time else None,
             "updateTime": self.update_time.isoformat() if self.update_time else None,
         }
+        if self.application:
+            d.update(chip=self.application.chip, templateId=self.application.template_id,
+                     hasCover=self.application.has_cover)
         if with_dag:
             ver = (
                 AiPipelineVersion.query.filter_by(
@@ -52,6 +58,17 @@ class AiPipeline(db.Model):
             d["dag"] = ver.dag() if ver else None
             d["versionId"] = ver.id if ver else None
         return d
+
+
+class AiApplicationInfo(db.Model):
+    """Optional metadata for applications created from the template gallery."""
+    __tablename__ = "ai_application_info"
+
+    pipeline_id = db.Column(db.Integer, db.ForeignKey("ai_pipeline.id", ondelete="CASCADE"), primary_key=True)
+    chip = db.Column(db.String(64), nullable=False)
+    template_id = db.Column(db.String(64), nullable=False)
+    has_cover = db.Column(db.Boolean, nullable=False, default=False)
+    cover = db.deferred(db.Column(db.LargeBinary))
 
 
 class AiPipelineVersion(db.Model):

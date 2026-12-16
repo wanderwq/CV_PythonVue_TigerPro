@@ -9,7 +9,8 @@ from flask_jwt_extended import get_jwt_identity
 
 from extensions import db
 from services.eva_catalog import MODELS
-from models.pipeline import AiPipeline, AiPipelineRun, AiPipelineVersion
+from services import application_templates as presets
+from models.pipeline import AiApplicationInfo, AiPipeline, AiPipelineRun, AiPipelineVersion
 from security import permission_required
 from services import pipeline_runtime
 from services.pipeline_schema import (
@@ -286,6 +287,67 @@ def pipeline_metrics():
     })
 
 
+@pipeline_bp.get("/application-templates")
+@permission_required("ai:pipeline:edit")
+def application_templates():
+    from security import current_user, has_perm
+
+    examples = {}
+    if has_perm(current_user(), "ai:model:list"):
+        from models import AiModel
+        from services import workshop
+
+        keys = [item["example"] for item in presets.RECIPES.values() if item["example"]]
+        for model in AiModel.query.filter(AiModel.model_key.in_(keys), AiModel.status == "0"):
+            if workshop.read(current_app.config["UPLOAD_FOLDER"], model):
+                examples[model.model_key] = model.id
+    return jsonify(code=0, data=dict(chips=presets.CHIPS, categories=presets.CATEGORIES,
+                                     rows=list(presets.catalog(examples))))
+
+
+@pipeline_bp.post("/applications")
+@permission_required("ai:pipeline:edit")
+def create_application():
+    from routes.projects import project_for
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(code=400, message="缺少应用信息"), 400
+    name, chip, tid = data.get("name"), data.get("chip"), data.get("templateId")
+    project_id = data.get("projectId")
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 128:
+        return jsonify(code=400, message="应用名称须为 1 到 128 字"), 400
+    if chip not in presets.CHIPS:
+        return jsonify(code=400, message="请选择芯片类型"), 400
+    if project_id is not None:
+        if type(project_id) is not int or project_id < 1:
+            return jsonify(code=400, message="项目编号无效"), 400
+        project_for(project_id)
+    try:
+        dag = presets.build_draft(tid, name.strip(), project_id)
+        validate_dag(dag, phase=3)
+        cover = presets.decode_cover(data.get("cover"))
+    except ValueError as exc:
+        return jsonify(code=400, message=str(exc)), 400
+    app = AiPipeline(name=name.strip(), current_version=0, create_by=_uid())
+    app.application = AiApplicationInfo(chip=chip, template_id=tid, cover=cover, has_cover=bool(cover))
+    app.versions.append(AiPipelineVersion(version=0, dag_json=json.dumps(dag, ensure_ascii=False), remark="待配置"))
+    db.session.add(app)
+    db.session.commit()
+    return jsonify(code=0, data=app.to_dict())
+
+
+@pipeline_bp.get("/<int:pid>/cover")
+@permission_required("ai:pipeline:query")
+def application_cover(pid):
+    app = AiPipeline.query.get_or_404(pid)
+    _check_access(app)
+    if not app.application or not app.application.has_cover:
+        return jsonify(code=404, message="暂无封面"), 404
+    return app.application.cover, 200, {"Content-Type": "image/jpeg", "Cache-Control": "private, no-store",
+                                        "X-Content-Type-Options": "nosniff"}
+
+
 @pipeline_bp.get("/applications")
 @permission_required("ai:pipeline:list")
 def application_catalog():
@@ -322,7 +384,10 @@ def application_catalog():
         if pid and pid not in projects:
             continue
         nodes = dag.get("nodes") or []
+        tid = app.application.template_id if app.application else None
+        recipe = presets.TEMPLATES.get(tid)
         rows[app.id] = dict(
+            templateName=presets.RECIPES[recipe[0]]["name"] if recipe else None,
             **app.to_dict(),
             projectId=pid,
             versionId=vid,
@@ -419,6 +484,16 @@ def create_pipeline():
         current_version=1,
         create_by=_uid(),
     )
+    if data.get("copyFrom"):
+        if type(data["copyFrom"]) is not int:
+            return jsonify(code=400, message="来源应用无效"), 400
+        original = AiPipeline.query.get_or_404(data["copyFrom"])
+        if _check_access(original) != dag.get("projectId"):
+            return jsonify(code=400, message="只能在原项目复制应用"), 400
+        info = original.application
+        if info:
+            pl.application = AiApplicationInfo(chip=info.chip, template_id=info.template_id,
+                                               has_cover=info.has_cover, cover=info.cover)
     db.session.add(pl)
     db.session.flush()
     ver = AiPipelineVersion(
@@ -478,7 +553,10 @@ def update_pipeline(pid):
                 raise ValueError("请另存为新应用，不能切换归属项目")
         except ValueError as e:
             return jsonify(code=400, message=str(e)), 400
-        new_ver = int(pl.current_version or 1) + 1
+        if pl.current_version == 0:
+            # Drafts are never published or referenced by runs.
+            db.session.delete(pl.versions.filter_by(version=0).one())
+        new_ver = pl.current_version + 1
         ver = AiPipelineVersion(
             pipeline_id=pl.id,
             version=new_ver,
@@ -502,7 +580,10 @@ def delete_pipeline(pid):
         return jsonify(code=404, message="流水线不存在"), 404
     project_id = _check_access(pl)
     if project_id:
-        return jsonify(code=400, message="项目版本需保留追溯记录，请停用应用"), 400
+        if pl.current_version:
+            return jsonify(code=400, message="项目版本需保留追溯记录，请停用应用"), 400
+        from routes.projects import project_for
+        project_for(project_id, True)
     if _in_use(pid):
         return jsonify(code=400, message="请先停止运行实例再删除应用"), 400
     db.session.delete(pl)
@@ -529,6 +610,7 @@ def start_pipeline(pid):
         return jsonify(code=400, message="无可用版本 DAG"), 400
     dag = ver.dag()
     try:
+        presets.check_target(ver, dag)
         phase = _phase_for_dag(dag)
         norm = validate_dag(dag, phase=phase)
     except ValueError as e:
@@ -704,7 +786,7 @@ def alive_by_camera(cid):
 @permission_required("ai:pipeline:query")
 def list_versions(pid):
     _check_access(AiPipeline.query.get_or_404(pid))
-    query = AiPipelineVersion.query.filter_by(pipeline_id=pid).order_by(AiPipelineVersion.version.desc())
+    query = AiPipelineVersion.query.filter_by(pipeline_id=pid).filter(AiPipelineVersion.version > 0).order_by(AiPipelineVersion.version.desc())
     return jsonify(code=0, data=[v.to_dict() for v in query])
 
 

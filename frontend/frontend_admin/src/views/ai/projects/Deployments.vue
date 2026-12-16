@@ -5,10 +5,12 @@
         v-for="v in items.versions"
         :key="v.id"
         :value="v.id"
-        :label="v.name + ' · v' + v.version + ' (#' + v.id + ')'"
+        :disabled="!!v.blocked"
+        :label="v.name + ' · v' + v.version + ' (#' + v.id + ')' + (v.blocked ? ' · ' + v.blocked : '')"
       />
     </el-select>
-    <el-button v-if="!pipelineId" @click="edit(null)">新建应用</el-button>
+    <CreateApplication v-if="!pipelineId" ref="creator" :project-id="pid" />
+    <el-button v-if="!pipelineId" v-permission="'ai:pipeline:edit'" @click="creator.open()">创建应用</el-button>
     <el-button v-if="!pipelineId" :disabled="!version" @click="edit(selected)">编辑选中版本</el-button>
     <el-button v-if="!pipelineId" @click="router.push({ path: '/ai/applications', query: { project: pid } })">应用管理</el-button>
     <el-button @click="refresh">刷新实例</el-button>
@@ -83,7 +85,9 @@ import { ElMessageBox, ElMessage } from 'element-plus'
 import request from '../../../api/request'
 import { pipelineApi } from '../../../api/pipeline'
 import { cameraApi } from '../../../api/camera'
+import CreateApplication from '../pipeline/CreateApplication.vue'
 import RegionEditor from './RegionEditor.vue'
+const creator = ref()
 const props = defineProps({ pid: Number, pipelineId: Number, initialVersion: Number })
 const emit = defineEmits(['changed'])
 const router = useRouter(),
@@ -101,7 +105,7 @@ function versionLabel(id) {
   const revision = items.value.versions.find(v => v.id === id)
   return revision ? 'v' + revision.version + ' (#' + id + ')' : '版本 #' + id
 }
-const ready = computed(() => version.value && cameras.value.length && cameras.value.every((c) => c.cameraId))
+const ready = computed(() => selected.value && !selected.value.blocked && cameras.value.length && cameras.value.every((c) => c.cameraId))
 watch(
   [version, cameras],
   () => {

@@ -17,7 +17,7 @@
       </div>
       <div class="actions">
         <el-button :icon="DataLine" @click="router.push('/ai/pipeline/metrics')">运行指标</el-button>
-        <el-button v-if="edit" type="primary" :icon="Plus" @click="create()">新建应用</el-button>
+        <el-button v-if="edit" type="primary" :icon="Plus" @click="creator.open()">创建应用</el-button>
       </div>
     </header>
     <section class="catalog">
@@ -32,6 +32,24 @@
             <el-option label="全部项目" :value="-1" />
             <el-option label="独立应用" :value="0" />
             <el-option v-for="p in projects" :key="p.id" :value="p.id" :label="p.name" />
+          </el-select>
+          <el-select
+            style="width: 130px"
+            v-model="chip"
+            clearable
+            placeholder="芯片类型"
+            aria-label="芯片筛选"
+          >
+            <el-option v-for="c in chips" :key="c" :value="c" />
+          </el-select>
+          <el-select
+            style="width: 126px"
+            v-model="service"
+            clearable
+            placeholder="推理类型"
+            aria-label="推理筛选"
+          >
+            <el-option value="视频流服务" /><el-option value="图片服务" />
           </el-select>
           <el-input
             v-model="text"
@@ -56,15 +74,19 @@
         :closable="false"
       />
       <el-table :data="pageRows" row-key="id" v-loading="busy && !rows.length" class="apps">
-        <el-table-column label="应用名称" min-width="206">
+        <el-table-column label="应用名称" min-width="255">
           <template #default="{ row }">
             <div class="identity">
-              <div class="symbol">
+              <ApplicationCover v-if="row.hasCover" :id="row.id" />
+              <div v-else class="symbol">
                 <el-icon><component :is="row.imageOnly ? Picture : VideoCamera" /></el-icon>
               </div>
               <div>
                 <button class="app-name" @click="details(row)">{{ row.name }}</button>
-                <small>#{{ row.id }}　{{ row.nodeCount }} 个节点 · {{ row.modelCount }} 个推理组件</small>
+                <small
+                  >#{{ row.id }}　{{ row.chip || 'NVIDIA GPU' }} ·
+                  {{ row.imageOnly ? '图片服务' : '视频流服务' }}</small
+                >
               </div>
             </div>
           </template>
@@ -74,9 +96,9 @@
         </el-table-column>
         <el-table-column label="编辑版本" width="95">
           <template #default="{ row }"
-            ><el-button link type="primary" @click="details(row, 'versions')"
-              >v{{ row.currentVersion }}</el-button
-            ></template
+            ><el-button link type="primary" @click="details(row, 'versions')">{{
+              row.currentVersion ? 'v' + row.currentVersion : '待配置'
+            }}</el-button></template
           >
         </el-table-column>
         <el-table-column label="运行状态" min-width="120">
@@ -119,7 +141,7 @@
                   >部署</el-button
                 >
                 <el-button
-                  v-else-if="!row.projectId && row.status === '0'"
+                  v-else-if="ready(row) && !row.projectId && row.status === '0'"
                   link
                   :type="row.instances.length === 1 ? 'danger' : 'primary'"
                   @click="
@@ -140,7 +162,7 @@
                   <template #dropdown
                     ><el-dropdown-menu>
                       <el-dropdown-item command="rename">重命名</el-dropdown-item>
-                      <el-dropdown-item command="copy">复制应用</el-dropdown-item>
+                      <el-dropdown-item v-if="row.currentVersion" command="copy">复制应用</el-dropdown-item>
                       <el-dropdown-item
                         v-if="manage(row)"
                         command="toggle"
@@ -149,7 +171,7 @@
                         >{{ row.status === '1' ? '启用应用' : '停用应用' }}</el-dropdown-item
                       >
                       <el-dropdown-item
-                        v-if="!row.projectId"
+                        v-if="!row.projectId || (!row.currentVersion && manage(row))"
                         command="remove"
                         :disabled="!!row.instances.length"
                         ><span class="danger">删除应用</span></el-dropdown-item
@@ -163,27 +185,16 @@
         </el-table-column>
         <template #empty>
           <section class="empty" v-if="!busy && !failed">
-            <template v-if="rows.length || text || phase || scope !== -1">
+            <template v-if="rows.length || text || phase || chip || service || scope !== -1">
               <h3>没有符合条件的应用</h3>
               <el-button @click="reset">清空筛选</el-button>
             </template>
             <template v-else>
-              <h3>还没有应用</h3>
+              <h3>暂无应用</h3>
               <p>
-                {{
-                  edit ? '从模板开始编排，保存第一个版本后即可在这里管理。' : '当前权限下暂无可查看的应用。'
-                }}
+                {{ edit ? '可以从模板创建新的应用，稍后继续配置。' : '当前权限下暂无可查看的应用。' }}
               </p>
-              <div v-if="edit" class="starters">
-                <button v-for="item in starters" :key="item.id" @click="create(item.id)">
-                  <el-icon><component :is="item.icon" /></el-icon>
-                  <b>{{ item.name }}</b
-                  ><small>{{ item.note }}</small>
-                  <span
-                    >使用模板 <el-icon><Right /></el-icon
-                  ></span>
-                </button>
-              </div>
+              <el-button v-if="edit" type="primary" :icon="Plus" @click="creator.open()">创建应用</el-button>
             </template>
           </section>
         </template>
@@ -200,40 +211,7 @@
       </footer>
     </section>
 
-    <el-dialog v-model="creating" title="新建应用" width="min(480px,95vw)" destroy-on-close>
-      <el-form label-position="top" @submit.prevent="design">
-        <el-form-item label="应用名称"
-          ><el-input v-model="draft.name" placeholder="例如　码头车辆检测" maxlength="128" show-word-limit
-        /></el-form-item>
-        <el-form-item label="所属项目">
-          <el-select v-model="draft.project" filterable>
-            <el-option label="独立应用" :value="0" />
-            <el-option v-for="p in projects" :key="p.id" :label="p.name" :value="p.id" />
-          </el-select>
-        </el-form-item>
-        <p class="hint">
-          {{
-            draft.project
-              ? '使用项目模型版本，评估通过后可试运行和批量发布。'
-              : '使用模型库权重，可在相机上直接启动。'
-          }}
-        </p>
-        <el-form-item label="编排模板">
-          <el-select v-model="draft.template">
-            <el-option v-for="t in templates" :key="t.id" :value="t.id" :label="t.name" />
-          </el-select>
-        </el-form-item>
-        <p class="hint" v-if="draft.template === 'application'">
-          七节点模板包含 HTTP 上报。仅本地运行时请删除上报节点。
-        </p>
-      </el-form>
-      <template #footer
-        ><el-button @click="creating = false">取消</el-button
-        ><el-button type="primary" @click="design" :disabled="!draft.name.trim()"
-          >进入编排</el-button
-        ></template
-      >
-    </el-dialog>
+    <CreateApplication ref="creator" :project-id="scope" :projects="projects" />
 
     <el-drawer
       v-model="drawer"
@@ -245,7 +223,13 @@
       <template #header
         ><div v-if="selected">
           <h2>{{ selected.name }}</h2>
-          <small>{{ projectName(selected) }}　·　编辑版本 v{{ selected.currentVersion }}</small>
+          <small
+            >{{ projectName(selected) }}　·　{{
+              selected.currentVersion ? '编辑版本 v' + selected.currentVersion : '待配置'
+            }}
+            · {{ selected.chip || 'NVIDIA GPU'
+            }}{{ selected.templateName ? ' · 初始模板 ' + selected.templateName : '' }}</small
+          >
         </div></template
       >
       <template v-if="selected">
@@ -260,6 +244,7 @@
                 v-else-if="
                   edit &&
                   !selected.projectId &&
+                  ready(selected) &&
                   !selected.imageOnly &&
                   selected.status === '0' &&
                   !selected.instances.length
@@ -296,6 +281,7 @@
             </section>
           </el-tab-pane>
           <el-tab-pane label="版本历史" name="versions">
+            <el-empty v-if="!selected.currentVersion" description="应用待配置，保存编排后生成 v1" />
             <section class="instance" v-for="v in history" :key="v.id">
               <div>
                 <strong>v{{ v.version }}</strong
@@ -358,25 +344,15 @@
   </main>
 </template>
 <script setup>
-import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import {
-  DataLine,
-  Plus,
-  Refresh,
-  Search,
-  VideoCamera,
-  Picture,
-  MoreFilled,
-  Aim,
-  Right,
-  Crop,
-  Share,
-} from '@element-plus/icons-vue'
+import { DataLine, Plus, Refresh, Search, VideoCamera, Picture, MoreFilled } from '@element-plus/icons-vue'
 import { pipelineApi } from '../../../api/pipeline'
 import request from '../../../api/request'
 import { useUserStore } from '../../../store/user'
+import CreateApplication from './CreateApplication.vue'
+import ApplicationCover from './ApplicationCover.vue'
 import Deployments from '../projects/Deployments.vue'
 
 const router = useRouter(),
@@ -385,15 +361,17 @@ const router = useRouter(),
 const edit = computed(() => user.hasPerm('ai:pipeline:edit'))
 const rows = ref([]),
   projects = ref([]),
-  templates = ref([]),
   busy = ref(false),
   failed = ref(false)
 const text = ref(''),
   phase = ref(''),
   scope = ref(Number(route.query.project) || -1),
   page = ref(1)
-const creating = ref(false),
-  draft = reactive({ name: '', project: 0, template: '' })
+const creator = ref(),
+  chip = ref(''),
+  service = ref('')
+const chips = computed(() => [...new Set(rows.value.map((r) => r.chip || 'NVIDIA GPU'))])
+const ready = (r) => r.currentVersion > 0 && (!r.chip || r.chip === 'NVIDIA GPU')
 const drawer = ref(false),
   selectedId = ref(),
   tab = ref('instances'),
@@ -411,6 +389,7 @@ const deployable = (r) =>
   r.projectId &&
   canControl(r) &&
   user.hasPerm('camera:list') &&
+  ready(r) &&
   !r.imageOnly &&
   r.status === '0'
 const camera = (i) => i.cameraName || '相机 #' + i.cameraId
@@ -420,11 +399,6 @@ const all = computed(() => rows.value.flatMap((r) => r.instances).filter((i) => 
 const formal = computed(() => all.value.filter((i) => !i.trial).length)
 const trials = computed(() => all.value.length - formal.value)
 const labels = { '': '全部', live: '运行中', trial: '试运行', idle: '未运行', error: '异常', off: '已停用' }
-const starters = [
-  { id: 'tpl_rtsp_yolo_overlay', name: '基础检测叠加', note: '检测画面目标并显示识别框', icon: Aim },
-  { id: 'tpl_zone_intrusion', name: '区域入侵', note: '划定监测区并配置入侵告警', icon: Crop },
-  { id: 'application', name: '视频目标分析', note: '跟踪目标并上报识别结果', icon: Share },
-]
 function status(r) {
   if (r.instances.some((i) => !i.running || i.stalled)) return 'error'
   if (r.instances.some((i) => !i.trial)) return 'live'
@@ -433,6 +407,8 @@ function status(r) {
 }
 function idleText(r) {
   if (r.status === '1') return '应用已停用'
+  if (!r.currentVersion) return '应用待配置，请打开编排并保存第一个版本'
+  if (!ready(r)) return r.chip + ' 设备尚未接入，仅可配置'
   if (r.imageOnly) return '图像输入应用，请在编排中上传图片调试'
   return r.projectId ? '尚无运行实例，请选择版本部署' : '暂无运行实例'
 }
@@ -446,6 +422,8 @@ function runState(r) {
 const matches = computed(() =>
   rows.value.filter((r) => {
     if (scope.value !== -1 && (r.projectId || 0) !== scope.value) return false
+    if (chip.value && (r.chip || 'NVIDIA GPU') !== chip.value) return false
+    if (service.value && (r.imageOnly ? '图片服务' : '视频流服务') !== service.value) return false
     return [r.name, '#' + r.id, projectName(r), ...r.instances.map(camera)]
       .join(' ')
       .toLowerCase()
@@ -463,7 +441,7 @@ const tabs = computed(() =>
 )
 const filtered = computed(() => matches.value.filter((r) => inPhase(r, phase.value)))
 const pageRows = computed(() => filtered.value.slice(12 * (page.value - 1), 12 * page.value))
-watch([text, phase, scope], () => {
+watch([text, phase, scope, chip, service], () => {
   page.value = 1
 })
 watch(
@@ -474,7 +452,7 @@ watch(
 )
 function reset() {
   scope.value = -1
-  text.value = phase.value = ''
+  chip.value = service.value = text.value = phase.value = ''
 }
 let serial = 0,
   timer,
@@ -541,23 +519,6 @@ watch(tab, (v) => {
   if (v === 'instances' && selected.value) refresh(true)
 })
 
-async function create(template = 'tpl_rtsp_yolo_overlay') {
-  if (!templates.value.length) templates.value = (await pipelineApi.templates()).data.rows
-  Object.assign(draft, { name: '', project: scope.value > 0 ? scope.value : 0, template })
-  creating.value = true
-}
-function design() {
-  if (!draft.name.trim()) return
-  router.push({
-    path: '/ai/pipeline',
-    query: {
-      from: 'apps',
-      project: draft.project || undefined,
-      template: draft.template,
-      name: draft.name.trim(),
-    },
-  })
-}
 function open(r, version) {
   router.push({
     path: '/ai/pipeline',
@@ -581,7 +542,7 @@ async function rename(r, copy) {
   const name = value.value.trim()
   if (copy) {
     const { dag } = (await pipelineApi.get(r.id)).data
-    await pipelineApi.create({ name, dag: { ...dag, id: 'draft', name } })
+    await pipelineApi.create({ name, copyFrom: r.id, dag: { ...dag, id: 'draft', name } })
     ElMessage.success('已复制最新编排，不复制运行实例')
     reset()
     page.value = 1
@@ -731,6 +692,9 @@ h3 {
 .filters {
   padding: 14px 20px;
 }
+.actions {
+  flex-wrap: wrap;
+}
 .actions,
 .ops,
 .identity {
@@ -820,8 +784,7 @@ h3 {
 }
 small,
 .muted,
-footer,
-.hint {
+footer {
   font-size: 12px;
   color: var(--dim);
   line-height: 1.7;
@@ -845,46 +808,8 @@ small {
   margin: 6px 0 28px;
   color: var(--dim);
 }
-.starters {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 16px;
-  max-width: 820px;
-  margin: auto;
-}
-.starters button {
-  text-align: left;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 20px;
-  background: linear-gradient(125deg, #f4f9ff, #fff);
-  transition: border-color 0.15s;
-}
-.starters button:hover {
-  border-color: var(--blue);
-}
-.starters button > .el-icon {
-  display: flex;
-  font-size: 25px;
-  color: #1266ca;
-  margin-bottom: 15px;
-}
-.starters b {
-  font-size: 15px;
-  color: var(--ink);
-}
-.starters span {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--blue);
-  margin-top: 20px;
-}
 footer {
   padding: 14px 20px;
-}
-.hint {
-  margin: -10px 0 18px;
 }
 .instance {
   padding: 18px 0;
@@ -903,9 +828,6 @@ footer {
   background: #091d33;
 }
 @media (max-width: 800px) {
-  .starters {
-    grid-template-columns: 1fr;
-  }
   .filters {
     padding: 10px;
   }

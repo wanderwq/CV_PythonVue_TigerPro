@@ -86,6 +86,9 @@ def prepare(pid, version_id, config, rollback=False):
     dag = v.dag()
     if dag.get("projectId") != pid:
         raise ValueError("应用版本不属于此项目")
+    from services.application_templates import check_target
+
+    check_target(v, dag)
     cid = int(config["cameraId"])
     cam = db.session.get(Camera, cid)
     if not cam or cam.status == "1" or not cam.source:

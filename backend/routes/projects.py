@@ -502,12 +502,16 @@ def applications(pid):
     from models.project import Binding
     from services.project_deploy import live
 
+    from services.application_templates import deployment_issue
+
     project_for(pid)
-    versions = [
-        dict(id=v.id, name=v.pipeline.name, pipelineId=v.pipeline_id, version=v.version)
-        for v in AiPipelineVersion.query.order_by(AiPipelineVersion.id.desc()).all()
-        if v.dag().get("projectId") == pid and v.pipeline
-    ]
+
+    versions = []
+    for v in AiPipelineVersion.query.filter(AiPipelineVersion.version > 0).order_by(AiPipelineVersion.id.desc()):
+        dag = v.dag()
+        if dag.get("projectId") == pid and v.pipeline:
+            versions.append(dict(id=v.id, name=v.pipeline.name, pipelineId=v.pipeline_id, version=v.version,
+                                 blocked=deployment_issue(v, dag)))
     bindings = []
     for b in Binding.query.filter_by(project=pid).all():
 
