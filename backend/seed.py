@@ -730,29 +730,30 @@ def _ensure_ai_model(key, fields):
 
 
 def _bind_local_brain_tumor_weight():
-    """绑定本地已下载的脑肿瘤模型目录（幂等更新 file_path/file_size/status）。"""
+    """保留模型管理已绑定的有效权重，兼容早期手动下载目录。"""
+    from flask import current_app
+    from services.model_paths import resolve_model_weight_path
     m = AiModel.query.filter_by(model_key="brain-tumor-yolo-opennoor").first()
     if not m:
         return False
-    rel = "models/OpenNoorIlmNoor-Ul-Ilm-Brain-Tumor-Yolo"
-    base = os.path.dirname(os.path.abspath(__file__))
-    abs_dir = os.path.join(base, "uploads", rel.replace("/", os.sep))
-    if not os.path.isdir(abs_dir):
+    uploads = current_app.config["UPLOAD_FOLDER"]
+    for rel in (m.file_path, f"models/{m.model_key}", "models/OpenNoorIlmNoor-Ul-Ilm-Brain-Tumor-Yolo"):
+        path = resolve_model_weight_path(uploads, rel)
+        if path and path.lower().endswith((".pt", ".onnx")) and os.path.getsize(path):
+            size = os.path.getsize(path)
+            break
+    else:
         # 权重目录不存在：先停用，避免前端显示后再报“暂无本地权重”
         if m.status != "1":
             m.status = "1"
             db.session.commit()
             return True
         return False
-    size = 0
-    for root, _dirs, files in os.walk(abs_dir):
-        for f in files:
-            fp = os.path.join(root, f)
-            if os.path.isfile(fp):
-                size += os.path.getsize(fp)
     changed = False
     if m.file_path != rel:
         m.file_path = rel
+        # 仅在新绑定时启用，保留管理员对已绑定模型的停用设置。
+        m.status = "0"
         changed = True
     # 允许补齐分类/名称等元信息，保证报告提示词触发“医学场景”
     if m.model_name != "脑肿瘤医学影像检测（OpenNoorIlm）":
@@ -761,18 +762,9 @@ def _bind_local_brain_tumor_weight():
     if m.category != "医学影像-脑肿瘤":
         m.category = "医学影像-脑肿瘤"
         changed = True
-    if size > 0 and m.file_size != size:
+    if m.file_size != size:
         m.file_size = size
         changed = True
-    # 根据权重目录大小决定是否启用
-    if size <= 0:
-        if m.status != "1":
-            m.status = "1"
-            changed = True
-    else:
-        if m.status != "0":
-            m.status = "0"
-            changed = True
     if changed:
         db.session.commit()
     return changed

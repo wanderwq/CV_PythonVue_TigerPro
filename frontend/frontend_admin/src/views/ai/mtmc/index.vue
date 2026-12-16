@@ -246,6 +246,12 @@
                     <el-option label="IoU（轻量）" value="iou" />
                   </el-select>
                 </el-form-item>
+                <el-form-item v-if="strongModels.length" label="行人外观模型">
+                  <el-select v-model="form.strongReidModelId" style="width: 220px" :disabled="session?.running">
+                    <el-option label="自动选择" value="" />
+                    <el-option v-for="m in strongModels" :key="m.id" :label="m.modelName" :value="m.id" />
+                  </el-select>
+                </el-form-item>
                 <el-form-item label="行人外观推理">
                   <el-select v-model="form.reidRuntime" style="width: 220px" :disabled="session?.running">
                     <el-option label="原有推理" value="python" />
@@ -889,7 +895,10 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
+import { modelApi } from '../../../api/ai'
+import { useUserStore } from '../../../store/user'
+import { isStrongReid } from '../workshop/catalog'
 import { ElMessage } from 'element-plus'
 import { cameraApi } from '../../../api/camera'
 import { mtmcApi } from '../../../api/mtmc'
@@ -907,6 +916,9 @@ import {
 } from '../../../utils/mtmcRuntimeStatus'
 
 const router = useRouter()
+const route = useRoute()
+const user = useUserStore()
+const strongModels = ref([])
 const tab = ref('detect')
 const busy = ref(false)
 const detectBusy = ref(false)
@@ -956,6 +968,7 @@ const effectiveTopologyText = computed(() => topologyPolicyText(
 ))
 
 const form = reactive({
+  strongReidModelId: '',
   reidRuntime: 'python',
   vehicleReidRuntime: 'python',
   vehicleReidModelKey: '',
@@ -986,6 +999,7 @@ const detectForm = reactive({
 
 const resetSessionDefaults = () => {
   Object.assign(form, {
+    strongReidModelId: '',
     reidRuntime: 'python',
     vehicleReidRuntime: 'python',
     vehicleReidModelKey: '',
@@ -1025,6 +1039,7 @@ const deviceSlots = reactive([{ name: '本机摄像头', device: '' }])
 const devices = ref([])
 
 const sessionPayload = () => ({
+  strongReidModelId: form.strongReidModelId || undefined,
   reidRuntime: form.reidRuntime,
   vehicleReidRuntime: form.vehicleReidRuntime,
   vehicleReidModelKey: form.vehicleReidModelKey || undefined,
@@ -1699,12 +1714,34 @@ const showTraj = async (gid) => {
   trajOpen.value = true
 }
 
+async function loadReidOptions() {
+  if (!user.hasPerm('ai:model:list')) return
+  const { data } = await modelApi.options()
+  const ready = data.filter(m => m.runtimeReady !== false)
+  strongModels.value = ready.filter(isStrongReid)
+  if (!route.query.modelId) return
+  const selected = ready.find(m => m.id === Number(route.query.modelId))
+  tab.value = 'session'
+  advancedPanels.value = ['association']
+  if (session.value?.running) {
+    ElMessage.info('跨镜会话运行中，保留当前模型配置')
+  } else if (selected && isStrongReid(selected)) {
+    form.strongReidModelId = selected.id
+  } else if (selected?.task === 'vehicle-reid' &&
+      ['clip-reid-vehicle', 'transreid-vehicle', 'vehicle-vit-reid'].includes(selected.modelKey)) {
+    form.vehicleReidModelKey = selected.modelKey
+  } else {
+    ElMessage.warning('所选重识别模型暂不可用，请重新选择')
+  }
+}
+
 onMounted(async () => {
   await loadCameras()
   await loadDevices()
   await loadTopo()
   form.cameraIds = []
   await refreshSession()
+  loadReidOptions().catch(() => ElMessage.warning('重识别模型列表加载失败'))
   // Faster while running so per-camera live detections stay fresh
   pollTimer = setInterval(refreshSession, 1500)
 })

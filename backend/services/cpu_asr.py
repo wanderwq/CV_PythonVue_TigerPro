@@ -1,6 +1,7 @@
 """CPU ASR catalog, local assets and inference dispatch for the management UI."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -55,7 +56,8 @@ CPU_ASR_MODELS = {
     'parakeet-tdt-0p6b-v3-int8': dict(
         name='Parakeet TDT 0.6B v3 INT8（CPU / 欧洲语言）', engine='parakeet', library='sherpa-onnx-asr',
         source=_RELEASE+'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2',
-        archive_bytes=487_170_055, expanded_bytes=700_000_000,
+        archive_bytes=488_251_891, expanded_bytes=700_000_000,
+        sha256='a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1',
         files=('encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt'),
         dependencies=('sherpa_onnx',), languages=('auto',), streaming=False,
         hint='25 种欧洲语言（含英语），自动识别；不支持中文，请按录音语言选择。'),
@@ -229,16 +231,21 @@ def download_model(key, folder=None, *, token=None):
                     raise ValueError('模型下载临时目录无效')
                 archive = temporary / 'model.tar.bz2'
                 total = 0
+                digest = hashlib.sha256() if spec.get('sha256') else None
                 with requests.get(spec['source'], stream=True, timeout=(30, 120)) as response:
                     response.raise_for_status()
                     with archive.open('wb') as output:
                         for chunk in response.iter_content(1024**2):
                             output.write(chunk)
+                            if digest:
+                                digest.update(chunk)
                             total += len(chunk)
                             if total % (64 * 1024**2) == 0:
                                 print(f'{key}: {total // 1024**2} MiB downloaded', flush=True)
                 if total != spec['archive_bytes']:
                     raise ValueError('模型压缩包长度不符，未发布不完整权重')
+                if digest and digest.hexdigest() != spec['sha256']:
+                    raise ValueError('模型压缩包校验失败，未发布权重')
                 extracted = temporary / 'extracted'
                 _extract_archive(archive, extracted, spec['files'])
                 for source in extracted.rglob('*'):

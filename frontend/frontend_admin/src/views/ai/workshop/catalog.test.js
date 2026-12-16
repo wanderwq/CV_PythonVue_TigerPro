@@ -13,6 +13,13 @@ test('runtime and availability gate testing', () => {
   assert.equal(target({task:'text-to-speech'}),'tts')
   assert.equal(target({task:'pose-estimation'}),'pose')
 })
+test('only strong person embeddings and vehicles go to cross-camera sessions', () => {
+  for (const modelKey of ['osnet-x1-0','clip-reid-person','fastreid-osnet']) {
+    assert.equal(target({task:'person-reid',modelKey}),'mtmc')
+  }
+  assert.equal(target({task:'person-reid',modelKey:'opencv-person-reid-youtu'}),'reid')
+  assert.equal(target({task:'vehicle-reid',modelKey:'clip-reid-vehicle'}),'mtmc')
+})
 test('real examples appear first', () => {
   const rows = [{id:3},{id:2,example:{}},{id:1,state:'可测试'}]
   assert.deepEqual(rows.sort(byExample).map(r=>r.id),[2,1,3])

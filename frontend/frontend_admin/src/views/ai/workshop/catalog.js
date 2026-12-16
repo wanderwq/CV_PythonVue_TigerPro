@@ -9,7 +9,12 @@ const pages = {
   'visual-diagnosis':'defect', 'abdominal-ct-diagnosis':'radar',
 }
 
+export function isStrongReid(row) {
+  return row.task === 'person-reid' && ['osnet-x1-0','clip-reid-person','fastreid-osnet'].includes(row.modelKey)
+}
+
 export function target(row) {
+  if (isStrongReid(row)) return 'mtmc'
   if (row.modelKey === 'opencv-handpose-mediapipe') return 'handpose'
   if (['object-detection','obb'].includes(row.task)) return 'image'
   return Object.hasOwn(pages,row.task) ? pages[row.task] : undefined
