@@ -12,7 +12,7 @@ from services.eva_catalog import MODELS
 from services import application_templates as presets
 from models.pipeline import AiApplicationInfo, AiPipeline, AiPipelineRun, AiPipelineVersion
 from security import permission_required
-from services import pipeline_runtime
+from services import pipeline_preview, pipeline_runtime
 from services.pipeline_schema import (
     NODE_TYPES,
     PHASE0_EXECUTABLE,
@@ -794,76 +794,54 @@ def list_versions(pid):
 @permission_required("ai:pipeline:edit")
 def preview_graph():
     """Process an image once. No camera connection, persistence or external delivery."""
-    import cv2
-    import numpy as np
-    from base64 import b64encode
-    from inference import detect_image
-    from services.project_deploy import pinned
-    from routes.projects import project_for
+    from contextlib import closing
 
-    graph = None
     try:
-        dag = parse_dag_json(request.form["dag"])
-        norm = validate_dag(dag, phase=3)
-        if norm["mode"] != "classic":
-            raise ValueError("跨镜流程需在线运行")
-        raw = request.files["file"].read(12 * 1024 * 1024 + 1)
-        if len(raw) > 12 * 1024 * 1024:
-            raise ValueError("图片超过 12 MB")
-        img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
-        if img is None or img.shape[0] * img.shape[1] > 40000000:
-            raise ValueError("图片无效或尺寸过大")
-        pid = dag.get("projectId")
-        models = pinned(project_for(pid).id, norm, False) if pid else None
-        graph = pipeline_runtime.prepare_graph(current_app._get_current_object(), norm, models)
-        sess = pipeline_runtime.PipelineSession(
-            "preview", 0, None, norm["cameraId"], norm, "", None, graph=graph, trial=True
-        )
-        if "reference" in request.files:
-            ref_raw = request.files["reference"].read(12 * 1024 * 1024 + 1)
-            if len(ref_raw) > 12 * 1024 * 1024:
-                raise ValueError("参考图超过 12 MB")
-            ref = cv2.imdecode(np.frombuffer(ref_raw, np.uint8), cv2.IMREAD_GRAYSCALE)
-            if ref is None or ref.shape != img.shape[:2]:
-                raise ValueError("参考图与测试图需尺寸相同")
-            for nid, node in norm["nodes"].items():
-                if node["type"] in ("detect.diff", "detect.change", "logic.pixels"):
-                    graph.state[nid]["baseline"] = ref
-                    graph.state[nid]["hits"] = node["config"].get("hits", 1) - 1
-        import time
-
-        pipeline_runtime._tick(sess, raw, img, time.time(), detect_image, True)
-        key = request.form["node"]
-        if key not in graph.outputs:
-            raise ValueError("请选择节点")
-        packet = graph.outputs[key]
-        if any(
-            graph.norm["nodes"][i]["type"].startswith("detect.") and graph.metrics[i].get("skipped")
-            for i in graph.metrics
-        ):
-            raise ValueError("外部推理服务在调试状态下停用，请改用本地模型")
-        out = pipeline_runtime._draw_overlay(
-            packet.frame if packet.frame is not None else img,
-            packet.boxes,
-            region=norm["nodes"][key]["config"].get("region"),
-            draw_region=norm["nodes"][key]["config"].get("show", True),
-        )
-        jpg = packet.image or (packet.crops[0][0] if packet.crops else cv2.imencode(".jpg", out)[1].tobytes())
-        return jsonify(
-            code=0,
-            data=dict(
-                image=b64encode(jpg).decode(),
-                mime="image/png" if jpg.startswith(b"\x89PNG") else "image/jpeg",
-                nodes=graph.metrics,
-                boxes=packet.boxes,
-                report=packet.report,
-            ),
-        )
+        with closing(pipeline_preview.Preview(request.form.get("dag"), "image")) as preview:
+            data = preview.process(
+                request.form.get("node"), request.files.get("file"), reference=request.files.get("reference")
+            )
+            return jsonify(code=0, data=data)
     except ValueError as exc:
         return jsonify(code=400, message=str(exc)), 400
-    finally:
-        if graph:
-            graph.close()
+
+
+@pipeline_bp.post("/tests")
+@permission_required("ai:pipeline:edit")
+def start_test():
+    from werkzeug.exceptions import TooManyRequests
+
+    try:
+        key = pipeline_preview.start(request.get_json(silent=True))
+        return jsonify(code=0, data={"id": key})
+    except TooManyRequests as exc:
+        return jsonify(code=429, message=exc.description), 429
+    except ValueError as exc:
+        return jsonify(code=400, message=str(exc)), 400
+
+
+@pipeline_bp.post("/tests/<key>/frame")
+@permission_required("ai:pipeline:edit")
+def test_frame(key):
+    from werkzeug.exceptions import Conflict, NotFound
+
+    try:
+        with pipeline_preview.acquire(key) as preview:
+            data = preview.process(
+                request.form.get("node"), request.files.get("file"), request.form.get("position")
+            )
+            return jsonify(code=0, data=data)
+    except (Conflict, NotFound) as exc:
+        return jsonify(code=exc.code, message=exc.description), exc.code
+    except ValueError as exc:
+        return jsonify(code=400, message=str(exc)), 400
+
+
+@pipeline_bp.delete("/tests/<key>")
+@permission_required("ai:pipeline:edit")
+def stop_test(key):
+    pipeline_preview.stop(key)
+    return jsonify(code=0, message="测试已停止")
 
 
 @pipeline_bp.post("/runs/<run_key>/trigger/<node_id>")

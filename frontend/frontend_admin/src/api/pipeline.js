@@ -9,6 +9,10 @@ function streamOrigin() {
 }
 
 export const pipelineApi = {
+  startTest: (data) => request.post('/ai/pipeline/tests', data, { timeout: 60000 }),
+  testFrame: (id, body, signal) => request.post(id ? `/ai/pipeline/tests/${id}/frame` : '/ai/pipeline/preview', body,
+    { signal, timeout: 90000 }),
+  stopTest: (id) => request.delete(`/ai/pipeline/tests/${id}`),
   applicationTemplates: () => request.get('/ai/pipeline/application-templates'),
   createApplication: (data) => request.post('/ai/pipeline/applications', data),
   cover: (id) => request.get(`/ai/pipeline/${id}/cover`, { responseType: 'blob' }),

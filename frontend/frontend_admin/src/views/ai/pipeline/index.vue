@@ -460,6 +460,7 @@
     </div>
 
     <!-- 组件管理弹窗 -->
+    <TemplateTest ref="tester" />
     <footer class="studio-footer">
       <button @click="toManagement()">应用管理</button><button @click="openList">应用列表</button><button @click="newApp">另存为</button>
       <button @click="mainTab = mainTab === 'params' ? 'flow' : 'params'">
@@ -472,6 +473,7 @@
       <div class="spacer"></div>
       <button v-if="projectId && history.length && !imageSource && (!targetChip || targetChip === 'NVIDIA GPU')" @click="goDeploy">项目部署</button>
       <button @click="onValidate">校验</button>
+      <el-button v-permission="'ai:pipeline:edit'" type="primary" @click="testTemplate">测试应用</el-button>
       <el-button type="primary" plain v-permission="'ai:pipeline:edit'" :loading="busy" @click="onSave"
         >保存版本</el-button
       >
@@ -580,6 +582,7 @@ import '@vue-flow/core/dist/style.css'
 import '@vue-flow/core/dist/theme-default.css'
 import '@vue-flow/controls/dist/style.css'
 import { pipelineApi } from '../../../api/pipeline'
+import TemplateTest from './TemplateTest.vue'
 import PipelineNode from './PipelineNode.vue'
 import PipelineEdge from './PipelineEdge.vue'
 import { defaultHandlesForMeta, applyAutoRouteHandles } from './handleGeometry'
@@ -1415,6 +1418,12 @@ async function onPick(row) {
   await nextTick()
   baseline.value = dagJson.value
   mainTab.value = 'flow'
+}
+
+const tester = ref()
+function testTemplate() {
+  const version = history.value.find(v => v.id === oldId.value)?.version
+  tester.value.open(graphToDag(), form.name, dirty.value || !version ? '当前画布' : 'v' + version)
 }
 
 async function onSave() {

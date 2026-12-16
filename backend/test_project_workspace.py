@@ -555,3 +555,115 @@ def test_application_project_drafts_and_edge_target(workspace):
     with pytest.raises(ValueError, match="尚未接入"):
         prepare(1, version["versionId"], {})
     assert client.delete(path).status_code == 400
+
+
+@pytest.fixture
+def template_test(workspace, monkeypatch):
+    import sys
+    from io import BytesIO
+    from services.application_templates import build_draft
+    from services import pipeline_preview
+
+    client, _, user = workspace
+    monkeypatch.setattr(rt, "_resolve_model_path", lambda *_: ("local", "object"))
+    monkeypatch.setitem(sys.modules, "inference", SimpleNamespace(detect_image=lambda *args, **kw: {
+        "detections": [{"bbox": [3, 2, 9, 12], "confidence": 0.9, "className": "sample"}]
+    }))
+    raw = cv2.imencode(".jpg", np.zeros((24, 24, 3), dtype=np.uint8))[1].tobytes()
+    dag = build_draft("image-detect", "验证", None)
+    dag["nodes"][1]["config"]["modelKey"] = "object"
+    url = "/api/ai/pipeline/tests"
+
+    def frame(key, node="n4", position=0):
+        data = dict(file=(BytesIO(raw), "test.jpg"), node=node, position=str(position))
+        return client.post(f"{url}/{key}/frame", data=data)
+
+    yield client, user, url, dag, raw, frame
+    for key, item in list(pipeline_preview._sessions.items()):
+        pipeline_preview._sessions.pop(key)
+        item.close()
+
+
+def test_preview_sequence_and_no_external_output(template_test, monkeypatch):
+    import json
+    from io import BytesIO
+    from services import eva_io, pipeline_preview
+    from models.pipeline import AiPipelineRun
+
+    client, user, url, dag, raw, frame = template_test
+    monkeypatch.setattr(eva_io, "remote", lambda *a: pytest.fail("测试不应调用外部服务"))
+    dag["nodes"].append({"id": "report", "type": "sink.http", "config": {}})
+    dag["edges"].append(["n4", "report"])
+    single = client.post("/api/ai/pipeline/preview", data={
+        "dag": json.dumps(dag), "node": "n5", "file": (BytesIO(raw), "sample.jpg")
+    })
+    assert single.status_code == 200, single.get_json()
+    assert single.get_json()["data"]["nodes"]["report"]["skipped"]
+    key = client.post(url, json=dict(mode="video", dag=dag)).get_json()["data"]["id"]
+    session = pipeline_preview._sessions[key]
+    assert frame(key).get_json()["data"]["boxes"][0]["className"] == "sample"
+    assert not frame(key, position=0.01).get_json()["data"]["ready"]
+    assert frame(key, position=0.5).get_json()["data"]["frame"] == 3
+    user.id = 23
+    assert frame(key, position=1).status_code == 404
+    assert client.delete(f"{url}/{key}").status_code == 200
+    user.id = 1
+    assert frame(key, position=1).get_json()["data"]["frame"] == 4
+    assert frame(key, position=0.3).status_code == 400
+    assert session.stopped.is_set()
+    assert key not in pipeline_preview._sessions
+    assert AiPipelineRun.query.count() == 0
+    assert not rt.list_sessions()
+
+
+def test_preview_managed_camera_and_cleanup(template_test, monkeypatch):
+    from models.camera import Camera
+    from services import pipeline_preview as preview
+
+    client, _, url, dag, raw, frame = template_test
+    camera = Camera(name="demo", source_type="rtsp", source="fake", status="0")
+    db.session.add(camera)
+    db.session.commit()
+    closed = []
+
+    def images(cancelled):
+        try:
+            while not cancelled():
+                yield raw, 1
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr(preview, "ensure_shared_hub", lambda *args: SimpleNamespace(subscribe_raw=images))
+    body = dict(mode="camera", dag=dag, cameraId=camera.id)
+    assert client.post(url, json={**body, "cameraId": "url"}).status_code == 400
+    key = client.post(url, json=body).get_json()["data"]["id"]
+    assert client.post(f"{url}/{key}/frame", data=dict(node="n4")).status_code == 200
+    monkeypatch.setattr(preview, "has_perm", lambda *_: False)
+    assert frame(key).status_code == 403
+    assert closed and key not in preview._sessions
+    assert client.post(url, json=body).status_code == 403
+    key = client.post(url, json=dict(mode="webcam", dag=dag)).get_json()["data"]["id"]
+    with preview.acquire(key):
+        assert frame(key).status_code == 409
+    assert frame(key).status_code == 200
+    assert client.delete(f"{url}/{key}").status_code == 200
+    assert frame(key).status_code == 404
+    assert client.delete(f"{url}/{key}").status_code == 200
+
+
+def test_preview_limits_and_idle_expiry(template_test, monkeypatch):
+    from services import pipeline_preview as preview
+
+    client, _, url, dag, _, frame = template_test
+    monkeypatch.setattr(preview, "_schedule", lambda: None)
+    body = dict(mode="video", dag=dag)
+    ids = [client.post(url, json=body).get_json()["data"]["id"] for _ in range(3)]
+    assert client.post(url, json=body).status_code == 429
+    for key in ids:
+        preview._sessions[key].last -= 120
+    with preview.acquire(ids[0]):
+        preview._expire()
+        assert list(preview._sessions) == ids[:1]
+    assert frame(ids[1]).status_code == 404
+    assert frame(ids[0]).status_code == 200
+    assert client.delete(f"{url}/{ids[0]}").status_code == 200

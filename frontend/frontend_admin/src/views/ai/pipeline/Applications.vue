@@ -123,16 +123,16 @@
         <el-table-column label="最近修改" width="146">
           <template #default="{ row }">{{ date(row.updateTime || row.createTime) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="224" fixed="right">
+        <el-table-column label="操作" width="256" fixed="right">
           <template #default="{ row }">
             <div class="ops">
               <el-button link type="primary" @click="details(row)">详情</el-button>
               <el-button link type="primary" @click="open(row)">{{ edit ? '编排' : '查看编排' }}</el-button>
               <template v-if="edit">
+                <el-button link type="primary" @click="testTemplate(row)">测试</el-button>
                 <el-button v-if="row.status === '1' && manage(row)" link type="primary" @click="toggle(row)"
                   >启用</el-button
                 >
-                <el-button v-else-if="row.imageOnly" link type="primary" @click="open(row)">调试</el-button>
                 <el-button
                   v-else-if="row.projectId && deployable(row)"
                   link
@@ -141,7 +141,7 @@
                   >部署</el-button
                 >
                 <el-button
-                  v-else-if="ready(row) && !row.projectId && row.status === '0'"
+                  v-else-if="!row.imageOnly && ready(row) && !row.projectId && row.status === '0'"
                   link
                   :type="row.instances.length === 1 ? 'danger' : 'primary'"
                   @click="
@@ -211,6 +211,7 @@
       </footer>
     </section>
 
+    <TemplateTest ref="tester" />
     <CreateApplication ref="creator" :project-id="scope" :projects="projects" />
 
     <el-drawer
@@ -351,6 +352,7 @@ import { DataLine, Plus, Refresh, Search, VideoCamera, Picture, MoreFilled } fro
 import { pipelineApi } from '../../../api/pipeline'
 import request from '../../../api/request'
 import { useUserStore } from '../../../store/user'
+import TemplateTest from './TemplateTest.vue'
 import CreateApplication from './CreateApplication.vue'
 import ApplicationCover from './ApplicationCover.vue'
 import Deployments from '../projects/Deployments.vue'
@@ -519,6 +521,11 @@ watch(tab, (v) => {
   if (v === 'instances' && selected.value) refresh(true)
 })
 
+const tester = ref()
+async function testTemplate(row) {
+  const { data } = await pipelineApi.get(row.id)
+  tester.value?.open(data.dag, data.name, data.currentVersion ? 'v' + data.currentVersion : '待配置')
+}
 function open(r, version) {
   router.push({
     path: '/ai/pipeline',
