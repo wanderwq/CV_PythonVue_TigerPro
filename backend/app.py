@@ -1,9 +1,11 @@
+import os
+
 from flask import Flask, jsonify
 from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.exceptions import BadRequest, Forbidden
 
 from config import Config
-from extensions import db, cors, jwt
+from extensions import db, cors, jwt, configure_jwt_revocations
 from routes import all_blueprints
 
 
@@ -17,6 +19,7 @@ def create_app():
         r"/openapi/*": {"origins": "*"},
     })
     jwt.init_app(app)
+    configure_jwt_revocations(os.getenv("JWT_REVOKED_SESSIONS", ""))
 
     @app.errorhandler(BadRequest)
     @app.errorhandler(Forbidden)
