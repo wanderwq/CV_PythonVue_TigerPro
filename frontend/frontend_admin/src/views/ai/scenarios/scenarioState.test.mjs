@@ -209,9 +209,15 @@ test('exposes exactly the forty-one scenario group route keys', () => {
   assert.equal(SCENARIO_GROUP_ROUTE_KEYS.at(-1), 'talking-head')
 })
 
-test('maps all ninety-three legacy model keys onto the forty-one groups', () => {
-  assert.equal(SCENARIO_MODEL_COUNT, 93)
-  assert.equal(LEGACY_MODEL_ROUTE_KEYS.length, 93)
+test('maps all legacy model keys onto the forty-one groups', () => {
+  assert.equal(SCENARIO_MODEL_COUNT, 101)
+  assert.equal(LEGACY_MODEL_ROUTE_KEYS.length, SCENARIO_MODEL_COUNT)
+  for (const variant of ['tiny_det', 'tiny_rec', 'medium_det', 'medium_rec']) {
+    assert.equal(resolveGroupKey(`PP-OCRv6_${variant}_onnx`), 'document-ocr')
+  }
+  for (const quality of ['x_low', 'low', 'medium', 'high']) {
+    assert.equal(resolveGroupKey(`piper-${quality}`), 'text-to-speech')
+  }
   assert.equal(resolveGroupKey('interactive-segmentation'), 'interactive-segmentation')
   assert.equal(resolveGroupKey('efficient-sam'), 'interactive-segmentation')
   assert.equal(resolveGroupKey('mobile-sam'), 'interactive-segmentation')
@@ -233,7 +239,7 @@ test('maps all ninety-three legacy model keys onto the forty-one groups', () => 
   assert.equal(resolveGroupKey('linly-talker'), 'talking-head')
 })
 
-test('builds forty-one group router records and ninety-three legacy redirects', () => {
+test('builds forty-one group router records and a redirect for every legacy model', () => {
   const component = () => Promise.resolve('ScenarioApp')
   assert.equal(typeof scenarioState.createScenarioRouteRecords, 'function')
   assert.equal(typeof scenarioState.createLegacyScenarioRedirectRecords, 'function')
@@ -252,7 +258,19 @@ test('builds forty-one group router records and ninety-three legacy redirects', 
     assert.equal(record.path, `ai/scenarios/${record.meta.groupKey}`)
   }
 
-  assert.equal(redirects.length, 93)
+  const groupPaths = new Set(records.map((record) => `/${record.path}`))
+  const byPath = new Map(redirects.map((entry) => [entry.path, entry]))
+  assert.equal(redirects.length, SCENARIO_MODEL_COUNT)
+  for (const key of LEGACY_MODEL_ROUTE_KEYS) {
+    const entry = byPath.get(`ai/scenarios/${key}`)
+    assert.ok(entry, key)
+    const target = entry.redirect({ query: {} })
+    assert.ok(groupPaths.has(target.path), key)
+    assert.deepEqual(target, {
+      path: `/ai/scenarios/${resolveGroupKey(key)}`,
+      query: { model: key },
+    })
+  }
   const efficientRedirect = redirects.find((item) => item.path === 'ai/scenarios/efficient-sam')
   assert.equal(typeof efficientRedirect.redirect, 'function')
   assert.deepEqual(efficientRedirect.redirect({ query: {} }), {
