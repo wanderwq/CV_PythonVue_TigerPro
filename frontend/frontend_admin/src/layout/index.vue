@@ -1,5 +1,5 @@
 <template>
-  <el-container class="layout" @keydown.esc="drawer = false">
+  <el-container class="layout">
     <button v-if="drawer" class="scrim" aria-label="收起导航" @click="drawer = false"></button>
     <el-aside
       :width="collapse ? `${ASIDE_COLLAPSED}px` : `${asideWidth}px`"
@@ -10,41 +10,31 @@
         <img v-if="collapse" class="logo-icon" src="/brand-icon.svg?v=ai1" alt="AI Platform" />
         <img v-else class="logo-lockup" src="/brand-logo.svg?v=ai1" alt="AI Platform" />
       </div>
-      <nav class="pinned" aria-label="常用功能" v-if="pins.length">
-        <router-link v-for="item in pins" :key="item.name" :to="{ path: item.path, query: item.query }" :title="item.name" :class="{current: $route.path === item.path && $route.query.tab === item.query?.tab}" @click="drawer = false">
-          <el-icon><component :is="item.icon" /></el-icon><span v-if="!collapse">{{ item.name }}</span>
-        </router-link>
-      </nav>
       <el-menu
+        :key="collapse ? 'icons' : 'expanded'"
+        ref="sideMenu"
+        aria-label="主导航"
         @select="drawer = false"
         popper-class="nav-popup"
-        :default-active="$route.path"
+        :default-active="currentKey"
         :collapse="collapse"
+        :default-openeds="!collapse && currentEntry?.parent ? [currentEntry.parent] : []"
         :show-timeout="0"
-        :hide-timeout="0"
+        :hide-timeout="120"
+        unique-opened
         router
         background-color="transparent"
         text-color="#c6d4e6"
         active-text-color="#fff"
         class="side-menu"
       >
-        <el-menu-item index="/index">
-          <el-icon><Grid /></el-icon>
-          <template #title>工作台</template>
-        </el-menu-item>
-
-        <!-- AI智能识别 / 系统管理 等均由后端菜单(sys_menu)驱动，受权限控制 -->
-        <MenuItem v-for="m in store.routers" :key="m.id" :item="m" base-path="" />
-
-        <!-- 种子菜单存在本地改动时，用权限受控的只读入口保证新场景总览可发现。 -->
-        <el-menu-item
-          v-if="showScenarioFallback"
-          index="/ai/scenarios"
-          title="生产模型场景"
-        >
-          <el-icon><Grid /></el-icon>
-          <template #title>生产模型场景</template>
-        </el-menu-item>
+        <template v-for="(section, index) in sections" :key="section.name">
+          <li v-if="index" class="section-label" role="presentation">
+            <span v-if="!collapse">{{ section.name }}</span>
+          </li>
+          <MenuItem v-for="item in section.items" :key="item.key || activeMenuKey(item)" :item="item"
+            :class="{ frequent: index === 0 }" />
+        </template>
       </el-menu>
 
       <!-- 拖拽调整侧边栏宽度：双击恢复默认；键盘左右方向键微调 -->
@@ -69,12 +59,13 @@
     <el-container style="min-width:0;flex-direction:column" :inert="drawer">
       <el-header class="header">
         <div class="header-left">
-          <button class="collapse-btn" aria-label="切换导航" @click="narrow ? drawer = true : collapse = !collapse">
+          <button ref="toggleButton" class="collapse-btn" aria-label="切换导航"
+            :aria-expanded="narrow ? drawer : !collapse" @click="narrow ? drawer = true : collapse = !collapse">
             <el-icon><Expand v-if="collapse || narrow" /><Fold v-else /></el-icon>
           </button>
           <el-breadcrumb separator="/">
             <el-breadcrumb-item :to="{ path: '/index' }">工作台</el-breadcrumb-item>
-            <el-breadcrumb-item v-if="$route.name !== 'home'">{{ $route.meta.title }}</el-breadcrumb-item>
+            <el-breadcrumb-item v-if="$route.name !== 'home'">{{ pageTitle }}</el-breadcrumb-item>
           </el-breadcrumb>
         </div>
         <div class="header-right">
@@ -134,7 +125,7 @@
     <el-input v-model="keyword" ref="searchInput" clearable size="large" placeholder="输入功能名称，回车打开首项" prefix-icon="Search" @keydown.enter.prevent="openFirst" />
     <nav class="search-results">
       <router-link v-for="entry in results" :key="entry.name + entry.path + (entry.query?.tab || '')" :to="{path:entry.path, query:entry.query}" @click="searchOpen = false">
-        {{ entry.name }}<el-icon><Right /></el-icon>
+        <span>{{ entry.name }}</span><small>{{ entry.group }}</small><el-icon><Right /></el-icon>
       </router-link>
       <p v-if="!results.length">未找到匹配的功能</p>
     </nav>
@@ -142,20 +133,31 @@
 </template>
 
 <script setup>
-import { computed, watch, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, watch, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
 
 import { useUserStore } from '../store/user'
 import { logout as logoutApi } from '../api/auth'
 import { resolvePortalUrl } from '../utils/portal'
-import { menuLinks, shortcuts } from './navigation'
+import { activeMenuKey, buildNavigation, navigationEntries, searchNavigation } from './navigation'
 import MenuItem from './MenuItem.vue'
 
 const router = useRouter()
 const store = useUserStore()
 const narrow = ref(window.innerWidth < 830)
 const drawer = ref(false)
+const toggleButton = ref(null)
+const sideMenu = ref(null)
+watch(drawer, open => {
+  if (open) {
+    const menu = sideMenu.value?.$el
+    const active = menu?.querySelector('.el-menu-item.is-active, .el-sub-menu.is-active')
+    ;(active || menu?.querySelector('.el-menu-item'))?.focus({ preventScroll: true })
+  } else if (narrow.value) {
+    toggleButton.value?.focus({ preventScroll: true })
+  }
+}, { flush: 'post' })
 const main = ref(null)
 watch(() => router.currentRoute.value.path, () => main.value?.$el?.scrollTo(0, 0))
 const collapse = ref(false)
@@ -163,20 +165,26 @@ const searchOpen = ref(false)
 const searchInput = ref()
 const keyword = ref('')
 const shortcut = /Mac/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
-const links = computed(() => menuLinks(store.routers))
-const pins = computed(() => {
-  const items = shortcuts.filter(item => links.value.some(link => item.path === link.path))
-  if (store.hasPerm('ai:model:list')) items.unshift({path:'/ai/workshop',name:'算法工坊',icon:'Grid'})
-  if (links.value.some(link => link.path === '/ai/training')) {
-    items.push({path:'/ai/training',query:{tab:'guide'},name:'训练向导',icon:'Guide'})
-  }
-  return items
+const sections = computed(() => buildNavigation(store.routers, store.hasPerm('ai:model:list')))
+const entries = computed(() => navigationEntries(sections.value))
+const currentKey = computed(() => activeMenuKey(router.currentRoute.value))
+const currentEntry = computed(() => entries.value.find(item => activeMenuKey(item) === currentKey.value))
+const pageTitle = computed(() => {
+  const { path, query, meta } = router.currentRoute.value
+  if (path !== '/ai/training') return meta.title
+  return query.tab === 'formats' ? '格式说明' : currentEntry.value?.name || meta.title
 })
-const results = computed(() => {
-  const list = [...pins.value, ...links.value]
-  if (showScenarioFallback.value) list.push({ name: '生产模型场景', path: '/ai/scenarios' })
-  return list.filter(item => item.name.toLowerCase().includes(keyword.value.trim().toLowerCase()))
-})
+const results = computed(() => searchNavigation(entries.value, keyword.value))
+
+// Also reveal the right group when arriving from search, a deep link or browser history.
+watch([currentEntry, collapse, drawer, sideMenu], async ([entry, folded, mobileOpen, menu]) => {
+  if (!menu || (narrow.value && !mobileOpen)) return
+  if (!folded && entry?.parent) menu.open(entry.parent)
+  await nextTick()
+  const active = menu.$el?.querySelector('.el-menu-item.is-active, .el-sub-menu.is-active > .el-sub-menu__title')
+  active?.scrollIntoView({ block: 'nearest' })
+}, { flush: 'post' })
+
 function openFirst(event) {
   if (event.isComposing || !results.value.length) return
   const { path, query } = results.value[0]
@@ -184,6 +192,7 @@ function openFirst(event) {
   router.push({ path, query })
 }
 function onShortcut(event) {
+  if (event.key === 'Escape' && drawer.value) drawer.value = false
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault()
     drawer.value = false
@@ -293,16 +302,6 @@ const switchWorkContext = async (orgId) => {
 }
 const portalUrl = computed(() => resolvePortalUrl())
 
-const menuContainsPath = (items, wantedPath, basePath = '') => (items || []).some((item) => {
-  const path = item.path || ''
-  const fullPath = path.startsWith('/') ? path : `${basePath}/${path}`.replace(/\/+/g, '/')
-  return fullPath === wantedPath || menuContainsPath(item.children, wantedPath, fullPath)
-})
-
-const showScenarioFallback = computed(() => (
-  store.hasPerm('ai:model:list') && !menuContainsPath(store.routers, '/ai/scenarios')
-))
-
 const onCommand = async (cmd) => {
   if (cmd === 'home') {
     router.push('/index')
@@ -326,6 +325,7 @@ body.aside-resizing-global video,
 body.aside-resizing-global canvas {
   pointer-events: none !important;
 }
+.nav-popup .el-menu--popup { max-height: min(75dvh, 480px); overflow-y: auto; }
 </style>
 
 <style scoped>
@@ -334,6 +334,7 @@ body.aside-resizing-global canvas {
 }
 .aside {
   position: relative;
+  container-type: inline-size;
   background: #091d33;
   border-right: 1px solid rgba(120, 170, 255, 0.12);
   overflow: hidden;
@@ -424,17 +425,64 @@ body.aside-resizing-global canvas {
 .side-menu::-webkit-scrollbar-track {
   background: transparent;
 }
-.pinned { padding: 12px 9px; border-bottom: 1px solid #ffffff1c; }
-.pinned a,.search-results a,.finder,.collapse-btn,.user,.header,.header-left,.header-right,.portal-link {
+.search-results a,.finder,.collapse-btn,.user,.header,.header-left,.header-right,.portal-link {
   display:flex; align-items:center; gap:10px; text-decoration:none;
 }
-.pinned a { height:40px; padding:0 13px; color:#d2e0f0; font-size:14px; border-radius:6px; }
-.pinned a.current { background:#184660; color:white }
-.pinned .el-icon { color:#62dacc; font-size:17px }
-.side-menu { padding-top:12px; --el-menu-item-height:46px; --el-menu-sub-item-height:42px; --el-menu-hover-bg-color:#183651 }
-.side-menu :deep(.el-menu-item.is-active) { background:#153e5c; color:white; box-shadow:inset 3px 0 #48e5d6 }
-.side-menu :deep(.el-sub-menu.is-opened > .el-menu) { background:#05162a }
-.pinned a:hover,.side-menu :deep(.el-menu-item:hover),.side-menu :deep(.el-sub-menu__title:hover){ background:#173753; color:#fff }
+.side-menu {
+  --row-height: clamp(33px, 4.32dvh, 42px);
+  --el-menu-item-height: var(--row-height);
+  --el-menu-sub-item-height: var(--row-height);
+  --el-menu-hover-bg-color: #173753;
+  --el-menu-base-level-padding: 13px;
+  --el-menu-level-padding: 12px;
+  padding: 7px 9px 6px;
+  min-height: 0;
+  scroll-padding-block: 8px;
+  overscroll-behavior: contain;
+}
+.section-label {
+  height: clamp(26px, 3.6dvh, 40px);
+  display:flex;
+  align-items:center;
+  padding: 3px 13px 0;
+  gap: 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #96afc7;
+}
+.section-label::after { content: ''; flex: 1; height: 1px; background: #29435b; }
+.side-menu :deep(:is(.el-menu-item, .el-sub-menu__title)) {
+  border-radius: 7px;
+  font-weight: 500;
+  min-width: 0;
+}
+.side-menu :deep(.el-icon:not(.el-sub-menu__icon-arrow)) { width: 19px; margin-right: 11px; font-size: 17px; }
+.side-menu :deep(.frequent .el-icon) { color: #65e5d7; }
+.side-menu :deep(.el-sub-menu__icon-arrow) { right: 13px; color: #97b1cc; }
+.side-menu :deep(.el-menu-item.is-active) { background: #16445d; font-weight: 600; }
+.side-menu :deep(.is-active > .el-sub-menu__title),
+.side-menu :deep(.is-opened > .el-sub-menu__title),
+.side-menu :deep(.el-menu-item.is-active .el-icon) { color: #65f0de; }
+.side-menu :deep(.el-sub-menu > .el-menu) { background:#06172a; border-radius: 7px; }
+.side-menu :deep(.el-sub-menu .el-menu-item) { font-size: 13px; font-weight: 400; padding-right: 8px; }
+.side-menu :deep(.el-sub-menu .el-menu-item .el-icon) { font-size: 15px; margin-right: 8px; }
+.side-menu :deep(:is(.el-menu-item, .el-sub-menu__title):hover) { background: #173753; color: #fff; }
+.side-menu :deep(:is(.el-menu-item, .el-sub-menu__title):focus-visible) { outline: 2px solid #53ebdc; outline-offset: -2px; }
+.side-menu.el-menu--collapse { width: 100%; }
+.side-menu.el-menu--collapse .section-label { padding: 0 6px; height: 16px; }
+.side-menu.el-menu--collapse :deep(.el-icon) { margin: 0; }
+.side-menu.el-menu--collapse :deep(:is(.el-sub-menu__title, .el-menu-tooltip__trigger)) { justify-content: center; padding: 0; }
+@container (min-width: 150px) and (max-width: 205px) {
+  .side-menu {
+    --el-menu-base-level-padding: 9px;
+    --el-menu-level-padding: 5px;
+    padding-inline: 6px;
+  }
+  .side-menu :deep(.el-sub-menu__title) { padding-right: 28px; }
+  .side-menu :deep(.el-sub-menu__icon-arrow) { right: 9px; }
+  .side-menu :deep(.el-icon:not(.el-sub-menu__icon-arrow)) { margin-right: 7px; }
+}
+.search-results small { margin-left: auto; color: #546980; flex-shrink: 0; }
 .header { height:64px; background:white; border-bottom:1px solid #dae3ee; justify-content:space-between; padding:0 24px; }
 .header-left,.header-right { gap:16px; }
 .header-left { min-width:0; }
@@ -475,6 +523,6 @@ body.aside-resizing-global canvas {
  .header-right { gap:7px }
  .context-field { width:120px }
 }
-@media(max-height:520px) { .pinned { display:none } }
+@media(max-width:829px), (pointer:coarse) { .side-menu { --row-height: 46px; } }
 @media(prefers-reduced-motion:reduce) { .aside { transition:none } }
 </style>

@@ -1,9 +1,13 @@
-// Build quick links from the same permission-filtered routes as the sidebar.
-export function menuLinks(items, parent = '') {
+// Always start with the server's role-filtered tree. Children can use relative paths.
+function leaves(items, parent = '') {
   return items.flatMap(item => {
-    const path = item.path?.startsWith('/') ? item.path : (parent + '/' + item.path).replace(/\/+/g, '/')
-    return item.children?.length ? menuLinks(item.children, path) : [{ path, name: item.name }]
+    const path = item.path?.startsWith('/') ? item.path : (parent + '/' + (item.path || '')).replace(/\/+/g, '/')
+    return item.children?.length ? leaves(item.children, path) : [{ path, name: item.name, icon: item.icon }]
   })
+}
+
+export function menuLinks(items, parent = '') {
+  return leaves(items, parent).map(({ path, name }) => ({ path, name }))
 }
 
 export const shortcuts = [
@@ -12,3 +16,89 @@ export const shortcuts = [
   { path: '/ai/training', query: { tab: 'job' }, name: '训练任务', icon: 'TrendCharts' },
   { path: '/camera/wall', name: '实时监控', icon: 'VideoCamera' },
 ]
+
+const training = [
+  { path: '/ai/training', query: { tab: 'guide' }, name: '训练向导', icon: 'Guide' },
+  { path: '/ai/training', query: { tab: 'dataset' }, name: '数据集管理', icon: 'FolderOpened' },
+  shortcuts[1], shortcuts[2],
+]
+
+export function activeMenuKey({ path, query }) {
+  if (path === '/ai/training') {
+    const tab = training.find(m => m.query.tab === query?.tab)?.query.tab || 'dataset'
+    return path + '?tab=' + tab
+  }
+  if (path.startsWith('/ai/scenarios/')) return '/ai/scenarios'
+  return path
+}
+
+export function buildNavigation(routers, canListModels) {
+  const available = new Map(leaves(routers).map(m => [m.path, m]))
+  // The workshop is a client route. The scenarios page also supports older menu seeds.
+  available.delete('/index')
+  available.delete('/ai/workshop')
+  if (canListModels && !available.has('/ai/scenarios')) {
+    available.set('/ai/scenarios', { name: '生产模型场景', icon: 'Grid', path: '/ai/scenarios' })
+  }
+  function take(path, shortcut) {
+    const item = available.get(path)
+    if (!item) return
+    available.delete(path)
+    return shortcut ? { ...shortcut, alias: item.name } : item
+  }
+  function group(id, name, icon, paths) {
+    const children = paths.map(path => take(path)).filter(Boolean)
+    if (children.length) return { key: id, name, icon, children }
+  }
+  const train = take('/ai/training')
+  const sections = [
+    { name: '常用功能', items: [
+      { path: '/index', name: '工作台', icon: 'House' },
+      canListModels && { path: '/ai/workshop', name: '算法工坊', icon: 'Grid' },
+      take('/ai/image', shortcuts[0]),
+      take('/camera/wall', shortcuts[3]),
+    ] },
+    { name: '模型开发', items: [
+      group('models', '模型管理', 'Files', ['/ai/model', '/ai/model/convert']),
+      ...(train ? training.map(m => ({ ...m, alias: train.name })) : []),
+    ] },
+    { name: '智能应用', items: [
+      group('vision', '图像与视频', 'Picture', [
+        '/ai/video', '/ai/camera', '/ai/imgcls', '/ai/livecls', '/ai/segment', '/ai/inpaint',
+      ]),
+      group('tracking', '目标与行为', 'View', [
+        '/ai/track', '/ai/face', '/ai/reid', '/ai/mtmc', '/ai/pose', '/ai/handpose', '/ai/fall',
+      ]),
+      group('documents', '文本与文档', 'Document', [
+        '/ai/ocr', '/ai/paddleocr', '/ai/table', '/ai/text', '/ai/generate', '/ai/ner', '/ai/qa',
+      ]),
+      group('speech', '语音与数字人', 'Microphone', ['/ai/asr', '/ai/tts', '/ai/talker', '/ai/moss-live']),
+      group('scenes', '行业场景', 'Collection', [
+        '/ai/scenarios', '/ai/defect', '/ai/offshore-fire', '/ai/water', '/ai/badminton', '/ai/radar',
+      ]),
+      group('pipeline', 'EVA 流水编排', 'Share', ['/ai/pipeline', '/ai/pipeline/metrics']),
+    ] },
+    { name: '运行管理', items: [
+      take('/camera'), take('/ai/alert'),
+      group('system', '系统管理', 'Setting', [...available.keys()].filter(p => p.startsWith('/system/'))),
+    ] },
+  ]
+  // Retain newly configured or custom destinations without duplicating known links.
+  if (available.size) sections.push({ name: '其他功能', items: [...available.values()] })
+  return sections.map(s => ({ ...s, items: s.items.filter(Boolean) })).filter(s => s.items.length)
+}
+
+export function navigationEntries(sections) {
+  return sections.flatMap(section => section.items.flatMap(m =>
+    m.children
+      ? m.children.map(child => ({ ...child, parent: m.key, group: m.name }))
+      : [{ ...m, group: section.name }]
+  ))
+}
+
+export function searchNavigation(entries, input) {
+  const term = input.trim().toLowerCase()
+  return entries.filter(entry => [entry.name, entry.alias, entry.group].some(
+    value => value?.toLowerCase().includes(term)
+  ))
+}

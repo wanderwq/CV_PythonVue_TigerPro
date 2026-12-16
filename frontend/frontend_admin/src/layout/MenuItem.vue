@@ -1,29 +1,28 @@
 <template>
-  <el-sub-menu v-if="item.children && item.children.length" :index="fullPath">
+  <el-sub-menu v-if="item.children" :index="item.key">
     <template #title>
-      <el-icon v-if="item.icon"><component :is="item.icon" /></el-icon>
-      <span>{{ item.name }}</span>
+      <el-icon><component :is="item.icon" /></el-icon>
+      <span class="nav-name" :title="item.name">{{ item.name }}</span>
     </template>
-    <MenuItem v-for="child in item.children" :key="child.id" :item="child" :base-path="fullPath" />
+    <MenuItem v-for="child in item.children" :key="child.path" :item="child" />
   </el-sub-menu>
 
-  <el-menu-item v-else :index="fullPath">
-    <el-icon v-if="item.icon"><component :is="item.icon" /></el-icon>
-    <template #title>{{ item.name }}</template>
+  <el-menu-item v-else :index="activeMenuKey(item)" :route="{ path: item.path, query: item.query }">
+    <el-icon><component :is="item.icon || 'Link'" /></el-icon>
+    <template #title><span class="nav-name" :title="item.name">{{ item.name }}</span></template>
   </el-menu-item>
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { activeMenuKey } from './navigation'
 
-const props = defineProps({
-  item: { type: Object, required: true },
-  basePath: { type: String, default: '' }
-})
-
-const fullPath = computed(() => {
-  const p = props.item.path || ''
-  if (p.startsWith('/')) return p
-  return `${props.basePath}/${p}`.replace(/\/+/g, '/')
-})
+defineProps({ item: { type: Object, required: true } })
 </script>
+
+<style scoped>
+.nav-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+</style>
