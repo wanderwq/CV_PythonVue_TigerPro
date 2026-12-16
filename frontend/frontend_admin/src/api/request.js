@@ -34,6 +34,7 @@ request.interceptors.response.use(
     return res
   },
   async (error) => {
+    if (axios.isCancel(error)) return Promise.reject(error)
     const status = error.response?.status
     let message = error.message
     const data = error.response?.data

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>应用测试回归</title></head>
+<body>
+<div id="app"></div>
+<script type="module">
+import { createApp } from 'vue'
+import { createPinia } from 'pinia'
+import ElementPlus from 'element-plus'
+import 'element-plus/dist/index.css'
+import TemplateTest from '/src/views/ai/pipeline/TemplateTest.vue'
+import { useUserStore } from '/src/store/user'
+
+const preview = createApp(TemplateTest).use(createPinia()).use(ElementPlus).mount('#app')
+useUserStore().perms = ['ai:model:list', 'camera:list', 'camera:query']
+preview.open({
+  nodes: [
+    { id: 'source', type: 'source.image' },
+    { id: 'detect', type: 'detect.yolo' },
+    { id: 'output', type: 'output.image' },
+  ],
+  edges: [['source', 'detect'], ['detect', 'output']],
+}, '预览测试', '草稿')
+</script>
+</body>
+</html>

@@ -143,7 +143,7 @@
         </div>
         <div class="setting">
           <label>预览节点</label>
-          <el-select v-model="node" aria-label="预览节点" @change="changeNode">
+          <el-select :model-value="node" aria-label="预览节点" @change="changeNode">
             <el-option v-for="n in dag.nodes" :key="n.id" :value="n.id" :label="label(n.id)" />
           </el-select>
         </div>
@@ -314,9 +314,9 @@ async function open(graph, title, version) {
           .filter((a) => a.kind === 'model' && a.rights.includes('use'))
           .map((a) => ({ id: a.id, label: a.family + ' · v' + a.version + ' #' + a.id }))
     } else if (user.hasPerm('ai:model:list')) {
-      const data = (await modelApi.list({ pageSize: 1000, status: '0' })).data
+      const { data } = await modelApi.options()
       if (epoch === generation)
-        models.value = data.rows
+        models.value = data
           .filter(
             (m) =>
               m.filePath &&
@@ -401,6 +401,7 @@ function mediaError() {
     error.value = '浏览器无法解码此视频，请选择 MP4 / H.264 等可播放文件'
 }
 function changeNode(id) {
+  if (id === node.value) return
   node.value = id
   const repeat = !running.value && result.value && mode.value === 'image'
   result.value = null
@@ -531,6 +532,8 @@ async function start() {
       body.append('node', target)
       const { data } = await pipelineApi.testFrame(run.id, body, signal)
       if (signal.aborted) return
+      // 单图没有下一帧，等待当前推理结束后只补测最后选中的节点。
+      if (mode.value === 'image' && node.value !== target) continue
       if (node.value === target) result.value = data
       if (mode.value === 'image') break
       if (mode.value === 'video') position.value = seconds

@@ -1,0 +1,78 @@
+// In frontend_admin: npm install --no-save --package-lock=false playwright
+// npx playwright install chromium && node tests/template-preview.mjs
+// Set BROWSER_PATH to use an existing Chromium executable instead.
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { chromium } from 'playwright'
+import { createServer } from 'vite'
+
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+const model = { id: 7, modelName: '示例模型', modelKey: 'demo', filePath: 'demo.pt', task: 'object-detection' }
+
+test('单图推理仅补测最后选择的节点，停止时静默，服务错误可见', async (t) => {
+  const server = await createServer({ server: { host: '127.0.0.1', port: 0 } })
+  t.after(() => server.close())
+  await server.listen()
+  const browser = await chromium.launch({ executablePath: process.env.BROWSER_PATH })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(8000)
+  const errors = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  const reply = (route, data) => route.fulfill({ json: { code: 0, data } })
+  await page.route((url) => url.pathname.startsWith('/api/'), (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/node-types')) {
+      return reply(route, {
+        rows: [
+          { type: 'source.image', label: '输入' },
+          { type: 'detect.yolo', label: '检测', model: true },
+          { type: 'output.image', label: '输出' },
+        ],
+      })
+    }
+    if (path.endsWith('/model/options')) return reply(route, [model])
+    return route.abort()
+  })
+  await page.goto(server.resolvedUrls.local[0] + 'tests/template-preview.html')
+  await page.locator('.setting', { hasText: '临时模型' }).locator('.el-select').click()
+  await page.getByRole('option', { name: /示例模型/ }).click()
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'test.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64'),
+  })
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  const state = (text) => page.locator('.stage .state', { hasText: text }).waitFor()
+  const nextFrame = async (action) => {
+    let resolve
+    const frame = new Promise((done) => { resolve = done })
+    await page.route('**/pipeline/preview', resolve, { times: 1 })
+    const sent = page.waitForRequest('**/pipeline/preview')
+    await action()
+    await sent
+    return frame
+  }
+  const success = { image: png, mime: 'image/png', frame: 1, ready: true, boxes: [], nodes: {} }
+  const first = await nextFrame(() => button('开始测试').click())
+  await page.locator('.nodes button').first().click()
+  await page.locator('.setting', { hasText: '预览节点' }).locator('.el-select').click()
+  await page.getByRole('option', { name: /检测 · detect/ }).click()
+  const latest = await nextFrame(() => reply(first, success))
+  assert.match(latest.request().postData(), /name="node"\r\n\r\ndetect\r\n/)
+  await reply(latest, success)
+  await state('已完成')
+  await page.getByAltText('测试结果').waitFor()
+  await page.locator('.nodes button.chosen').click()
+  assert.equal(await page.locator('.stage .state').innerText(), '已完成')
+
+  const pending = await nextFrame(() => button('重新测试').click())
+  const canceled = page.waitForEvent('requestfailed', (request) => request === pending.request())
+  await button('停止测试').click()
+  await canceled
+  await state('已停止')
+  assert.equal(await page.locator('.el-message--error').count(), 0)
+  const failed = await nextFrame(() => button('开始测试').click())
+  await failed.fulfill({ status: 400, json: { message: '模型不可用' } })
+  await state('测试失败')
+  await page.locator('.el-alert', { hasText: '模型不可用' }).waitFor()
+  assert.deepEqual(errors, [])
+})
