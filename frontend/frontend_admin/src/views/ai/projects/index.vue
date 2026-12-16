@@ -572,7 +572,7 @@ watch(panel, async (v) => {
     finished.value = (await rows('/ai/training/jobs')).filter(
       (j) => j.status === 'done' && (!j.projectId || j.projectId === pid.value),
     )
-    available.value = (await rows('/ai/model')).filter((m) => m.task === 'object-detection')
+    available.value = (await rows('/ai/model')).filter((m) => ['object-detection', 'image-classification', 'pose-estimation', 'instance-segmentation', 'image-segmentation', 'oriented-object-detection'].includes(m.task))
   }
 })
 onMounted(() => init(route.query.project))

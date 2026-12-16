@@ -12,6 +12,8 @@ from models.camera import Camera
 from models.pipeline import AiPipelineRun, AiPipelineVersion
 from models.project import Activity, Binding
 from services import pipeline_runtime as rt
+from services.eva_catalog import MODELS
+from services.eva_io import preflight
 from services.pipeline_schema import validate_dag
 from services.releases import fingerprint, require, verify
 
@@ -92,19 +94,27 @@ def prepare(pid, version_id, config, rollback=False):
         cfg = node.setdefault("config", {})
         if node["type"] == "source.rtsp":
             cfg["cameraId"] = cid
-        if node["type"] == "detect.yolo":
+        if node["type"] in MODELS:
             if config.get("region"):
                 cfg["cameraRegion"] = config["region"]
             for name in ("conf", "sampleFps"):
                 if config.get(name) is not None:
                     cfg[name] = float(config[name])
-        if node["type"] in ("logic.roi", "logic.region_crop", "logic.count", "logic.alert") and config.get(
-            "region"
-        ):
+        if node["type"] in (
+            "logic.roi",
+            "logic.region_crop",
+            "logic.count",
+            "logic.zone_dwell",
+            "logic.pixels",
+            "logic.gray",
+            "logic.cross_time",
+            "logic.alert",
+        ) and config.get("region"):
             cfg["region"] = config["region"]
     norm = validate_dag(dag, phase=3)
     if norm["mode"] != "classic":
         raise ValueError("跨镜任务请使用原运行入口")
+    preflight(norm)
     models = pinned(pid, norm, not rollback)
     b = Binding.query.filter_by(pipeline=v.pipeline_id, camera=cid).first()
     if b and b.project != pid:

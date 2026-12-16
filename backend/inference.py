@@ -1436,7 +1436,7 @@ def _safe_plot(result, fallback_frame=None):
         return canvas
 
 
-def detect_image(abs_path, image_bytes, conf=0.25, draw=True, model_key=None):
+def detect_image(abs_path, image_bytes, conf=0.25, draw=True, model_key=None, iou=None):
     """对图片字节做检测。
 
     draw=True  返回带框 jpg(base64)；False 仅返回检测框坐标(实时场景省编码)。
@@ -1455,7 +1455,10 @@ def detect_image(abs_path, image_bytes, conf=0.25, draw=True, model_key=None):
     model = _get_model(abs_path)
     h, w = img.shape[:2]
 
-    results = model.predict(img, **_yolo_predict_kwargs(conf=conf, imgsz=_yolo_imgsz_for_model(model_key)))
+    kwargs = _yolo_predict_kwargs(conf=conf, imgsz=_yolo_imgsz_for_model(model_key))
+    if iou is not None:
+        kwargs["iou"] = float(iou)
+    results = model.predict(img, **kwargs)
     r = results[0]
 
     names = getattr(r, "names", None) or getattr(model, "names", None) or {}

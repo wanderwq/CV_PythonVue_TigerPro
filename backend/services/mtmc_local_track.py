@@ -361,7 +361,7 @@ class ByteTrackLocalTracker(_SvTrackerAdapter):
             track_activation_threshold=track_activation_threshold,
             # The library only spawns high-stage detections. Its default 0.6
             # split otherwise overrides our configured activation threshold.
-            high_conf_det_threshold=track_activation_threshold,
+            high_conf_det_threshold=_kwargs.get("high_conf_det_threshold", track_activation_threshold),
             minimum_consecutive_frames=1,
             frame_rate=frame_rate,
         )

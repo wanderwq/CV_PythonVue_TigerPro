@@ -10,6 +10,16 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
+from services import eva_io
+from services.eva_catalog import CATALOG, MODELS, REMOTE
+from services.eva_operations import (
+    LINE_OPS,
+    REGION_OPS,
+    TRACK_OPS,
+    transform,
+    validate_params,
+)
+
 # Metadata is also the editor's parameter contract.
 PLUGINS = {
     "logic.roi": (
@@ -46,6 +56,7 @@ def check_graph(nodes, edges, order):
     parents = {key: [] for key in nodes}
     levels = {}
     kinds = {}
+    tracked = set()
     for a, b in edges:
         if a in parents[b]:
             raise ValueError(f"重复连线 {a} → {b}")
@@ -58,7 +69,29 @@ def check_graph(nodes, edges, order):
         kind, cfg, upstream = item["type"], item["config"], parents[key]
         levels[key] = max((levels[n] + 1 for n in upstream), default=0)
         kinds[key] = kind
-        if not outbound[key] and not kind.startswith("sink.") and kind != "logic.result":
+        validate_params(kind, cfg)
+        if kind in TRACK_OPS and not any(n in tracked for n in upstream):
+            raise ValueError(f"{key} 需要上游目标跟踪")
+        if kind == "track.bytetrack" or (kind not in MODELS and any(n in tracked for n in upstream)):
+            tracked.add(key)
+        if kind in ("sink.http", "sink.zmq") and (
+            not any(kinds[n] == "logic.result" for n in upstream)
+            or any(kinds[n] not in ("logic.result", "output.image") for n in upstream)
+        ):
+            raise ValueError("网络上报需要结果生成组件，图像生成可选")
+        if any(kinds[n] == "output.image" for n in upstream) and kind not in (
+            "sink.http",
+            "sink.zmq",
+            "sink.preview",
+            "sink.video",
+        ):
+            raise ValueError("已编码图像需连接上报、预览或视频输出")
+
+        if (
+            not outbound[key]
+            and not kind.startswith("sink.")
+            and kind not in ("logic.result", "output.image")
+        ):
             raise ValueError(f"{key} 未连接输出")
         if kind.startswith("source.") or kind == "composite.mtmc":
             if upstream:
@@ -92,17 +125,24 @@ def check_graph(nodes, edges, order):
                 raise ValueError(f"{key} 需要告警事件输入")
             if src == "logic.vlm_gate" and not kind.startswith("sink."):
                 raise ValueError("视觉复核仅输出事件")
-            if src in ("logic.crop", "logic.resize", "logic.region_crop") and kind not in (
-                "detect.yolo",
-                "logic.resize",
+            if (
+                src in ("logic.crop", "logic.resize", "logic.region_crop")
+                and kind not in MODELS
+                and kind
+                not in (
+                    "detect.ocr",
+                    "logic.resize",
+                )
             ):
                 raise ValueError(f"{p} 输出图像，需连接推理节点")
         if kind == "logic.alert" and cfg.get("region"):
             if not isinstance(cfg["region"], list) or len(cfg["region"]) < 3:
                 raise ValueError("无效的监测区")
-        camera_roi = kind == "detect.yolo" and "cameraRegion" in cfg
-        polygon = kind in REGIONS or camera_roi
-        if polygon or kind == "logic.cross":
+        camera_roi = kind in MODELS and "cameraRegion" in cfg
+        polygon = kind in REGIONS | REGION_OPS or camera_roi
+        if (polygon or kind in LINE_OPS | {"logic.cross"}) and not (
+            kind == "logic.roi" and not cfg.get("region")
+        ):
             pts = cfg.get("cameraRegion" if camera_roi else ("region" if polygon else "line")) or []
             if (
                 not isinstance(pts, list)
@@ -148,6 +188,10 @@ class Packet:
     ready: bool = True
     targets: dict = field(default_factory=dict)
     cropped: bool = False
+    frame: object = None
+    report: list | None = None
+    image: bytes | None = None
+    empty_event: bool = False
 
 
 def merged(packets):
@@ -159,6 +203,10 @@ def merged(packets):
         bool(active),
         {k: v for p in active for k, v in p.targets.items()},
         any(p.cropped for p in active),
+        next((p.frame for p in active if p.frame is not None), None),
+        next((p.report for p in active if p.report is not None), None),
+        next((p.image for p in active if p.image is not None), None),
+        any(p.empty_event for p in active),
     )
 
 
@@ -224,6 +272,8 @@ def encode(img):
 
 def postprocess(kind, cfg, p, img, state, info):
     h, w = img.shape[:2]
+    if kind == "logic.roi" and not cfg.get("region"):
+        return p
     if kind in REGIONS or kind == "logic.cross":
         pts = np.int32(np.array(cfg["line" if kind == "logic.cross" else "region"]) * [w, h])
     if kind in REGIONS:
@@ -233,15 +283,20 @@ def postprocess(kind, cfg, p, img, state, info):
             cut = cv2.bitwise_and(img, img, mask=mask)[y : y + t, x : x + r]
             p.crops = [(encode(cut), x, y, 1, 1, None)]
         else:
+            roi_area = int(mask.sum())
 
             def inside(b):
                 x, y, r, t = map(int, b["bbox"][:4])
                 a = mask[max(y, 0) : min(h, t), max(x, 0) : min(w, r)]
+                if cfg.get("measure") == "IoU":
+                    intersection = int(a.sum())
+                    return intersection / max(1, roi_area + a.size - intersection) >= cfg.get("coverage", 0.5)
                 return a.size and a.mean() >= cfg.get("coverage", 0.5)
 
             p.boxes = list(filter(inside, p.boxes))
             info["count"] = len(p.boxes)
     elif kind == "logic.crop":
+        p.cropped = True
         p.crops = []
         for b in p.boxes[: int(cfg.get("limit", 8))]:
             x, y, r, t = b["bbox"][:4]
@@ -270,7 +325,10 @@ def postprocess(kind, cfg, p, img, state, info):
         wanted = {str(s).strip() for s in cfg["classes"]}
         p.boxes = [b for b in p.boxes if str(b.get("classId")) in wanted or b.get("className") in wanted]
     elif kind == "logic.enable":
-        p.ready = len(p.boxes) >= cfg.get("minimum", 1)
+        labels = {s.strip() for s in cfg.get("labels", "").split(",") if s.strip()}
+        p.ready = sum(
+            not labels or b.get("className") in labels or str(b.get("classId")) in labels for b in p.boxes
+        ) >= cfg.get("minimum", 1)
     elif kind == "logic.temporal":
         history = state.setdefault("history", deque(maxlen=int(cfg.get("window", 5))))
         history.append(bool(p.boxes))
@@ -307,7 +365,7 @@ class Graph:
         self.norm = norm
         self.models = models
         self.state = defaultdict(dict)
-        self.pool = ThreadPoolExecutor(max_workers=min(4, len(models)), thread_name_prefix="eva")
+        self.pool = ThreadPoolExecutor(max_workers=max(1, min(4, len(models))), thread_name_prefix="eva")
         self.metrics = {}
         self.pending = {}
         # Low-score candidates can recover a track but must never enter another output branch.
@@ -325,22 +383,30 @@ class Graph:
                 threshold = min(threshold, ASSOCIATION_CONF)
             self.thresholds[key] = threshold
         self.outputs = {}
+        self.regions = [n["config"]["region"] for n in norm["nodes"].values() if n["config"].get("region")]
 
     def close(self):
+        for state in self.state.values():
+            eva_io.finish(state)
         self.pool.shutdown(wait=True, cancel_futures=True)
 
     def infer(self, key, p, jpeg, detect):
         cfg = self.norm["nodes"][key]["config"]
-        path, model = self.models[key]
+        kind = self.norm["nodes"][key]["type"]
+        path, model = self.models.get(key, ("ocr", "ocr"))
         boxes = []
         targets = {}
         crops = p.crops if p.crops is not None else [(jpeg, 0, 0, 1, 1, None)]
-        for data, x, y, sx, sy, parent in crops:
+        if not cfg.get("autoCrop", True) and p.cropped:
+            crops = [(jpeg, 0, 0, 1, 1, None)]
+        for data, x, y, sx, sy, parent in eva_io.tiles(crops, cfg):
             if parent:
                 targets[parent["detectionId"]] = parent["bbox"]
             with _locks[hash(path) % len(_locks)]:
-                result = detect(path, data, conf=self.thresholds[key], draw=False, model_key=model)
-            for det in result.get("detections") or []:
+                detections = eva_io.predict(
+                    kind, path, data, cfg, model, detect, self.thresholds.get(key, cfg.get("conf", 0.4))
+                )
+            for det in detections:
                 if (
                     cfg.get("classes")
                     and det.get("className") not in cfg["classes"]
@@ -355,15 +421,20 @@ class Graph:
                     modelKey=model,
                     detectionId=f"{key}-{len(boxes)}",
                 )
+                for attr in ("points", "contour", "obb"):
+                    if attr in item:
+                        item[attr] = [[pt[0] * sx + x, pt[1] * sy + y, *pt[2:]] for pt in item[attr]]
                 if parent:
                     item.update(parentId=parent["detectionId"], parentBox=parent["bbox"])
                 boxes.append(item)
-        packet = Packet(boxes)
+        if cfg.get("tiled"):
+            boxes = eva_io.suppress(boxes, cfg["nms"])
+        packet = Packet(boxes, frame=p.frame)
         packet.targets = targets
         packet.cropped = bool(targets) or crops == []
         return packet
 
-    def tick(self, jpeg, img, now, detect, callback):
+    def tick(self, jpeg, img, now, detect, callback, debug=False):
         result = {}
         metrics = {}
         for level in self.norm["levels"]:
@@ -373,6 +444,14 @@ class Graph:
                 kind, cfg = node["type"], node["config"]
                 parts = [result[k] for k in self.norm["parents"][key]]
                 p = merged(parts) if parts else Packet()
+                if kind not in ("logic.result", "output.image", "sink.http", "sink.zmq"):
+                    p.boxes = [b for b in p.boxes if b.get("change") != "disappear"]
+                if kind in ("sink.http", "sink.zmq") and parts:
+                    report = next((q for q in parts if q.report is not None), None)
+                    if not report or not report.ready:
+                        p.ready = False
+                    else:
+                        p.boxes = list(report.boxes)
                 start = time.perf_counter()
                 info = metrics[key] = {}
                 state = self.state[key]
@@ -380,20 +459,37 @@ class Graph:
                     p = join(parts, cfg.get("mode", "and"), cfg.get("scope", "target"))
                 elif not p.ready:
                     pass
-                elif kind == "detect.yolo":
+                elif kind in MODELS or kind == "detect.ocr":
                     if key in self.pending and not self.pending[key].done():
                         raise ValueError(f"检测节点 {key} 上次推理仍未完成")
                     if now - state.get("at", -1e10) + 1e-6 < 1 / cfg.get("sampleFps", 4):
                         p = Packet(ready=False)
                     else:
                         state["at"] = now
-                        self.pending[key] = self.pool.submit(self.infer, key, p, jpeg, detect)
+                        self.pending[key] = self.pool.submit(
+                            self.infer, key, p, encode(p.frame) if p.frame is not None else jpeg, detect
+                        )
                         jobs[key] = (self.pending[key], start)
                         continue
-                elif kind in PLUGINS:
-                    p = postprocess(kind, cfg, p, img, state, info)
                 else:
-                    p = callback(key, kind, p)
+                    picture = p.frame if p.frame is not None else img
+                    if kind in ("logic.result", "output.image"):
+                        eva_io.output(kind, cfg, p, picture, state, now, self.regions, debug)
+                    elif kind in PLUGINS:
+                        p = postprocess(kind, cfg, p, picture, state, info)
+                    elif (
+                        kind in CATALOG
+                        and kind not in REMOTE
+                        and not kind.startswith("source.")
+                        and kind != "track.bytetrack"
+                    ):
+                        p = transform(kind, cfg, p, picture, state, now, info)
+                    else:
+                        p = callback(key, kind, p)
+                    if kind != "track.bytetrack":
+                        for j, b in enumerate(p.boxes):
+                            if kind == "logic.split" or "detectionId" not in b:
+                                b["detectionId"] = f"{key}-{j}"
                 result[key] = p
                 info.update(
                     count=len(p.boxes), ready=p.ready, ms=round((time.perf_counter() - start) * 1000, 2)
@@ -419,4 +515,10 @@ class Graph:
                 )
         self.metrics = metrics
         self.outputs = result
-        return merged([result[k] for k in self.norm["overlayIds"] or self.norm["detectIds"]]).boxes
+        targets = (
+            self.norm["overlayIds"]
+            or [k for k in self.norm["order"] if self.norm["nodes"][k]["type"] == "logic.result"]
+            or self.norm["detectIds"]
+            or [self.norm["order"][-1]]
+        )
+        return merged([result[k] for k in targets]).boxes

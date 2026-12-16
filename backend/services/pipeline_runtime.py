@@ -5,6 +5,8 @@ import json
 import logging
 import copy
 from services.pipeline_graph import Graph
+from services.eva_catalog import REMOTE
+from services import eva_io
 import threading
 import time
 import uuid
@@ -73,6 +75,7 @@ class PipelineSession:
     binding: int | None = None
     permission_check_at: float = 0
     original_jpeg: bytes | None = None
+    previews: dict = field(default_factory=dict)
     conf: float = 0.35
     sample_fps: float = 4.0
     app: Any = None
@@ -269,9 +272,10 @@ def start_run(
             executor_mode=executor_mode,
         )
 
+    eva_io.preflight(norm)
     camera_id = int(norm["cameraId"])
     graph = prepare_graph(app, norm, pinned)
-    sample_fps = max(norm["nodes"][k]["config"].get("sampleFps", 4) for k in graph.models)
+    sample_fps = max((norm["nodes"][k]["config"].get("sampleFps", 4) for k in graph.models), default=4)
     from models.camera import Camera
 
     with app.app_context():
@@ -790,6 +794,20 @@ def _tick(sess, jpeg, img, now, detect, debug=False):
         node = copy.copy(sess)
         node.dag_norm = dict(norm)
         node.frame_seq = getattr(sess, "_processing_seq", sess.frame_seq)
+        if kind in REMOTE:
+            if not preview and not sess.trial and not sess._stop.is_set():
+                eva_io.remote(
+                    kind,
+                    cfg,
+                    p,
+                    p.frame if p.frame is not None else img,
+                    graph.state[key],
+                    now,
+                    sess.camera_id,
+                )
+            elif kind.startswith("detect.") or kind == "logic.external":
+                p.ready = False
+            return p
         if kind == "track.bytetrack":
             state = graph.state[key]
             upstream = norm["parents"][key]
@@ -800,18 +818,43 @@ def _tick(sess, jpeg, img, now, detect, debug=False):
                 state["tracker"] = create_local_tracker(
                     "bytetrack" if bytetrack_available() else "iou",
                     iou_thresh=float(cfg.get("iouThresh", 0.3)),
-                    max_age=int(cfg.get("maxAge", 30)),
+                    max_age=int(cfg.get("maxAge", max(1, round(cfg["lost"] * sess.sample_fps)))),
+                    high_conf_det_threshold=cfg["high"],
                     track_activation_threshold=float(cfg.get("activation", conf)),
                 )
             node._tracker = state["tracker"]
             node.conf = float(cfg.get("activation", conf))
             tracked = _apply_tracking(node, p.boxes)
-            p.boxes = [dict(b, detectionId=f"{key}-{b['trackId']}") for b in tracked]
+            entries = state.setdefault("entries", {})
+            current = []
+            for b in tracked:
+                tid = b["trackId"]
+                first = tid not in entries
+                if p.boxes:
+                    src = min(p.boxes, key=lambda q: sum(abs(x - y) for x, y in zip(q["bbox"], b["bbox"])))
+                    b = {**src, **b}
+                item = dict(
+                    b,
+                    detectionId=f"{key}-{tid}",
+                    change="appear" if first else "track",
+                    report=first and cfg["appear"],
+                )
+                current.append(item)
+                entries[tid] = (now, item, jpeg if cfg["lastFrame"] and cfg["disappear"] else None)
+            for tid, (stamp, item, last) in list(entries.items()):
+                if stamp != now and now - stamp >= cfg["lost"]:
+                    entries.pop(tid)
+                    if cfg["disappear"]:
+                        gone = dict(item, change="disappear", report=True)
+                        if last:
+                            gone["lastFrame"] = eva_io.b64(last)
+                        current.append(gone)
+            p.boxes = current
         elif kind == "logic.alert" and not debug and not sess._stop.is_set():
             node.dag_norm["alertIds"] = [key]
             node._alert_region = cfg.get("region")
             node._alert_line = cfg.get("line")
-            p.events = _run_alerts(node, p.boxes, img.shape)
+            p.events = _run_alerts(node, [b for b in p.boxes if b.get("change") != "disappear"], img.shape)
             gated = any(d in norm["vlmGateIds"] for d in norm["outAdj"][key])
             if cfg.get("persist"):
                 requested.update(event["eventId"] for event in p.events)
@@ -838,10 +881,29 @@ def _tick(sess, jpeg, img, now, detect, debug=False):
             _dispatch_event_sinks(node, p.events)
         return p
 
-    dets = graph.tick(jpeg, img, now, detect, visit)
+    dets = graph.tick(jpeg, img, now, detect, visit, debug=debug)
+    dets = [b for b in dets if b.get("change") != "disappear"]
+    for key in graph.metrics:
+        if norm["nodes"][key]["type"] in REMOTE and preview:
+            graph.metrics[key]["skipped"] = "预览不连接外部设备"
+    if not debug and now - getattr(sess, "_preview_time", 0) >= 0.5:
+        sess._preview_time = now
+        previews = {}
+        for key, packet in graph.outputs.items():
+            if packet.ready and norm["nodes"][key]["config"].get("preview") and len(previews) < 12:
+                canvas = packet.frame if packet.frame is not None else img
+                previews[key] = eva_io.encoded(eva_io.paint(canvas, packet.boxes))
+        sess.previews = previews
     sess.stats["nodes"] = graph.metrics
     sess.stats["results"] = {
-        k: dict(boxes=p.boxes[:100], count=len(p.boxes), ready=p.ready)
+        k: dict(
+            boxes=[
+                {field: v for field, v in b.items() if field not in ("image", "lastFrame")}
+                for b in (p.report or [])[:100]
+            ],
+            count=len(p.report or []),
+            ready=p.ready,
+        )
         for k, p in graph.outputs.items()
         if norm["nodes"][k]["type"] == "logic.result"
     }
@@ -917,6 +979,10 @@ def _worker_loop(sess: PipelineSession, source_type: str, source: str, width: in
                 region=sess._alert_region,
                 draw_region=sess._draw_region,
             )
+            for key, packet in sess.graph.outputs.items():
+                n = sess.dag_norm["nodes"][key]
+                if n["type"] == "output.image" and packet.frame is not None:
+                    plotted = packet.frame
             ok, buf = cv2.imencode(".jpg", plotted, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
             if not ok:
                 continue
@@ -960,6 +1026,7 @@ def _worker_loop(sess: PipelineSession, source_type: str, source: str, width: in
         sess.graph = None
         sess.overlay_jpeg = None
         sess.original_jpeg = None
+        sess.previews = {}
         if hub is not None:
             with hub._cond:
                 hub.clients = max(0, hub.clients - 1)
@@ -981,7 +1048,9 @@ def _maybe_persist_metrics(sess: PipelineSession, every_sec: float = 10.0):
             row = AiPipelineRun.query.filter_by(run_key=sess.run_key).first()
             if not row:
                 return
-            row.metrics_json = json.dumps(sess.to_dict().get("stats") or {}, ensure_ascii=False)
+            row.metrics_json = json.dumps(
+                {k: v for k, v in sess.stats.items() if k != "results"}, ensure_ascii=False
+            )
             db.session.commit()
     except Exception as exc:  # noqa: BLE001
         log.debug("metrics persist skip: %s", exc)
@@ -1026,7 +1095,9 @@ def persist_run_stopped(app, run_key: str, state: str = "stopped", error: str | 
         if error:
             row.error_message = (error or "")[:1000]
         if sess:
-            row.metrics_json = json.dumps(sess.to_dict().get("stats") or {}, ensure_ascii=False)
+            row.metrics_json = json.dumps(
+                {k: v for k, v in sess.stats.items() if k != "results"}, ensure_ascii=False
+            )
             if sess.error and not error:
                 row.error_message = (sess.error or "")[:1000]
         db.session.commit()

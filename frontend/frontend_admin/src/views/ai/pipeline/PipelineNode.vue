@@ -1,229 +1,132 @@
 <script setup>
 import { computed } from 'vue'
-import { Handle, useNodeId, useVueFlow } from '@vue-flow/core'
-import {
-  VideoCamera,
-  Aim,
-  Connection,
-  Bell,
-  View,
-  Link,
-  ChatDotRound,
-  Coin,
-  Monitor,
-  Cpu,
-} from '@element-plus/icons-vue'
-import {
-  defaultHandlesForMeta,
-  handleToFlow,
-  normalizeHandle,
-  snapGuideStyle,
-} from './handleGeometry'
-
-const props = defineProps({
-  id: String,
-  data: { type: Object, default: () => ({}) },
-  selected: Boolean,
-})
-
-const nodeId = useNodeId()
-const { getEdges } = useVueFlow({ id: 'eva-pipeline' })
-
-const iconMap = {
-  'source.rtsp': VideoCamera,
-  'detect.yolo': Aim,
-  'track.bytetrack': Connection,
-  'logic.alert': Bell,
-  'logic.vlm_gate': ChatDotRound,
-  'composite.mtmc': Cpu,
-  'sink.overlay': Monitor,
-  'sink.db': Coin,
-  'sink.webhook': Link,
-  'sink.mqtt': View,
-}
-
-const icon = computed(() => iconMap[props.data?.nodeType] || Aim)
-const color = computed(() => props.data?.color || '#409eff')
-const label = computed(() => props.data?.label || props.data?.nodeType || '节点')
-const cat = computed(() => {
-  const t = props.data?.nodeType || ''
-  if (t.startsWith('source.')) return '输入处理'
-  if (t.startsWith('detect.') || t.startsWith('track.')) return '模型推理'
-  if (t.startsWith('logic.') || t.startsWith('composite.')) return '规则判断'
-  if (t.startsWith('sink.')) return '告警输出'
+import { Handle, Position } from '@vue-flow/core'
+import { Grid, VideoCamera, Cpu, Connection } from '@element-plus/icons-vue'
+const props = defineProps({ data: Object, selected: Boolean })
+const kind = computed(() => props.data.nodeType)
+const subtitle = computed(() => props.data.section || '后处理')
+const colors = { frame: '#8894ec', event: '#ffb042', result: '#9cce42', image: '#e15daa', encoded: '#f58943' }
+const hasRegion = computed(() =>
+  [
+    'logic.roi',
+    'logic.region_crop',
+    'logic.count',
+    'logic.pixels',
+    'logic.zone_dwell',
+    'logic.gray',
+    'logic.cross_time',
+  ].includes(kind.value),
+)
+const state = computed(() => {
+  if (props.data.model)
+    return props.data.config.releaseId || props.data.config.modelKey || props.data.config.modelId
+      ? '已选择模型'
+      : '未选择模型'
+  if (hasRegion.value) return props.data.config.region?.length ? '已绘制 ROI' : '未绘制 ROI'
+  if (props.data.remote) return props.data.config.service ? '服务已选' : '待接入'
   return ''
 })
-
-const handles = computed(() => {
-  const defaults = defaultHandlesForMeta({
-    portsIn: props.data?.portsIn,
-    portsOut: props.data?.portsOut,
-  })
-  const saved = props.data?.handles || {}
-  const out = {}
-  if (defaults.target) {
-    out.target = normalizeHandle(saved.target || defaults.target, defaults.target)
-  }
-  if (defaults.source) {
-    out.source = normalizeHandle(saved.source || defaults.source, defaults.source)
-  }
-  return out
-})
-
-const targetFlow = computed(() => (handles.value.target ? handleToFlow(handles.value.target) : null))
-const sourceFlow = computed(() => (handles.value.source ? handleToFlow(handles.value.source) : null))
-
-const hasConnectedEdges = computed(() => {
-  const id = nodeId?.value || props.id
-  if (!id) return false
-  return getEdges.value.some((e) => e.source === id || e.target === id)
-})
-
-const snapSides = ['top', 'right', 'bottom', 'left']
+const ports = (list) => list?.filter((x) => x !== 'frame' || kind.value !== 'logic.result') || []
+function portStyle(type, i, n) {
+  return { top: ((i + 1) * 100) / (n + 1) + '%', background: colors[type] || '#91c84d' }
+}
 </script>
-
 <template>
-  <div
-    class="eva-node"
-    :class="{ selected, connected: hasConnectedEdges }"
-    :style="{ '--node-accent': color }"
-  >
-    <template v-if="selected">
-      <span
-        v-for="side in snapSides"
-        :key="side"
-        class="eva-snap-guide"
-        :style="snapGuideStyle(side)"
-      />
-    </template>
-
+  <div class="eva-node" :class="{ selected }">
     <Handle
-      v-if="targetFlow"
-      id="target"
+      v-for="(port, i) in data.portsIn"
+      :key="'i' + port"
+      :id="i ? 'in-' + port : 'target'"
       type="target"
-      :position="targetFlow.position"
-      :style="targetFlow.style"
-      class="eva-handle eva-handle-ghost"
+      :position="Position.Left"
+      :style="portStyle(port, i, data.portsIn.length)"
+      :title="port"
     />
-
-    <div class="eva-node-cat" v-if="cat">{{ cat }}</div>
-    <div class="eva-node-body">
-      <div class="eva-node-icon">
-        <el-icon :size="22"><component :is="icon" /></el-icon>
-      </div>
-      <div class="eva-node-text">
-        <div class="eva-node-title">{{ label }}</div>
-        <div class="eva-node-type">{{ data.config?.releaseId ? '模型 #'+data.config.releaseId : data.config?.modelKey || data.config?.mode?.toUpperCase() || data.nodeType }}</div>
-      </div>
+    <div class="line">
+      <b>{{ data.label }}</b> <span v-if="data.model" class="badge">模型节点</span
+      ><span v-else-if="hasRegion" class="badge roi">ROI 节点</span>
     </div>
-
+    <small>{{ data.count ? '共 ' + data.count + ' 个可配置参数' : '无需配置' }}</small>
+    <div class="line bottom">
+      <el-icon
+        ><component :is="subtitle === '输入' ? VideoCamera : subtitle === '推理' ? Cpu : Connection"
+      /></el-icon>
+      {{ subtitle }} <el-icon><Grid /></el-icon>{{ data.group || '平台扩展' }}
+      <span v-if="state" class="state" :class="{ ok: state.startsWith('已') }">{{ state }}</span>
+    </div>
     <Handle
-      v-if="sourceFlow"
-      id="source"
+      v-for="(port, i) in ports(data.portsOut)"
+      :key="'o' + port"
+      :id="i ? 'out-' + port : 'source'"
       type="source"
-      :position="sourceFlow.position"
-      :style="sourceFlow.style"
-      class="eva-handle eva-handle-ghost"
+      :position="Position.Right"
+      :style="portStyle(port, i, ports(data.portsOut).length)"
+      :title="port"
     />
-
-    <div v-if="selected" class="eva-handle-hint">选中后可拖动节点 · 端点可沿边框自由移动 · 对角连线单拐点</div>
   </div>
 </template>
-
 <style scoped>
 .eva-node {
   position: relative;
-  min-width: 148px;
-  max-width: 180px;
-  background: #fff;
-  border: 2px solid var(--node-accent, #409eff);
-  border-radius: 12px;
-  box-shadow: 0 4px 14px rgba(64, 158, 255, 0.12);
-  padding: 10px 12px 12px;
-  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  cursor: default;
-  box-sizing: border-box;
+  width: 256px;
+  padding: 12px 14px 10px;
+  border-radius: 10px;
+  background: #030304;
+  border: 1px solid #3e4047;
+  color: #fff;
+  box-shadow: 0 3px 7px #0007;
 }
 .eva-node.selected {
-  cursor: move;
-  background: color-mix(in srgb, var(--node-accent, #409eff) 16%, #fff);
-  border-color: var(--node-accent, #409eff);
-  box-shadow: 0 0 0 3px rgba(64, 158, 255, 0.28), 0 8px 20px rgba(64, 158, 255, 0.18);
-  border-width: 2px;
+  outline: 2px solid #187dff;
+  box-shadow: 0 0 22px #086ef531;
 }
-.eva-node.selected .eva-node-icon {
-  background: color-mix(in srgb, var(--node-accent) 28%, #fff);
-}
-.eva-node.selected,
-.eva-node.selected * {
-  cursor: move;
-}
-.eva-node.selected .eva-handle-ghost {
-  cursor: crosshair !important;
-}
-.eva-node-cat {
-  font-size: 10px;
-  letter-spacing: 0.04em;
-  color: var(--node-accent);
-  margin-bottom: 6px;
-  font-weight: 600;
-}
-.eva-node-body {
+.line {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 5px;
+  font-size: 15px;
+  line-height: 21px;
 }
-.eva-node-icon {
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: color-mix(in srgb, var(--node-accent) 14%, #fff);
-  color: var(--node-accent);
-  flex-shrink: 0;
+small {
+  font-size: 11px;
+  color: #c5c5cb;
 }
-.eva-node-title {
-  font-size: 13px;
-  font-weight: 650;
-  color: #303133;
-  line-height: 1.25;
+.bottom {
+  border-top: 1px solid #292a2e;
+  margin-top: 9px;
+  padding-top: 7px;
+  color: #c3c4ca;
+  font-size: 11px;
 }
-.eva-node-type {
-  margin-top: 2px;
-  font-size: 10px;
-  color: #909399;
-  font-family: ui-monospace, Consolas, monospace;
-}
-/* 连接点视觉与连线端点合一，保留透明热区用于新建连线 */
-.eva-handle-ghost {
-  width: 14px !important;
-  height: 14px !important;
-  opacity: 0 !important;
-  background: transparent !important;
-  border: none !important;
-  z-index: 4;
-}
-.eva-snap-guide {
-  position: absolute;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--node-accent) 25%, #fff);
-  border: 1px solid color-mix(in srgb, var(--node-accent) 55%, #fff);
-  pointer-events: none;
-  z-index: 1;
-  opacity: 0.65;
-}
-.eva-handle-hint {
-  position: absolute;
-  left: 50%;
-  bottom: -22px;
-  transform: translateX(-50%);
+.badge,
+.state {
+  margin-left: auto;
   white-space: nowrap;
+  color: #65a6ff;
+  background: #08234a;
   font-size: 10px;
-  color: #909399;
-  pointer-events: none;
+  border-radius: 5px;
+  padding: 0 6px;
+}
+.roi {
+  background: #291238;
+  color: #c195f2;
+}
+.state {
+  color: #ffb33e;
+  background: #31200a;
+}
+.state.ok {
+  background: #072d1b;
+  color: #62d992;
+}
+.eva-node :deep(.vue-flow__handle) {
+  width: 10px;
+  height: 10px;
+  border: 1px solid #171717;
+  z-index: 2;
+}
+.eva-node :deep(.vue-flow__handle:hover) {
+  box-shadow: 0 0 0 6px #3284fc40;
 }
 </style>

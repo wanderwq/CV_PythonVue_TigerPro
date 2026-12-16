@@ -6,6 +6,7 @@ import time
 import uuid
 from typing import Any
 
+from services.eva_catalog import CATALOG, MODELS, config_for
 from services.pipeline_graph import PLUGINS, check_graph
 
 NODE_TYPES: dict[str, dict[str, Any]] = {
@@ -115,10 +116,31 @@ for _name, (_label, _description, _fields) in PLUGINS.items():
         color="#7354bc",
     )
 
+for _name, _meta in CATALOG.items():
+    _node = NODE_TYPES.setdefault(
+        _name, dict(requiredConfig=[], phase=1, color="#2384ef", portsIn=["frame"], portsOut=["frame"])
+    )
+    _node.update(_meta)
+    if _name == "source.image":
+        _node["portsIn"] = []
+    if _name.startswith("sink."):
+        _node["portsOut"] = []
+    if _name == "logic.result":
+        _node["portsOut"] = ["result", "image", "frame"]
+    if _name == "output.image":
+        _node.update(portsIn=["image", "frame"], portsOut=["encoded"])
+    if _name in ("sink.http", "sink.zmq"):
+        _node["portsIn"] = ["result", "encoded"]
+    if _name in ("sink.video", "sink.preview"):
+        _node["portsIn"] = ["frame", "encoded"]
+    if _node.get("fields"):
+        _node["fields"] = {k: v for k, v in _node["fields"].items() if k not in _meta["params"]}
+
 PHASE0_EXECUTABLE = frozenset({"source.rtsp", "detect.yolo", "sink.overlay"})
 PHASE1_EXECUTABLE = (
     PHASE0_EXECUTABLE
     | frozenset(PLUGINS)
+    | frozenset(CATALOG)
     | frozenset(
         {
             "track.bytetrack",
@@ -281,7 +303,7 @@ def validate_dag(dag: dict, *, phase0_only: bool | None = None, phase: int | Non
         by_id[nid] = {
             "id": nid,
             "type": ntype,
-            "config": cfg,
+            "config": config_for(ntype, cfg),
             "position": n.get("position") if isinstance(n.get("position"), dict) else None,
         }
 
@@ -299,7 +321,7 @@ def validate_dag(dag: dict, *, phase0_only: bool | None = None, phase: int | Non
     mtmc_ids = [nid for nid, n in by_id.items() if n["type"] == "composite.mtmc"]
     sources = [nid for nid, n in by_id.items() if n["type"].startswith("source.")]
     overlays = [nid for nid, n in by_id.items() if n["type"] == "sink.overlay"]
-    detects = [nid for nid, n in by_id.items() if n["type"] == "detect.yolo"]
+    detects = [nid for nid, n in by_id.items() if n["type"] in MODELS]
     webhook_ids = [nid for nid, n in by_id.items() if n["type"] == "sink.webhook"]
     db_ids = [nid for nid, n in by_id.items() if n["type"] == "sink.db"]
     mqtt_ids = [nid for nid, n in by_id.items() if n["type"] == "sink.mqtt"]
@@ -336,12 +358,15 @@ def validate_dag(dag: dict, *, phase0_only: bool | None = None, phase: int | Non
             + db_ids
             + webhook_ids
             + mqtt_ids
-            + [nid for nid, n in by_id.items() if n["type"] == "logic.result"]
+            + [
+                nid
+                for nid, n in by_id.items()
+                if n["type"] in ("logic.result", "output.image") or n["type"].startswith("sink.")
+            ]
         )
         if not outputs:
             raise ValueError("请添加画面、结果或事件输出")
-        if not detects:
-            raise ValueError("要求至少 1 个 detect.yolo")
+
         reachable = set()
         stack = [sources[0]]
         while stack:
@@ -352,7 +377,7 @@ def validate_dag(dag: dict, *, phase0_only: bool | None = None, phase: int | Non
             stack.extend(out_adj.get(cur) or [])
         if not any(o in reachable for o in outputs):
             raise ValueError("输入源无法到达输出节点")
-        camera_id = int(by_id[sources[0]]["config"]["cameraId"])
+        camera_id = int(by_id[sources[0]]["config"].get("cameraId") or 0)
         source_id = sources[0]
 
     return {
@@ -741,8 +766,34 @@ def ship_template(camera_id):
     )
 
 
+def application_template(camera_id):
+    specs = [
+        ("input", "source.rtsp", 0, 246, {"cameraId": camera_id}),
+        ("model", "detect.yolo", 320, 246, {"modelKey": "yolo11s", "sampleFps": 15, "conf": 0.4}),
+        ("area", "logic.roi", 640, 246, {}),
+        ("track", "track.bytetrack", 960, 246, {}),
+        ("result", "logic.result", 1280, 246, {}),
+        ("image", "output.image", 1600, 164, {}),
+        ("report", "sink.http", 1920, 246, {}),
+    ]
+    return dict(
+        name="视频目标分析",
+        nodes=[dict(id=i, type=k, position=dict(x=x, y=y), config=c) for i, k, x, y, c in specs],
+        edges=[
+            ["input", "model"],
+            ["model", "area"],
+            ["area", "track"],
+            ["track", "result"],
+            ["result", "image"],
+            ["result", "report"],
+            ["image", "report"],
+        ],
+    )
+
+
 def list_templates() -> list[dict]:
     return [
+        {"id": "application", "name": "视频目标分析 · 七节点", "phase": 1, "builder": "application"},
         {"id": "tpl_rtsp_yolo_overlay", "name": "基础检测叠加", "phase": 0, "builder": "phase0"},
         {"id": "ship_review", "name": "船上烟火复核 · 双分支", "phase": 1, "builder": "ship_review"},
         {"id": "tpl_security_alert", "name": "安防检测告警", "phase": 1, "builder": "security"},
@@ -755,6 +806,8 @@ def list_templates() -> list[dict]:
 
 def build_template(template_id: str, **kwargs) -> dict:
     tid = (template_id or "").strip()
+    if tid == "application":
+        return application_template(int(kwargs.get("cameraId") or 1))
     if tid == "ship_review":
         return ship_template(int(kwargs.get("cameraId") or 1))
     if tid in ("tpl_rtsp_yolo_overlay", "phase0", "basic"):

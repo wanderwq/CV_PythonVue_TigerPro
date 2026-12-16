@@ -8,6 +8,7 @@ from flask import Blueprint, Response, current_app, jsonify, request
 from flask_jwt_extended import get_jwt_identity
 
 from extensions import db
+from services.eva_catalog import MODELS
 from models.pipeline import AiPipeline, AiPipelineRun, AiPipelineVersion
 from security import permission_required
 from services import pipeline_runtime
@@ -74,7 +75,7 @@ def _project_dag(dag):
     if pid:
         project_for(pid)
     for node in dag["nodes"]:
-        if node["type"] != "detect.yolo":
+        if node["type"] not in MODELS:
             continue
         cfg = node.get("config", {})
         if pid:
@@ -113,6 +114,10 @@ def node_types():
             "phase2": k in PHASE2_EXECUTABLE,
             "phase3": k in PHASE3_EXECUTABLE,
         })
+    from services.eva_catalog import CATALOG
+
+    order = {t: i for i, t in enumerate(CATALOG)}
+    rows.sort(key=lambda item: order.get(item["type"], len(order)))
     return jsonify(code=0, data={
         "rows": rows,
         "phase0Executable": sorted(PHASE0_EXECUTABLE),
@@ -621,20 +626,79 @@ def preview_graph():
         sess = pipeline_runtime.PipelineSession(
             "preview", 0, None, norm["cameraId"], norm, "", None, graph=graph, trial=True
         )
-        pipeline_runtime._tick(sess, raw, img, 0, detect_image, True)
+        if "reference" in request.files:
+            ref_raw = request.files["reference"].read(12 * 1024 * 1024 + 1)
+            if len(ref_raw) > 12 * 1024 * 1024:
+                raise ValueError("参考图超过 12 MB")
+            ref = cv2.imdecode(np.frombuffer(ref_raw, np.uint8), cv2.IMREAD_GRAYSCALE)
+            if ref is None or ref.shape != img.shape[:2]:
+                raise ValueError("参考图与测试图需尺寸相同")
+            for nid, node in norm["nodes"].items():
+                if node["type"] in ("detect.diff", "detect.change", "logic.pixels"):
+                    graph.state[nid]["baseline"] = ref
+                    graph.state[nid]["hits"] = node["config"].get("hits", 1) - 1
+        import time
+
+        pipeline_runtime._tick(sess, raw, img, time.time(), detect_image, True)
         key = request.form["node"]
         if key not in graph.outputs:
             raise ValueError("请选择节点")
         packet = graph.outputs[key]
+        if any(
+            graph.norm["nodes"][i]["type"].startswith("detect.") and graph.metrics[i].get("skipped")
+            for i in graph.metrics
+        ):
+            raise ValueError("外部推理服务在调试状态下停用，请改用本地模型")
         out = pipeline_runtime._draw_overlay(
-            img, packet.boxes, region=norm["nodes"][key]["config"].get("region"), draw_region=True
+            packet.frame if packet.frame is not None else img,
+            packet.boxes,
+            region=norm["nodes"][key]["config"].get("region"),
+            draw_region=norm["nodes"][key]["config"].get("show", True),
         )
-        jpg = packet.crops[0][0] if packet.crops else cv2.imencode(".jpg", out)[1].tobytes()
+        jpg = packet.image or (packet.crops[0][0] if packet.crops else cv2.imencode(".jpg", out)[1].tobytes())
         return jsonify(
-            code=0, data=dict(image=b64encode(jpg).decode(), nodes=graph.metrics, boxes=packet.boxes)
+            code=0,
+            data=dict(
+                image=b64encode(jpg).decode(),
+                mime="image/png" if jpg.startswith(b"\x89PNG") else "image/jpeg",
+                nodes=graph.metrics,
+                boxes=packet.boxes,
+                report=packet.report,
+            ),
         )
     except ValueError as exc:
         return jsonify(code=400, message=str(exc)), 400
     finally:
         if graph:
             graph.close()
+
+
+@pipeline_bp.post("/runs/<run_key>/trigger/<node_id>")
+@permission_required("ai:pipeline:edit")
+def trigger_output(run_key, node_id):
+    import threading
+
+    session = pipeline_runtime.get_session(run_key)
+    _check_run_access(session)
+    if not session or not session.running or not session.graph or session.trial:
+        return jsonify(code=400, message="请先启动正式实例"), 400
+    if session.binding:
+        from routes.projects import project_for
+
+        project_for(_project_id(AiPipeline.query.get_or_404(session.pipeline_id)), True)
+    node = session.graph.norm["nodes"].get(node_id)
+    if not node or node["type"] != "logic.result" or not node["config"].get("trigger"):
+        return jsonify(code=400, message="该节点未启用 API 触发"), 400
+    session.graph.state[node_id].setdefault("trigger", threading.Event()).set()
+    return jsonify(code=0, message="等待下一有效帧")
+
+
+@pipeline_bp.get("/runs/<run_key>/nodes/<node_id>/frame")
+@permission_required("ai:pipeline:query")
+def node_frame(run_key, node_id):
+    session = pipeline_runtime.get_session(run_key)
+    _check_run_access(session)
+    data = session.previews.get(node_id) if session and session.running else None
+    if not data:
+        return jsonify(code=404, message="此节点未开启预览或尚无有效画面"), 404
+    return Response(data, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})

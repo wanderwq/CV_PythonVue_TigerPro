@@ -309,11 +309,22 @@ def register(pid):
         from routes.ai_model import _resolve_detect_runtime
 
         m = AiModel.query.get_or_404(int(d["modelId"]))
-        if m.task != "object-detection" or m.status != "0":
-            raise ValueError("仅支持启用的目标检测模型")
+        if (
+            m.task
+            not in {
+                "object-detection",
+                "image-classification",
+                "pose-estimation",
+                "instance-segmentation",
+                "image-segmentation",
+                "oriented-object-detection",
+            }
+            or m.status != "0"
+        ):
+            raise ValueError("请使用启用的单文件视觉模型")
         path = Path(_resolve_detect_runtime(m)[1])
         src = m.id
-        info = dict(modelKey=m.model_key, legacy=True)
+        info = dict(modelKey=m.model_key, task=m.task, legacy=True)
         name = m.model_name
     a = rel.publish_weight(
         pid, current_user().id, path, (d.get("family") or name).strip()[:100], src, info, parent

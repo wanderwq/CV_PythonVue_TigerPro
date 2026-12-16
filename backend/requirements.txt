@@ -95,3 +95,6 @@ insightface>=0.7.3
 # 跨镜 MTMC 局部跟踪（可选 ByteTrack，见 docs/bytetrack-mtmc-poc.md）
 supervision>=0.26.1
 trackers>=2.6.0
+# EVA text filters and ZeroMQ outputs
+regex>=2024.5.15
+pyzmq>=25

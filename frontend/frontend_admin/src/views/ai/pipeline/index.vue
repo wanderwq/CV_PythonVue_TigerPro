@@ -1,65 +1,110 @@
 <template>
-  <div class="eva-studio">
+  <div class="eva-studio" :class="{ immersive }" ref="studio">
     <header class="eva-topbar">
-      <div class="eva-topbar-left">
-        <div class="eva-brand">EVA</div>
-        <div class="eva-title-block">
-          <el-input v-model="form.name" class="eva-name-input" placeholder="流水线名称" />
-          <span class="eva-sub"
-            >{{ projectId ? '项目 #' + projectId : '独立应用' }} ·
-            {{ editId ? '应用 #' + editId : '新草稿' }}</span
-          >
-        </div>
-      </div>
-      <div class="eva-topbar-actions">
-        <el-select v-model="templateId" placeholder="选择模板" style="width: 160px" @change="applyTemplate">
-          <el-option v-for="t in templates" :key="t.id" :label="t.name" :value="t.id" />
-        </el-select>
-        <el-button @click="newApp">另存为新应用</el-button>
-        <el-button v-if="projectId" @click="goDeploy">项目部署</el-button>
-        <el-button @click="onValidate">校验</el-button>
-        <el-button type="primary" v-permission="'ai:pipeline:edit'" :loading="busy" @click="onSave">
-          {{ editId ? '保存新版本' : '保存' }}
-        </el-button>
-        <el-button @click="$router.push('/ai/pipeline/metrics')">流水线指标</el-button>
-      </div>
+      <strong>应用配置</strong><span>/</span>
+      <input class="application-name" aria-label="应用名称" v-model="form.name" maxlength="128" />
+      <span class="revision" :class="{ dirty }">{{
+        dirty ? '未保存版本' : 'v' + (history.find((h) => h.id === oldId)?.version || 1)
+      }}</span>
+      <button title="查看和切换配置版本" @click="openList">
+        <el-icon><Clock /></el-icon>
+      </button>
+      <div class="spacer"></div>
+      <el-select class="template-choice" v-model="templateId" placeholder="选择模板" @change="applyTemplate">
+        <el-option v-for="t in templates" :key="t.id" :label="t.name" :value="t.id" />
+      </el-select>
+      <button @click="leave" title="关闭应用配置">
+        <el-icon><Close /></el-icon>
+      </button>
     </header>
-
-    <el-tabs v-model="mainTab" class="eva-tabs">
-      <el-tab-pane label="业务流程" name="flow" />
-      <el-tab-pane label="参数配置" name="params" />
-      <el-tab-pane label="运行预览" name="run" />
-    </el-tabs>
-
+    <div v-if="mainTab === 'flow'" class="tools">
+      <button title="添加节点" :class="{ chosen: library }" @click="library = !library">
+        <el-icon><DocumentAdd /></el-icon>
+      </button>
+      <button title="删除选中项" @click="removeCurrent">
+        <el-icon><Delete /></el-icon>
+      </button>
+      <button title="放大" @click="zoomIn()">
+        <el-icon><ZoomIn /></el-icon>
+      </button>
+      <button title="缩小" @click="zoomOut()">
+        <el-icon><ZoomOut /></el-icon>
+      </button>
+      <button title="适应画布" @click="fitGraph">
+        <el-icon><Aim /></el-icon>
+      </button>
+      <button title="切换全屏编辑" @click="toggleSize">
+        <el-icon><FullScreen /></el-icon>
+      </button>
+      <div class="spacer"></div>
+      <button title="水平布局" :class="{ chosen: layout === 'horizontal' }" @click="arrange('horizontal')">
+        <el-icon><More /></el-icon>
+      </button>
+      <button title="垂直布局" :class="{ chosen: layout === 'vertical' }" @click="arrange('vertical')">
+        <el-icon style="transform: rotate(90deg)"><More /></el-icon>
+      </button>
+      <button title="应用列表" @click="openList">
+        <el-icon><Grid /></el-icon>
+      </button>
+      <button title="显示网格" :class="{ chosen: grid }" @click="grid = !grid">
+        <el-icon><Menu /></el-icon>
+      </button>
+      <button title="画布居中" @click="centerGraph">
+        <el-icon><Position /></el-icon>
+      </button>
+    </div>
     <div v-show="mainTab === 'flow'" class="eva-body">
-      <aside class="eva-rail library">
-        <div class="rail-hd">插件库 <small>点击或拖入</small></div>
-        <el-input v-model="search" placeholder="搜索名称或用途" clearable />
+      <aside v-if="library" class="eva-rail library">
+        <div class="rail-hd">
+          添加节点
+          <button title="搜索插件" @click="searchOpen = !searchOpen">
+            <el-icon><Search /></el-icon>
+          </button>
+          <div class="spacer"></div>
+          <button title="关闭插件库" @click="library = false">
+            <el-icon><Close /></el-icon>
+          </button>
+        </div>
+        <el-input
+          v-if="searchOpen || search"
+          v-model="search"
+          autofocus
+          placeholder="搜索名称或用途"
+          clearable
+        />
         <div class="categories">
           <button
             v-for="g in componentGroups"
             :key="g.key"
             :class="{ active: category === g.key }"
-            @click="() => {
-              category = g.key
-              search = ''
-            }"
+            @click="chooseGroup(g.key)"
           >
             {{ g.label }}
           </button>
         </div>
-        <button
-          v-for="nt in shownPlugins"
-          :key="nt.type"
-          class="plugin"
-          :style="{ '--tone': nt.color }"
-          draggable="true"
-          @dragstart="$event.dataTransfer.setData('application/vueflow', nt.type)"
-          @click="addComponent(nt.type)"
-        >
-          <b>{{ nt.label }}</b
-          ><small>{{ describe(nt) }}</small>
-        </button>
+        <section v-for="[name, list] in sections" :key="name">
+          <button
+            class="fold"
+            :aria-expanded="!!search || expanded === name"
+            @click="expanded = expanded === name ? '' : name"
+          >
+            {{ name }}<el-icon><ArrowDown v-if="expanded === name || search" /><ArrowRight v-else /></el-icon>
+          </button>
+          <template v-if="expanded === name || search">
+            <button
+              v-for="nt in list"
+              :key="nt.type"
+              class="plugin"
+              :title="describe(nt)"
+              draggable="true"
+              @dragstart="$event.dataTransfer.setData('application/vueflow', nt.type)"
+              @click="addComponent(nt.type)"
+            >
+              <b>{{ nt.label }}</b
+              ><small>{{ describe(nt) }}</small>
+            </button>
+          </template>
+        </section>
         <el-empty v-if="!shownPlugins.length" description="无匹配插件" :image-size="36" />
       </aside>
       <div
@@ -75,8 +120,9 @@
           v-model:edges="edges"
           :node-types="nodeTypes"
           :edge-types="edgeTypes"
-          fit-view-on-init
-          :default-viewport="{ zoom: 0.9 }"
+          :min-zoom="0.12"
+          :max-zoom="2"
+          :default-viewport="{ x: 0, y: 0, zoom: 0.9 }"
           :default-edge-options="defaultEdgeOptions"
           :connection-radius="20"
           :elevate-edges-on-select="true"
@@ -86,29 +132,26 @@
           @connect="onConnect"
           @node-drag-stop="onNodeDragStop"
         >
-          <Background :variant="bgVariant" pattern-color="#c5d4ea" :gap="22" />
-          <Controls position="bottom-left" />
+          <Background v-if="grid" :variant="bgVariant" pattern-color="#46464b" :gap="22" />
         </VueFlow>
-        <button type="button" class="eva-fab" @click="compDialog = true" title="添加组件">
-          <el-icon :size="22"><Plus /></el-icon>
-        </button>
       </div>
-
-      <aside class="eva-rail inspector">
+      <aside v-if="selected || listOpen" class="eva-rail inspector">
+        <div class="rail-hd">
+          {{ selected ? selectedMetaLabel : '应用与版本' }}
+          <div class="spacer"></div>
+          <button title="关闭属性面板" @click="onPaneClick">
+            <el-icon><Close /></el-icon>
+          </button>
+        </div>
         <template v-if="selected">
-          <div class="rail-hd">
-            {{ selectedMetaLabel }} <el-button link @click="onPaneClick">应用列表</el-button>
-          </div>
-          <div class="io">
-            {{ describe(metaOf(selectedNodeType)) }}
-            <p>上游　{{ adjacent(true) }}</p>
-            <p>下游　{{ adjacent(false) }}</p>
-          </div>
+          <p v-if="metaOf(selectedNodeType).remote" class="service-note">
+            需配置服务器服务别名。调试和试运行不会调用该服务。
+          </p>
           <el-form v-if="selected" label-position="top" size="default">
             <el-form-item v-if="selectedNodeType === 'source.rtsp'" label="摄像头 ID">
               <el-input-number v-model="editConfig.cameraId" :min="1" @change="applyEditConfig" />
             </el-form-item>
-            <template v-else-if="selectedNodeType === 'detect.yolo'">
+            <template v-else-if="metaOf(selectedNodeType).model">
               <el-form-item v-if="projectId" label="模型版本 · 冻结权重">
                 <el-select filterable v-model="editConfig.releaseId" @change="bindModel">
                   <el-option
@@ -128,24 +171,6 @@
                     :value="m.modelKey"
                   />
                 </el-select>
-              </el-form-item>
-              <el-form-item label="置信度阈值">
-                <el-input-number
-                  v-model="editConfig.conf"
-                  :min="0.05"
-                  :max="0.95"
-                  :step="0.05"
-                  @change="applyEditConfig"
-                />
-              </el-form-item>
-              <el-form-item label="推理帧率">
-                <el-input-number
-                  v-model="editConfig.sampleFps"
-                  :min="0.5"
-                  :max="15"
-                  :step="0.5"
-                  @change="applyEditConfig"
-                />
               </el-form-item>
             </template>
             <template v-else-if="selectedNodeType === 'logic.alert'">
@@ -227,9 +252,6 @@
                 />
               </el-form-item>
             </template>
-            <el-form-item v-else-if="selectedNodeType === 'track.bytetrack'" label="跟踪保留帧数">
-              <el-input-number v-model="editConfig.maxAge" :min="5" :max="120" @change="applyEditConfig" />
-            </el-form-item>
             <el-form-item
               v-if="['detect.yolo', 'logic.classes'].includes(selectedNodeType)"
               label="类别名称或编号 · 逗号分隔"
@@ -242,20 +264,36 @@
             </el-form-item>
             <el-form-item
               v-if="
-                ['logic.roi', 'logic.count', 'logic.region_crop', 'logic.alert'].includes(selectedNodeType)
+                [
+                  'logic.roi',
+                  'logic.count',
+                  'logic.region_crop',
+                  'logic.alert',
+                  'logic.pixels',
+                  'logic.cross_time',
+                  'logic.zone_dwell',
+                  'logic.gray',
+                ].includes(selectedNodeType)
               "
               label="感兴趣区域"
             >
               <RegionEditor
                 v-model="editConfig.region"
+                :image="sampleUrl"
                 :camera-id="form.cameraId"
                 @change="applyEditConfig"
               />
             </el-form-item>
-            <el-form-item v-if="['logic.cross', 'logic.alert'].includes(selectedNodeType)" label="越界线">
+            <el-form-item
+              v-if="
+                ['logic.cross', 'logic.alert', 'logic.direction', 'logic.facing'].includes(selectedNodeType)
+              "
+              label="方向线"
+            >
               <RegionEditor
                 line
                 v-model="editConfig.line"
+                :image="sampleUrl"
                 :camera-id="form.cameraId"
                 @change="applyEditConfig"
               />
@@ -280,42 +318,51 @@
                 @change="applyEditConfig"
               />
             </el-form-item>
-            <el-form-item v-if="selectedNodeType === 'logic.roi'" label="显示监测区"
-              ><el-switch v-model="editConfig.show" @change="applyEditConfig"
-            /></el-form-item>
             <el-form-item v-if="selectedNodeType === 'sink.overlay'" label="显示区域"
               ><el-switch v-model="editConfig.drawRegion" @change="applyEditConfig"
             /></el-form-item>
-            <details v-if="selectedNodeType === 'track.bytetrack'">
+            <ConfigFields :fields="metaOf(selectedNodeType).params" :config="editConfig" @set="setField" />
+            <details :key="selectedId" v-if="Object.keys(metaOf(selectedNodeType).advanced || {}).length">
               <summary>高级配置</summary>
-              <el-form-item label="关联 IoU"
-                ><el-input-number
-                  v-model="editConfig.iouThresh"
-                  :min="0.01"
-                  :max="1"
-                  :step="0.05"
-                  @change="applyEditConfig"
-              /></el-form-item>
-              <el-form-item label="激活阈值"
-                ><el-input-number
-                  v-model="editConfig.activation"
-                  :min="0.01"
-                  :max="1"
-                  :step="0.05"
-                  @change="applyEditConfig"
-              /></el-form-item>
+              <ConfigFields
+                :fields="metaOf(selectedNodeType).advanced"
+                :config="editConfig"
+                @set="setField"
+              />
             </details>
-            <div class="debug" v-loading="testing">
+            <details class="io">
+              <summary>组件说明与连线</summary>
+              {{ describe(metaOf(selectedNodeType)) }}
+              <p>上游　{{ adjacent(true) }}</p>
+              <p>下游　{{ adjacent(false) }}</p>
+            </details>
+            <div v-if="runKey && editConfig.preview" class="debug">
+              <el-button @click="livePreview">查看运行中节点</el-button>
+              <img v-if="liveUrl" :src="liveUrl" alt="节点预览" />
+            </div>
+            <div class="debug" v-if="editConfig.preview !== false" v-loading="testing">
               <b>节点预览</b>
               <p>上传图片执行当前图，预览所选节点。单帧不发送告警。</p>
+              <label v-if="needsReference"
+                >参考图<input type="file" accept="image/*" @change="reference = $event.target.files[0]"
+              /></label>
               <input type="file" accept="image/*" aria-label="上传图片调试" @change="previewFile" />
               <el-button v-if="sample" link type="primary" @click="previewNode">重跑当前图片</el-button>
               <template v-if="preview">
-                <img :src="'data:image/jpeg;base64,' + preview.image" alt="节点输出" />
+                <img
+                  :src="'data:' + (preview.mime || 'image/jpeg') + ';base64,' + preview.image"
+                  alt="节点输出"
+                />
                 <small>{{ preview.nodes[selectedId]?.ms }} ms · {{ preview.boxes.length }} 个目标</small>
                 <details>
                   <summary>查看结果与耗时</summary>
-                  <pre>{{ JSON.stringify({ nodes: preview.nodes, boxes: preview.boxes }, null, 2) }}</pre>
+                  <pre>{{
+                    JSON.stringify(
+                      { nodes: preview.nodes, boxes: preview.boxes, report: preview.report },
+                      null,
+                      2,
+                    )
+                  }}</pre>
                 </details>
               </template>
             </div>
@@ -412,6 +459,22 @@
     </div>
 
     <!-- 组件管理弹窗 -->
+    <footer class="studio-footer">
+      <button @click="openList">应用列表</button><button @click="newApp">另存为</button>
+      <button @click="mainTab = mainTab === 'params' ? 'flow' : 'params'">
+        {{ mainTab === 'params' ? '返回画布' : '参数配置' }}
+      </button>
+      <button @click="mainTab = mainTab === 'run' ? 'flow' : 'run'">
+        {{ mainTab === 'run' ? '返回画布' : '运行预览' }}
+      </button>
+      <button @click="$router.push('/ai/pipeline/metrics')">流水线指标</button>
+      <div class="spacer"></div>
+      <button v-if="projectId" @click="goDeploy">项目部署</button>
+      <button @click="onValidate">校验</button>
+      <el-button type="primary" plain v-permission="'ai:pipeline:edit'" :loading="busy" @click="onSave"
+        >保存版本</el-button
+      >
+    </footer>
     <el-dialog
       v-model="compDialog"
       title="添加组件"
@@ -491,10 +554,27 @@ import request from '../../../api/request'
 import { useUserStore } from '../../../store/user'
 import RegionEditor from '../projects/RegionEditor.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus } from '@element-plus/icons-vue'
-import { VueFlow, MarkerType, useVueFlow } from '@vue-flow/core'
+import {
+  Clock,
+  Close,
+  DocumentAdd,
+  Delete,
+  ZoomIn,
+  ZoomOut,
+  Aim,
+  FullScreen,
+  More,
+  Grid,
+  Menu,
+  Position,
+  Search,
+  ArrowDown,
+  ArrowRight,
+} from '@element-plus/icons-vue'
+import ConfigFields from './ConfigFields.vue'
+import { VueFlow, useVueFlow } from '@vue-flow/core'
 import { Background, BackgroundVariant } from '@vue-flow/background'
-import { Controls } from '@vue-flow/controls'
+
 import '@vue-flow/core/dist/style.css'
 import '@vue-flow/core/dist/theme-default.css'
 import '@vue-flow/controls/dist/style.css'
@@ -512,7 +592,7 @@ const versions = ref([]),
   history = ref([]),
   oldId = ref()
 const search = ref(''),
-  category = ref('biz'),
+  category = ref('in'),
   testing = ref(false),
   sample = ref(),
   preview = ref()
@@ -571,9 +651,29 @@ function openHistory(id) {
   const version = history.value.find((v) => v.id === id)
   if (version) dagToGraph(version.dag)
 }
+const liveUrl = ref()
+function clearLive() {
+  if (liveUrl.value) URL.revokeObjectURL(liveUrl.value)
+  liveUrl.value = null
+}
+onBeforeUnmount(clearLive)
+async function livePreview() {
+  const blob = await request.get(
+    '/ai/pipeline/runs/' +
+      encodeURIComponent(runKey.value) +
+      '/nodes/' +
+      encodeURIComponent(selectedId.value) +
+      '/frame',
+    { responseType: 'blob' },
+  )
+  clearLive()
+  liveUrl.value = URL.createObjectURL(blob)
+}
 function previewFile(e) {
   sample.value = e.target.files[0]
   e.target.value = ''
+  if (sampleUrl.value) URL.revokeObjectURL(sampleUrl.value)
+  sampleUrl.value = sample.value ? URL.createObjectURL(sample.value) : null
   if (sample.value) previewNode()
 }
 async function previewNode() {
@@ -581,6 +681,7 @@ async function previewNode() {
     key = selectedId.value
   const body = new FormData()
   body.append('file', sample.value)
+  if (reference.value && needsReference.value) body.append('reference', reference.value)
   body.append('node', key)
   body.append('dag', JSON.stringify(dag))
   testing.value = true
@@ -592,22 +693,23 @@ async function previewNode() {
     testing.value = false
   }
 }
-const { screenToFlowCoordinate, updateNodeInternals } = useVueFlow({ id: 'eva-pipeline' })
+const { screenToFlowCoordinate, updateNodeInternals, zoomIn, zoomOut, fitView, setViewport } = useVueFlow({
+  id: 'eva-pipeline',
+})
 const nodeTypes = { eva: markRaw(PipelineNode) }
 const edgeTypes = { eva: markRaw(PipelineEdge) }
 const bgVariant = BackgroundVariant.Dots
 const defaultEdgeOptions = {
-  type: 'eva',
-  animated: true,
+  type: 'default',
+  animated: false,
   selectable: true,
   interactionWidth: 24,
-  style: { stroke: '#409eff', strokeWidth: 2.5 },
-  markerEnd: { type: MarkerType.ArrowClosed, color: '#409eff' },
+  style: { stroke: '#494a50', strokeWidth: 1.5 },
 }
 
 const rows = ref([])
 const templates = ref([])
-const templateId = ref('tpl_security_alert')
+const templateId = ref('application')
 const nodeTypeMeta = ref([])
 const editId = ref(null)
 const busy = ref(false)
@@ -616,6 +718,7 @@ const bust = ref(0)
 const liveStats = ref('')
 const showJson = ref(false)
 const selectedId = ref('')
+watch([selectedId, runKey], clearLive)
 const editConfig = reactive({})
 const ruleIdsText = ref('')
 const mtmcCamsText = ref('1,2')
@@ -643,6 +746,104 @@ const form = reactive({
   cameraIdsText: '1,2',
 })
 
+const library = ref(true),
+  listOpen = ref(false),
+  grid = ref(false),
+  immersive = ref(true),
+  layout = ref('horizontal')
+const studio = ref(),
+  expanded = ref('视频任务'),
+  searchOpen = ref(false),
+  baseline = ref(''),
+  reference = ref()
+const sampleUrl = ref()
+const needsReference = computed(() =>
+  nodes.value.some((n) => ['detect.diff', 'detect.change', 'logic.pixels'].includes(n.data.nodeType)),
+)
+const dirty = computed(() => !editId.value || dagJson.value !== baseline.value)
+function chooseGroup(key) {
+  category.value = key
+  search.value = ''
+  expanded.value = sections.value[0]?.[0] || ''
+}
+function setField(key, value) {
+  editConfig[key] = value
+  applyEditConfig()
+}
+function openList() {
+  mainTab.value = 'flow'
+  selectedId.value = ''
+  listOpen.value = true
+}
+function leave() {
+  if (projectId.value) goDeploy()
+  else router.push('/')
+}
+function centerGraph() {
+  library.value = false
+  onPaneClick()
+  fitGraph()
+}
+function toggleSize() {
+  immersive.value = !immersive.value
+  fitGraph()
+}
+function fitGraph() {
+  nextTick(() =>
+    requestAnimationFrame(() => {
+      const root = canvasRef.value
+      if (!root || !nodes.value.length || !root.clientWidth) return
+      const left =
+        (root.querySelector('.library') || studio.value.querySelector('.library'))?.offsetWidth || 0
+      const right = studio.value.querySelector('.inspector')?.offsetWidth || 0
+      if (root.clientWidth - left - right < 360) return fitView({ padding: 0.18, maxZoom: 1 })
+      const xs = nodes.value.map((n) => n.position.x),
+        ys = nodes.value.map((n) => n.position.y)
+      const minX = Math.min(...xs),
+        minY = Math.min(...ys)
+      const w = Math.max(...xs) + 286 - minX,
+        h = Math.max(...ys) + 108 - minY
+      const zoom = Math.max(
+        0.12,
+        Math.min(1, (root.clientWidth - left - right - 86) / w, (root.clientHeight - 48) / h),
+      )
+      setViewport({
+        x: (root.clientWidth + left - right - w * zoom) / 2 - minX * zoom,
+        y: (root.clientHeight - h * zoom) / 2 - minY * zoom,
+        zoom,
+      })
+    }),
+  )
+}
+function removeCurrent() {
+  const selectedEdges = edges.value.filter((e) => e.selected)
+  if (selectedEdges.length) edges.value = edges.value.filter((e) => !e.selected)
+  else removeSelected()
+}
+function arrange(mode) {
+  layout.value = mode
+  const level = new Map(nodes.value.map((n) => [n.id, 0]))
+  for (let i = 0; i < nodes.value.length; i++) {
+    let changed = false
+    for (const e of edges.value) {
+      if (level.get(e.target) <= level.get(e.source)) {
+        level.set(e.target, level.get(e.source) + 1)
+        changed = true
+      }
+    }
+    if (!changed) break
+    if (i === nodes.value.length - 1) return ElMessage.warning('请先移除循环连线')
+  }
+  const counts = {}
+  nodes.value = nodes.value.map((n) => {
+    const col = level.get(n.id),
+      row = counts[col] || 0
+    counts[col] = row + 1
+    const position = mode === 'horizontal' ? { x: col * 342, y: row * 190 } : { x: row * 330, y: col * 180 }
+    return { ...n, position }
+  })
+  fitGraph()
+}
 const paletteTypes = computed(() => (nodeTypeMeta.value || []).filter((t) => (t.phase ?? 0) <= 3))
 
 const componentGroups = computed(() => {
@@ -665,7 +866,9 @@ const componentGroups = computed(() => {
     },
     { key: 'out', label: '输出', pred: (t) => t.category === 'sink' || String(t.type).startsWith('sink.') },
   ]
-  return buckets.map((b) => ({ ...b, items: items.filter(b.pred) })).filter((b) => b.items.length)
+  return buckets
+    .map((b) => ({ ...b, items: items.filter((t) => (t.section ? t.section === b.label : b.pred(t))) }))
+    .filter((b) => b.items.length)
 })
 
 const shownPlugins = computed(() =>
@@ -675,6 +878,15 @@ const shownPlugins = computed(() =>
       )
     : componentGroups.value.find((g) => g.key === category.value)?.items || [],
 )
+const sections = computed(() => {
+  const grouped = new Map()
+  for (const nt of shownPlugins.value) {
+    const key = nt.group || '平台扩展'
+    if (!grouped.has(key)) grouped.set(key, [])
+    grouped.get(key).push(nt)
+  }
+  return [...grouped].sort(([a], [b]) => Number(a === '平台扩展') - Number(b === '平台扩展'))
+})
 const graphPhase = computed(() => {
   let p = 0
   for (const n of nodes.value) {
@@ -716,13 +928,18 @@ const metaOf = (type) =>
   (nodeTypeMeta.value || []).find((t) => t.type === type) || { label: type, color: '#409eff' }
 
 function defaultConfig(type) {
-  if (type === 'logic.roi') return { show: true, coverage: 0.5 }
+  const meta = metaOf(type)
+  if (meta.section) {
+    const basic = type === 'source.rtsp' ? { cameraId: form.cameraId } : {}
+    for (const [k, f] of Object.entries(meta.fields || {})) basic[k] = f[1]
+    for (const [k, spec] of Object.entries({ ...meta.params, ...meta.advanced })) basic[k] = spec.default
+    return basic
+  }
+
   if (type === 'logic.join') return { mode: 'and', scope: 'target' }
   if (metaOf(type).fields)
     return Object.fromEntries(Object.entries(metaOf(type).fields).map(([k, v]) => [k, v[1]]))
-  if (type === 'source.rtsp') return { cameraId: form.cameraId }
-  if (type === 'detect.yolo') return { modelKey: 'yolo26n', conf: 0.35, sampleFps: 4 }
-  if (type === 'track.bytetrack') return { maxAge: 30 }
+
   if (type === 'logic.alert') return { ruleIds: [], persist: true }
   if (type === 'logic.vlm_gate') {
     return {
@@ -765,12 +982,37 @@ function defaultConfig(type) {
 function makeFlowNode(id, type, config = {}, position = { x: 80, y: 160 }, extra = {}) {
   const meta = metaOf(type)
   const cfg = { ...defaultConfig(type), ...config }
+  if (projectId.value && meta.model) {
+    delete cfg.modelKey
+    delete cfg.modelId
+  }
   return {
     id,
     type: 'eva',
     position,
     data: {
       nodeType: type,
+      model: meta.model,
+      remote: meta.remote,
+      section: meta.section,
+      group: meta.group,
+      count:
+        Object.keys({ ...meta.fields, ...meta.params, ...meta.advanced }).length +
+        (meta.model ? 1 : 0) +
+        ([
+          'logic.roi',
+          'logic.count',
+          'logic.region_crop',
+          'logic.cross',
+          'logic.gray',
+          'logic.pixels',
+          'logic.direction',
+          'logic.cross_time',
+          'logic.zone_dwell',
+          'logic.facing',
+        ].includes(type)
+          ? 1
+          : 0),
       config: cfg,
       color: meta.color || '#409eff',
       label: meta.label || type,
@@ -796,7 +1038,7 @@ function graphToDag() {
     })),
     edges: edges.value.map((e) => {
       const bend = e.data?.bend
-      if (!bend) return [e.source, e.target]
+      if (!bend && e.sourceHandle === 'source' && e.targetHandle === 'target') return [e.source, e.target]
       return {
         source: e.source,
         target: e.target,
@@ -808,7 +1050,15 @@ function graphToDag() {
   }
 }
 
+function portFor(s, t, out) {
+  const a = nodes.value.find((n) => n.id === s)?.data,
+    b = nodes.value.find((n) => n.id === t)?.data
+  const port = a?.portsOut.find((k) => b?.portsIn.includes(k))
+  if (out) return a?.portsOut.indexOf(port) > 0 && port !== 'frame' ? 'out-' + port : 'source'
+  return b?.portsIn.indexOf(port) > 0 ? 'in-' + port : 'target'
+}
 function dagToGraph(dag) {
+  listOpen.value = false
   nodes.value = (dag.nodes || []).map((n, i) =>
     makeFlowNode(n.id, n.type, n.config || {}, n.position || { x: 48 + i * 200, y: 180 }, {
       handles: n.handles,
@@ -823,10 +1073,11 @@ function dagToGraph(dag) {
       type: 'eva',
       source: s,
       target: t,
-      sourceHandle: Array.isArray(e) ? 'source' : e.sourceHandle || 'source',
-      targetHandle: Array.isArray(e) ? 'target' : e.targetHandle || 'target',
+      sourceHandle: e.sourceHandle || portFor(s, t, true),
+      targetHandle: e.targetHandle || portFor(s, t, false),
       data: edgeData,
       ...defaultEdgeOptions,
+      ...(edgeData.bend ? { type: 'eva' } : {}),
     }
   })
   selectedId.value = ''
@@ -835,6 +1086,7 @@ function dagToGraph(dag) {
   if (dag.name) form.name = dag.name
   // 按相对位置自动排布连接点（阶梯布局：下→左 / 右→上）
   nextTick(() => autoRouteAllEdges())
+  fitGraph()
 }
 
 function autoRouteAllEdges() {
@@ -898,12 +1150,29 @@ function onCanvasDrop(ev) {
 }
 
 function addComponent(type) {
-  const n = nodes.value.length
-  addNodeAt(type, { x: 60 + (n % 4) * 200, y: 140 + Math.floor(n / 4) * 120 })
+  const r = canvasRef.value.getBoundingClientRect()
+  const pos = screenToFlowCoordinate({ x: r.x + r.width / 2, y: r.y + r.height / 2 })
+  pos.x -= 128
+  pos.y += 110
+  while (
+    nodes.value.some((n) => Math.abs(n.position.x - pos.x) < 240 && Math.abs(n.position.y - pos.y) < 105)
+  )
+    pos.y += 130
+  addNodeAt(type, pos)
+  fitGraph()
   compDialog.value = false
 }
 
 function addNodeAt(type, position) {
+  if (type.startsWith('source.')) {
+    const old = nodes.value.find((n) => n.data.nodeType.startsWith('source.'))
+    if (old) {
+      const replacement = makeFlowNode(old.id, type, {}, old.position)
+      nodes.value = nodes.value.map((n) => (n === old ? replacement : n))
+      selectNode(replacement)
+      return
+    }
+  }
   let id
   do {
     id = `n_${type.split('.').pop()}_${nodeSeq++}`
@@ -967,7 +1236,10 @@ function onEdgeClick() {
 function onConnect(params) {
   const a = nodes.value.find((n) => n.id === params.source)?.data
   const b = nodes.value.find((n) => n.id === params.target)?.data
-  if (!a?.portsOut.some((t) => b?.portsIn.includes(t))) return ElMessage.warning('端口类型不匹配')
+  if (!a || !b) return
+  const from = params.sourceHandle?.startsWith('out-') ? params.sourceHandle.slice(4) : a.portsOut[0]
+  const to = params.targetHandle?.startsWith('in-') ? params.targetHandle.slice(3) : b.portsIn[0]
+  if (from !== to && !(from === 'result' && to === 'frame')) return ElMessage.warning('端口类型不匹配')
 
   if (
     params.source === params.target ||
@@ -990,6 +1262,7 @@ function onConnect(params) {
 }
 
 function selectNode(node) {
+  listOpen.value = false
   selectedId.value = node.id
   Object.keys(editConfig).forEach((k) => delete editConfig[k])
   Object.assign(editConfig, { ...(node.data?.config || {}) })
@@ -1002,6 +1275,7 @@ function onNodeClick({ node }) {
 }
 
 function onPaneClick() {
+  listOpen.value = false
   closeCtxMenu()
   selectedId.value = ''
 }
@@ -1089,7 +1363,13 @@ async function applyTemplate() {
   }
   const res = await pipelineApi.getTemplate(templateId.value, params)
   dagToGraph(res.data)
-  ElMessage.success('已加载模板')
+  if (templateId.value === 'application') {
+    const roi = nodes.value.find((n) => n.data.nodeType === 'logic.roi')
+    if (roi) {
+      roi.selected = true
+      selectNode(roi)
+    }
+  }
 }
 
 async function onValidate() {
@@ -1116,6 +1396,8 @@ async function onPick(row) {
   history.value = (await request.get('/ai/pipeline/' + row.id + '/versions')).data
   oldId.value = res.data.versionId
   dagToGraph(res.data.dag || {})
+  await nextTick()
+  baseline.value = dagJson.value
   mainTab.value = 'flow'
 }
 
@@ -1135,6 +1417,7 @@ async function onSave() {
     }
     history.value = (await request.get('/ai/pipeline/' + editId.value + '/versions')).data
     oldId.value = history.value[0]?.id
+    baseline.value = dagJson.value
     await loadList()
   } catch (e) {
     ElMessage.error(e?.response?.data?.message || e.message || '保存失败')
@@ -1209,7 +1492,10 @@ watch(
 )
 
 function onCtxKeydown(ev) {
-  if (ev.key === 'Escape') closeCtxMenu()
+  if (ev.key === 'Escape') {
+    closeCtxMenu()
+    onPaneClick()
+  }
 }
 
 onMounted(async () => {
@@ -1219,14 +1505,24 @@ onMounted(async () => {
   templates.value = tpl.data.rows || []
   if (route.query.app) {
     await onPick({ id: +route.query.app })
-    if (route.query.version) openHistory(+route.query.version)
+    if (route.query.version && +route.query.version !== oldId.value) openHistory(+route.query.version)
   } else {
     await loadVersions()
+    if (!templates.value.some((t) => t.id === templateId.value)) templateId.value = templates.value[0]?.id
     await applyTemplate()
   }
   if (useUserStore().hasPerm('ai:model:list'))
     request.get('/ai/model', { params: { pageSize: 1000 } }).then((r) => {
-      legacyModels.value = r.data.rows.filter((m) => m.task === 'object-detection')
+      legacyModels.value = r.data.rows.filter((m) =>
+        [
+          'object-detection',
+          'pose-estimation',
+          'image-classification',
+          'instance-segmentation',
+          'image-segmentation',
+          'oriented-object-detection',
+        ].includes(m.task),
+      )
     })
   await loadList()
   pollTimer = setInterval(refreshLive, 2000)
@@ -1234,168 +1530,334 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  if (sampleUrl.value) URL.revokeObjectURL(sampleUrl.value)
   if (pollTimer) clearInterval(pollTimer)
   window.removeEventListener('keydown', onCtxKeydown)
 })
 </script>
 
 <style scoped>
-.library,.inspector{overflow:auto;min-height:0;min-width:0}
-.categories{display:flex;margin:12px 0;border-bottom:1px solid #dce5ef}
-.categories button{padding:8px 0;color:#536885;flex:1;background:none;border:0;cursor:pointer}
-.categories button.active{color:#115bcd;box-shadow:inset 0 -2px #115bcd}
-.plugin{width:100%;display:grid;gap:5px;text-align:left;background:#f7faff;border:1px solid #dae4ef;border-left:3px solid var(--tone);padding:11px;border-radius:7px;cursor:grab;color:#163756;margin-bottom:9px}
-.plugin:hover{background:#eef6ff;border-color:#3b80d9}
-.plugin small,.debug p,.io{font-size:12px;color:#4e6581;line-height:1.6}
-.io,.debug{background:#f0f6fc;padding:11px;border-radius:8px;margin:10px 0 18px}
-.io p{margin:5px 0}.debug img,.debug input{width:100%}.debug pre{white-space:pre-wrap;overflow-wrap:anywhere}
-details{margin-bottom:10px}summary{cursor:pointer;color:#1458b4}
-
 .eva-studio {
-  --eva-blue: #409eff;
-  --eva-blue-deep: #2f6fed;
-  --eva-ink: #303133;
-  --eva-muted: #909399;
-  --eva-line: #e4eaf3;
-  --eva-bg: #f3f6fb;
-  height: calc(100vh - 108px);
-  min-height: 560px;
+  --eva-ink: #f2f2f5;
+  --eva-muted: #b6b7c3;
+  --eva-line: #34353a;
+  --eva-blue: #2184ff;
+  --el-color-primary: #2384fc;
+  --el-fill-color-blank: #131316;
+  --el-fill-color-light: #262629;
+  --el-fill-color: #33343a;
+  --el-text-color-regular: #ececf0;
+  --el-text-color-primary: #fff;
+  --el-text-color-placeholder: #97979e;
+  --el-border-color: #3b3c41;
+  --el-border-color-light: #303136;
+  --el-bg-color: #18181b;
   display: flex;
   flex-direction: column;
-  margin: -4px;
-  background: var(--eva-bg);
-  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  position: relative;
+  height: calc(100dvh - 100px);
+  min-height: 400px;
+  background: #141414;
+  color: #ececf1;
+  font-size: 14px;
+  line-height: 1.5;
 }
-.eva-topbar {
+.eva-studio.immersive {
+  position: fixed;
+  inset: 0;
+  height: 100dvh;
+  z-index: 1900;
+}
+.eva-topbar,
+.studio-footer,
+.tools,
+.rail-hd,
+.categories {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 12px 16px;
-  background: #fff;
-  border-bottom: 1px solid var(--eva-line);
+  gap: 8px;
 }
-.eva-topbar-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.eva-brand {
-  width: 42px; height: 42px; border-radius: 12px;
-  background: linear-gradient(145deg, var(--eva-blue), var(--eva-blue-deep));
-  color: #fff; font-weight: 800; font-size: 13px;
-  display: flex; align-items: center; justify-content: center;
-  letter-spacing: 0.04em;
-  box-shadow: 0 6px 16px rgba(64, 158, 255, 0.35);
+.eva-topbar,
+.studio-footer {
+  flex: none;
+  height: 56px;
+  padding: 0 24px;
+  background: #19191c;
+  border-bottom: 1px solid #29292d;
 }
-.eva-title-block { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.eva-name-input :deep(.el-input__wrapper) {
-  box-shadow: none !important;
-  background: transparent;
-  padding-left: 0;
+.studio-footer {
+  border-top: 1px solid #29292d;
+  overflow: auto;
+  white-space: nowrap;
 }
-.eva-name-input :deep(.el-input__inner) {
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--eva-ink);
-}
-.eva-sub { font-size: 12px; color: var(--eva-muted); }
-.eva-topbar-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.eva-tabs {
-  background: #fff;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--eva-line);
-}
-.eva-tabs :deep(.el-tabs__header) { margin: 0; }
-.eva-tabs :deep(.el-tabs__nav-wrap::after) { display: none; }
-.eva-tabs :deep(.el-tabs__item.is-active) { color: var(--eva-blue); font-weight: 600; }
-.eva-tabs :deep(.el-tabs__active-bar) { background: var(--eva-blue); }
-
-.eva-body {
+.spacer {
   flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: clamp(202px,19%,275px) minmax(0,1fr) clamp(260px,24%,345px);
-  gap: 0;
 }
-.eva-canvas {
-  position: relative;
-  min-height: 0;
-  background:
-    radial-gradient(circle at 12% 18%, rgba(64, 158, 255, 0.08), transparent 42%),
-    #eef3fa;
-  user-select: none;
+.application-name {
+  background: transparent;
+  color: white;
+  border: 0;
+  field-sizing: content;
+  min-width: 28px;
+  max-width: 34vw;
+  padding: 4px;
+  font: inherit;
 }
-.eva-canvas :deep(.vue-flow) { width: 100%; height: 100%; }
-.eva-canvas :deep(.vue-flow__pane),
-.eva-canvas :deep(.vue-flow__viewport),
-.eva-canvas :deep(.vue-flow__background) {
-  cursor: default;
+.revision {
+  white-space: nowrap;
+  color: #9bcaff;
+  background: #0c2644;
+  border-radius: 14px;
+  font-size: 12px;
+  padding: 3px 9px;
 }
-.eva-canvas :deep(.vue-flow__node) {
-  cursor: default;
+.revision.dirty {
+  color: #ffad45;
+  background: #34230f;
 }
-.eva-canvas :deep(.vue-flow__node.selected),
-.eva-canvas :deep(.vue-flow__node.selected.draggable),
-.eva-canvas :deep(.vue-flow__node.selected .eva-node),
-.eva-canvas :deep(.vue-flow__node.selected .eva-node *) {
-  cursor: move !important;
+.template-choice {
+  width: 202px;
 }
-.eva-canvas :deep(.vue-flow__node.selected.dragging),
-.eva-canvas :deep(.vue-flow__node.selected.draggable.dragging) {
-  cursor: move !important;
-}
-.eva-canvas :deep(.vue-flow__node.selected .eva-handle-ghost) {
-  cursor: crosshair !important;
-}
-.eva-canvas :deep(.vue-flow__edge.eva) {
-  pointer-events: all !important;
-}
-.eva-canvas :deep(.vue-flow__edge.eva.inactive) {
-  pointer-events: all !important;
-}
-.eva-canvas :deep(.vue-flow__edge-interaction),
-.eva-canvas :deep(.eva-edge-hit) {
-  pointer-events: stroke !important;
-  cursor: move !important;
-}
-.eva-canvas :deep(.eva-edge-joint),
-.eva-canvas :deep(.eva-edge-joint-hit) {
-  pointer-events: all !important;
-  cursor: move !important;
-}
-.eva-canvas :deep(.vue-flow__edge.animated .vue-flow__edge-path) {
-  stroke-dasharray: 8 6;
-  animation: eva-edge-flow 0.55s linear infinite;
-}
-@keyframes eva-edge-flow {
-  to { stroke-dashoffset: -14; }
-}
-.eva-fab {
-  position: absolute;
-  right: 18px;
-  bottom: 18px;
-  width: 48px;
-  height: 48px;
-  border: none;
-  border-radius: 50%;
-  background: var(--eva-blue);
-  color: #fff;
-  cursor: pointer;
-  box-shadow: 0 8px 20px rgba(64, 158, 255, 0.4);
+.eva-studio button:not(.el-button) {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 5;
+  background: none;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+  color: #bbbcc6;
+  padding: 6px;
+  gap: 6px;
 }
-.eva-fab:hover { filter: brightness(1.05); }
-
-.eva-rail {
-  background: #fff;
-  border-left: 1px solid var(--eva-line);
+.eva-studio button:not(.el-button):hover {
+  color: #78b8ff;
+}
+.eva-studio button .el-icon {
+  font-size: 17px;
+}
+.tools {
+  height: 56px;
+  flex: none;
+  padding: 0 9px;
   overflow: auto;
-  padding: 12px;
+}
+.eva-studio .tools button {
+  width: 40px;
+  min-width: 36px;
+  height: 40px;
+  border-radius: 11px;
+  color: #2486ff;
+}
+.eva-studio .tools button:hover,
+.eva-studio .tools button.chosen {
+  background: #152742;
+}
+.tools button .el-icon {
+  font-size: 20px;
+}
+.eva-body {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+.eva-canvas {
+  position: absolute;
+  inset: 0;
+  user-select: none;
+}
+.eva-canvas :deep(.vue-flow) {
+  height: 100%;
+  width: 100%;
+  background: #141414;
+}
+.eva-canvas :deep(.vue-flow__edge.selected path) {
+  stroke: #308aff !important;
+  stroke-width: 3 !important;
+}
+.eva-rail {
+  position: absolute;
+  top: 8px;
+  bottom: 16px;
+  box-sizing: border-box;
+  width: clamp(220px, 19vw, 288px);
+  padding: 14px 12px;
+  background: #030304;
+  color: white;
+  border: 1px solid #2c2c31;
+  border-radius: 9px;
+  z-index: 8;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #333 transparent;
+  box-shadow: 0 2px 10px #0005;
+}
+.library {
+  left: 16px;
+}
+.inspector {
+  right: 16px;
+  padding: 14px 17px;
 }
 .rail-hd {
-  display: flex; justify-content: space-between; align-items: center;
-  font-weight: 650; color: var(--eva-ink); margin-bottom: 10px;
+  font-size: 17px;
+  font-weight: 600;
+  margin: 0 3px 16px;
+}
+.rail-hd button[title='搜索插件'] {
+  color: #2087ff;
+}
+.categories {
+  gap: 12px;
+  margin: 8px 0 18px;
+  justify-content: space-between;
+}
+.eva-studio .categories button {
+  font-size: 14px;
+  padding: 4px 3px;
+  white-space: nowrap;
+}
+.eva-studio .categories button.active {
+  color: #2185ff;
+  border-bottom: 2px solid #2185ff;
+}
+.library section + section {
+  border-top: 1px solid #2e2e31;
+}
+.eva-studio button.fold {
+  justify-content: space-between;
+  width: 100%;
+  font-size: 15px;
+  font-weight: 600;
+  padding: 11px 0;
+  color: #ececef;
+}
+.eva-studio button.fold .el-icon {
+  font-size: 12px;
+  color: #999;
+}
+.eva-studio button.plugin {
+  display: grid;
+  width: 100%;
+  justify-content: stretch;
+  gap: 4px;
+  text-align: left;
+  cursor: grab;
+  color: white;
+  background: #27272a;
+  border: 1px solid #3d3d43;
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin: 0 0 12px;
+}
+.eva-studio button.plugin:hover {
+  color: white;
+  border-color: #2185ff;
+  background: #1e293a;
+}
+.plugin b {
+  font-size: 15px;
+}
+.plugin small {
+  font-size: 13px;
+  color: #c0c0c8;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.debug,
+.io {
+  font-size: 12px;
+  color: #babbc5;
+  line-height: 1.65;
+}
+.debug {
+  padding: 12px;
+  margin-bottom: 16px;
+  background: #18181a;
+  border-radius: 7px;
+}
+.debug img,
+.debug input {
+  width: 100%;
+  margin: 5px 0;
+}
+.debug pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+details {
+  margin: 15px 0;
+}
+summary {
+  cursor: pointer;
+  color: #c1c7d3;
+  font-size: 14px;
+  margin-bottom: 10px;
+}
+.service-note {
+  font-size: 13px;
+  color: #e2ac5e;
+}
+.inspector :deep(.el-form-item__label) {
+  color: #eee;
+}
+.inspector :deep(.el-switch) {
+  --el-switch-on-color: #1378f5;
+  --el-switch-off-color: #4c4d56;
+}
+.inspector :deep(.el-select),
+.inspector :deep(.el-input-number) {
+  width: 100%;
+}
+.eva-rail .rail-card {
+  background: #202024;
+  border: 1px solid #39393f;
+}
+.studio-footer .el-button {
+  background: transparent;
+  border-color: #2384ff;
+  color: #4a9eff;
+}
+@media (max-width: 850px) {
+  .eva-rail {
+    width: 212px;
+  }
+  .categories {
+    gap: 4px;
+  }
+  .template-choice {
+    display: none;
+  }
+  .eva-topbar,
+  .studio-footer {
+    padding: 0 10px;
+  }
+}
+@media (max-width: 600px) {
+  .eva-rail {
+    width: calc(100% - 24px);
+    max-height: 45%;
+    left: 12px;
+    bottom: 10px;
+    top: auto;
+  }
+  .inspector {
+    z-index: 9;
+  }
+  .tools {
+    gap: 0;
+  }
+  .eva-studio .tools button {
+    min-width: 30px;
+  }
+  .studio-footer .el-button {
+    position: sticky;
+    right: 0;
+    background: #101d30;
+  }
 }
 .rail-card {
   border: 1px solid var(--eva-line);
@@ -1404,36 +1866,80 @@ details{margin-bottom:10px}summary{cursor:pointer;color:#1458b4}
   margin-bottom: 10px;
   cursor: pointer;
   background: #fafcff;
-  transition: border-color .15s, box-shadow .15s;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
 }
-.rail-card:hover, .rail-card.active {
+.rail-card:hover,
+.rail-card.active {
   border-color: var(--eva-blue);
   box-shadow: 0 4px 14px rgba(64, 158, 255, 0.12);
 }
-.rail-card-hd { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
-.rail-card-meta { margin-top: 4px; font-size: 12px; color: var(--eva-muted); }
-.rail-card-acts { margin-top: 10px; display: flex; gap: 6px; }
+.rail-card-hd {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: center;
+}
+.rail-card-meta {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--eva-muted);
+}
+.rail-card-acts {
+  margin-top: 10px;
+  display: flex;
+  gap: 6px;
+}
 
-.eva-params, .eva-run {
+.eva-params,
+.eva-run {
   flex: 1;
   overflow: auto;
   padding: 16px 20px;
-  background: #fff;
+  background: #141414;
 }
-.params-form { max-width: 640px; }
-.run-toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
-.hint { color: var(--eva-muted); font-size: 12px; margin-right: auto; }
+.params-form {
+  max-width: 640px;
+}
+.run-toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.hint {
+  color: var(--eva-muted);
+  font-size: 12px;
+  margin-right: auto;
+}
 .preview {
-  width: 100%; max-height: 420px; object-fit: contain; background: #111; border-radius: 8px;
+  width: 100%;
+  max-height: 420px;
+  object-fit: contain;
+  background: #111;
+  border-radius: 8px;
 }
 .stats {
-  margin-top: 10px; font-size: 11px; background: #f6f8fa; padding: 10px;
-  border-radius: 8px; max-height: 220px; overflow: auto;
+  margin-top: 10px;
+  font-size: 11px;
+  background: #222;
+  padding: 10px;
+  border-radius: 8px;
+  max-height: 220px;
+  overflow: auto;
 }
-.mono :deep(textarea) { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.mono :deep(textarea) {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+}
 
-.comp-group { margin-bottom: 10px; }
-.comp-group:last-child { margin-bottom: 0; }
+.comp-group {
+  margin-bottom: 10px;
+}
+.comp-group:last-child {
+  margin-bottom: 0;
+}
 .comp-group-hd {
   font-weight: 600;
   font-size: 12px;
@@ -1462,7 +1968,9 @@ details{margin-bottom:10px}summary{cursor:pointer;color:#1458b4}
   font-size: 12px;
   line-height: 1.25;
   color: var(--eva-ink);
-  transition: background .12s, border-color .12s;
+  transition:
+    background 0.12s,
+    border-color 0.12s;
 }
 .comp-btn:hover {
   background: #f0f7ff;
@@ -1478,13 +1986,6 @@ details{margin-bottom:10px}summary{cursor:pointer;color:#1458b4}
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-@media (max-width: 960px) {
-  .eva-body {grid-template-columns: minmax(0,1fr);overflow:auto;grid-template-rows:auto 420px auto}
-  .eva-studio{height:auto}
-  .eva-rail { border-left: none; border-top: 1px solid var(--eva-line); max-height: 240px; }
-  .eva-canvas { min-height: 420px; }
 }
 
 .eva-ctx-overlay {
@@ -1529,8 +2030,13 @@ details{margin-bottom:10px}summary{cursor:pointer;color:#1458b4}
   background: #f0f7ff;
   color: var(--eva-blue);
 }
-.ctx-danger { color: #f56c6c; }
-.ctx-danger:hover { background: #fef0f0; color: #f56c6c; }
+.ctx-danger {
+  color: #f56c6c;
+}
+.ctx-danger:hover {
+  background: #fef0f0;
+  color: #f56c6c;
+}
 .ctx-picker {
   max-height: min(140px, 25vh);
   overflow-y: auto;
