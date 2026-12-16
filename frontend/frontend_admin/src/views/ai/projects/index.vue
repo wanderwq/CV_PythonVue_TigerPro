@@ -597,9 +597,9 @@ header {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  color: white;
-  background: #0a2948;
-  border: 0;
+  color: #172e48;
+  background: #eaf3ff;
+  border-color: #d9e7f8;
 }
 h2,
 h3,
@@ -614,7 +614,7 @@ p,
   margin: 6px 0 12px;
 }
 header p {
-  color: #c4ddf4;
+  color: #46617d;
   margin: 6px 0 0;
 }
 nav,

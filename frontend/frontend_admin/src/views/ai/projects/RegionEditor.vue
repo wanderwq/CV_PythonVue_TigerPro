@@ -70,8 +70,8 @@ function apply() {
 .stage {
   position: relative;
   cursor: crosshair;
-  background: #0c243e;
-  color: white;
+  background: #f0f5fc;
+  color: #172e48;
 }
 .stage img {
   display: block;

@@ -832,7 +832,7 @@ footer {
   max-height: 65vh;
   width: 100%;
   object-fit: contain;
-  background: #091d33;
+  background: #f0f5fc;
 }
 @media (max-width: 800px) {
   .filters {
