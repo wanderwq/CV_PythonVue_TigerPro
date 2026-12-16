@@ -28,3 +28,8 @@ export function byExample(a,b) {
     || Number(b.state === '可测试') - Number(a.state === '可测试')
     || b.id - a.id
 }
+
+export function exampleLabel(example) {
+  if (example.caption) return example.caption
+  return example.count != null ? example.count + ' 个目标' : '推理结果'
+}

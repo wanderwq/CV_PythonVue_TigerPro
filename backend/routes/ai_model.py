@@ -1785,13 +1785,14 @@ def workshop_examples():
 @ai_model_bp.get("/<int:mid>/workshop/<part>")
 @permission_required("ai:model:list")
 def workshop_image(mid, part):
-    if part not in ("result", "thumb", "sample"):
+    if part not in workshop.MEDIA:
         return jsonify(code=404, message="未知样例类型"), 404
     model = AiModel.query.get_or_404(mid)
     data = workshop.read(current_app.config["UPLOAD_FOLDER"], model, part)
     if not data:
         return jsonify(code=404, message="样例不可用，请刷新工坊"), 404
-    return data, 200, {"Content-Type": "image/jpeg", "Cache-Control": "private, no-store"}
+    mime = "audio/wav" if part == "audio" else "image/jpeg"
+    return data, 200, {"Content-Type": mime, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
 
 
 @ai_model_bp.post("/<int:mid>/detect")

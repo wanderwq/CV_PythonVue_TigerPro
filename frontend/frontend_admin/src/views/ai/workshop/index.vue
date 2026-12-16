@@ -16,7 +16,7 @@
           <span class="caption"><i></i>实测精选　/　{{ taskLabel(spotlight.task) }}</span>
           <h2>{{ spotlight.modelName }}</h2>
           <div class="details">{{ spotlight.category }} · {{ spotlight.modelKey }}</div>
-          <p>本图检出 <b>{{ spotlight.example.count }}</b> 个目标　 阈值 {{ spotlight.example.confidence }}</p>
+          <p>{{ exampleLabel(spotlight.example) }} <template v-if="spotlight.example.confidence != null">　阈值 {{ spotlight.example.confidence }}</template></p>
           <button class="test" @click="open(spotlight)">查看并测试 <el-icon><Right /></el-icon></button>
           <div class="rail">
             <button v-for="model in featured" :key="model.id" :title="model.modelName"
@@ -43,14 +43,14 @@
       </section>
       <div class="grid">
         <article v-for="model in shown" :key="model.id">
-          <button class="photo" @click="open(model)" :aria-label="'查看 '+model.modelName">
+          <button class="photo" :class="{original:!model.example?.caption}" @click="open(model)" :aria-label="'查看 '+model.modelName">
             <PreviewImage v-if="model.example" :model="model" />
             <div v-else class="fallback">
               <el-icon><component :is="icon(model)" /></el-icon>
               {{ taskLabel(model.task) }}
               <small v-if="target(model)==='image'">暂无实测效果图</small>
             </div>
-            <span v-if="model.example" class="count">实测 · {{ model.example.count }} 个目标</span>
+            <span v-if="model.example" class="count">实测 · {{ exampleLabel(model.example) }}</span>
           </button>
           <div class="body">
             <h3 :title="model.modelName">{{ model.modelName }}</h3>
@@ -77,7 +77,7 @@ import { modelApi } from '../../../api/ai'
 import { useUserStore } from '../../../store/user'
 import { menuLinks } from '../../../layout/navigation'
 import { taskLabel } from '../../dashboardCatalog'
-import { stateOf, byExample, target } from './catalog'
+import { stateOf, byExample, target, exampleLabel } from './catalog'
 import PreviewImage from './PreviewImage.vue'
 import TestDialog from './TestDialog.vue'
 
@@ -182,7 +182,8 @@ h2 { font-size:clamp(22px,2.35cqw,34px); line-height:1.25; margin:17px 0 9px; }
 .rail { margin-top:23px; }
 .rail button { width:19%; aspect-ratio:1.62; border:2px solid transparent; border-radius:6px; opacity:.68; }
 .rail button[aria-pressed=true],.rail button:hover { border-color:#6ff3df; opacity:1; }
-.rail :deep(img),.photo :deep(img) { object-fit:cover; }
+.rail :deep(img) { object-fit:cover; }
+.photo.original :deep(img) { object-fit:cover; }
 .filter-bar { margin:22px 0 16px; flex-wrap:wrap; gap:12px; scroll-margin:12px; }
 .tabs { gap:18px; margin-right:auto; }
 .tabs button { color:#47617b; padding:10px 0; white-space:nowrap; border-bottom:2px solid transparent; }

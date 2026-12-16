@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { byExample, stateOf, target } from './catalog.js'
+import { byExample, stateOf, target, exampleLabel } from './catalog.js'
 
 test('runtime and availability gate testing', () => {
   const row = {id:1,status:'0',task:'object-detection'}
@@ -16,4 +16,10 @@ test('runtime and availability gate testing', () => {
 test('real examples appear first', () => {
   const rows = [{id:3},{id:2,example:{}},{id:1,state:'可测试'}]
   assert.deepEqual(rows.sort(byExample).map(r=>r.id),[2,1,3])
+})
+
+test('non-visual results never invent object counts', () => {
+  assert.equal(exampleLabel({count:3}),'3 个目标')
+  assert.equal(exampleLabel({caption:'合成音频', count:null}),'合成音频')
+  assert.equal(exampleLabel({caption:'9 行文字', count:9}),'9 行文字')
 })

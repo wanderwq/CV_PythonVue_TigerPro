@@ -1,17 +1,23 @@
 <template>
-  <el-dialog :model-value="true" :title="model.modelName" width="min(960px,96vw)" top="5vh" append-to-body
+  <el-dialog :model-value="true" :title="model.modelName" width="min(1150px,96vw)" top="5vh" append-to-body
     :close-on-click-modal="false" @closed="emit('close')">
     <div class="test-layout">
       <div class="stage">
         <img v-if="result?.imageBase64" :src="'data:image/jpeg;base64,' + result.imageBase64" alt="本次检测结果" />
         <img v-else-if="input" :src="input" alt="待检测图片" />
-        <PreviewImage v-else-if="model.example" :model="model" part="result" />
+        <PreviewImage v-else-if="model.example" :model="model" part="result" zoom />
         <p v-else>{{ direct ? '选择图片开始测试' : '暂无实测效果图' }}</p>
       </div>
       <section>
         <h3>{{ taskLabel(model.task) }} · {{ model.category || '未分类' }}</h3>
         <p>{{ model.modelKey }}　{{ model.version }}</p>
-        <p v-if="model.example && !file">实测样例 · 检出 {{ model.example.count }} 个目标 · 阈值 {{ model.example.confidence }}</p>
+        <template v-if="model.example && !file">
+          <p>实测样例 · {{ exampleLabel(model.example) }}<template v-if="model.example.confidence != null"> · 阈值 {{ model.example.confidence }}</template></p>
+          <p>点击效果图可放大查看</p>
+          <p v-if="model.example.note">{{ model.example.note }}</p>
+          <audio v-if="audioUrl" :src="audioUrl" aria-label="样例音频" controls preload="metadata" />
+          <p v-else-if="audioFailed">样例音频加载失败</p>
+        </template>
         <template v-if="model.state!=='可测试'">
           <p>当前状态　{{ model.state }}</p>
           <el-button @click="router.push('/ai/model')">打开模型管理</el-button>
@@ -46,7 +52,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUserStore } from '../../../store/user'
@@ -55,7 +61,7 @@ import { taskLabel } from '../../dashboardCatalog'
 import DetectionSettings from '../DetectionSettings.vue'
 import DetectionSummary from '../DetectionSummary.vue'
 import PreviewImage from './PreviewImage.vue'
-import { target } from './catalog'
+import { target, exampleLabel } from './catalog'
 
 const props = defineProps({ model:Object })
 const emit = defineEmits(['close','published'])
@@ -69,11 +75,24 @@ const settings = ref()
 const busy = ref(false)
 const result = ref(null)
 const demo = ref(false)
-const confidence = ref(.25)
+const confidence = ref(props.model.example?.confidence ?? .25)
 const prompt = ref('')
 const classes = ref('')
 let active = true
-onBeforeUnmount(()=>{active=false; if(input.value) URL.revokeObjectURL(input.value)})
+const audioUrl = ref('')
+const audioFailed = ref(false)
+onMounted(async () => {
+  if (!props.model.example?.hasAudio) return
+  try {
+    const blob = await modelApi.exampleImage(props.model.id,'audio')
+    if (active) audioUrl.value = URL.createObjectURL(blob)
+  } catch { audioFailed.value = true }
+})
+onBeforeUnmount(() => {
+  active = false
+  if (input.value) URL.revokeObjectURL(input.value)
+  if (audioUrl.value) URL.revokeObjectURL(audioUrl.value)
+})
 function setFile(raw, sample=false){
   if(!active || !raw) return
   if(!raw.type.startsWith('image/') || raw.size>12*1024*1024) return ElMessage.warning('请选择不超过 12 MB 的图片')
@@ -121,6 +140,7 @@ async function publish(){
 <style scoped>
 .test-layout { display:grid; grid-template-columns:minmax(0,1.55fr) minmax(310px,1fr); gap:20px; }
 .stage { height:55vh; display:grid; place-items:center; border-radius:9px; overflow:hidden; background:#071c31; color:#c7dbf5; grid-template-rows:minmax(0,1fr); grid-template-columns:minmax(0,1fr); }
+audio { width:100%; margin:4px 0 20px; }
 .stage img { height:100%; width:100%; object-fit:contain; }
 section { overflow:auto; max-height:70vh; overflow-wrap:anywhere; }
 h3 { color:#172e48; margin:7px 0; }

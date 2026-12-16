@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+import wave
 
 from PIL import Image
 
@@ -43,6 +44,23 @@ class WorkshopTests(unittest.TestCase):
         with Image.open(BytesIO(self.read("thumb"))) as thumb:
             self.assertLessEqual(thumb.width, 640)
         self.assertIsNone(self.read("../info.json"))
+
+    def test_audio_and_task_caption_are_optional_and_versioned(self):
+        stream = BytesIO()
+        with wave.open(stream, "wb") as wav:
+            wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            wav.writeframes(bytes(32000))
+        workshop.publish_example(self.root, self.model, self.image, self.rev,
+                                 caption="合成音频", note="测试", audio=stream.getvalue())
+        self.assertEqual(self.read()["caption"], "合成音频")
+        self.assertIsNone(self.read()["count"])
+        self.assertTrue(self.read()["hasAudio"])
+        self.assertEqual(self.read("audio"), stream.getvalue())
+        with self.assertRaises(ValueError):
+            workshop.publish_example(self.root, self.model, self.image, self.rev, caption="测试", audio=b"bad")
+        self.assertIsNone(self.read("sample"))
+        self.model.version = "new"
+        self.assertIsNone(self.read("audio"))
 
     def test_stale_disabled_and_deleted(self):
         self.publish()
