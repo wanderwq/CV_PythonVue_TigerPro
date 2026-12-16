@@ -94,7 +94,7 @@ const onSubmit = async () => {
   align-items: center;
   justify-content: center;
   height: 100vh;
-  background: linear-gradient(135deg, #1f6feb 0%, #6a5acd 100%);
+  background: linear-gradient(135deg, #f4f8ff 0%, #e7f5f7 100%);
 }
 .auth-card {
   width: 360px;

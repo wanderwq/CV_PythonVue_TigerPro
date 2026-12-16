@@ -3,7 +3,7 @@
     <el-card shadow="never" class="moss-banner">
       <div class="banner-row">
         <div>
-          <h2 class="banner-title">MOSS-Live 全双工实时音视频交互 · AI Platform 语音指挥官</h2>
+          <h2 class="banner-title">MOSS-Live 全双工实时音视频交互 · 大小模型协同平台 语音指挥官</h2>
           <p class="banner-sub">
             服务端代理直连 <code>wss://api.mosi.cn/v1/realtime</code>（API Key 保存在后端），支持 16kHz/48kHz 全双工语音对话、随时语义打断，并把本平台海上烟火三区监测等 4 项能力直接注册为 MOSS-Live 前台与异步工具。
           </p>
@@ -45,7 +45,7 @@
                 <el-option v-for="v in cfg.voices" :key="v.id" :label="v.name" :value="v.id" />
               </el-select>
             </el-form-item>
-            <el-form-item label="注册 AI Platform 工具（sync + async_query + async_effect）">
+            <el-form-item label="注册 大小模型协同平台 工具（sync + async_query + async_effect）">
               <el-switch v-model="form.enableTools" :disabled="connected" active-text="启用 4 项平台工具" inactive-text="纯聊天模式" />
             </el-form-item>
             <el-form-item label="助手人设 Prompt">

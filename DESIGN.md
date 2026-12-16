@@ -1,13 +1,13 @@
 ---
-name: AI Platform
-description: 以青色点云和深海蓝导航引导操作，在浅色工作区核对模型与训练数据。
+name: 大小模型协同平台
+description: 以浅蓝点云和白色导航引导操作，在浅色工作区核对模型与训练数据。
 colors:
   primary: "#145ed8"
-  sea: "#091d33"
-  launch: "#092846"
+  sea: "#172e48"
+  launch: "#eaf3ff"
   cyan: "#53ebdc"
   cyan-ink: "#062737"
-  secondary-action: "#103655"
+  secondary-action: "#ffffff"
   workspace: "#f1f5f9"
   paper: "#ffffff"
   ink: "#172e48"
@@ -45,14 +45,14 @@ spacing:
   panel-inset: "22px"
 components:
   action-primary:
-    backgroundColor: "{colors.cyan}"
-    textColor: "{colors.cyan-ink}"
+    backgroundColor: "{colors.primary}"
+    textColor: "{colors.paper}"
     rounded: "{rounded.action}"
     height: "39px"
     padding: "0 19px"
   action-secondary:
     backgroundColor: "{colors.secondary-action}"
-    textColor: "{colors.paper}"
+    textColor: "{colors.ink}"
     rounded: "{rounded.action}"
     height: "39px"
     padding: "0 19px"
@@ -77,7 +77,7 @@ components:
     rounded: "{rounded.form}"
     width: "100%"
 ---
-# Design System: AI Platform
+# Design System: 大小模型协同平台
 
 ## Overview
 
@@ -88,13 +88,13 @@ components:
 工作区用白底、细线和对齐的数字组织信息。用户从任务入口进入工具，也可以先核对权重、训练轮次和模型分布。
 
 **Key Characteristics:**
-- 深海蓝导航与浅色工作区分开。
+- 白色导航和浅蓝灰工作区通过细线分区。
 - 模型测试、数据标注、训练任务依次排列。
 - 训练状态同时显示圆点和中文名称。
 
 ## Colors
 
-深色区域用亮青色突出首个可用操作，白底区域用蓝色标识链接和训练中的任务。已完成用深青绿，失败用红色。门户统计的是已启用模型，工作台统计的是模型总数，保留各自的标签。
+高对比度蓝色用于主要操作、链接和训练中的任务。已完成用深青绿，失败用红色。门户统计的是已启用模型，工作台统计的是模型总数，保留各自的标签。
 
 ## Typography
 
@@ -108,7 +108,7 @@ components:
 
 ## Elevation & Depth
 
-工作台面板靠浅色描边分区。模型分布的选中按钮使用轻阴影（`0 1px 3px #0e244320`），侧栏当前菜单用左侧 3px 青色内边线标识。
+工作台面板靠浅色描边分区。模型分布的选中按钮使用轻阴影（`0 1px 3px #0e244320`），侧栏当前菜单采用浅蓝色填充和深蓝色文字。
 
 ## Shapes
 
@@ -116,11 +116,11 @@ components:
 
 ## Components
 
-- **任务入口**沿用图标加文字。次要入口使用深蓝底与浅描边，悬停时两种入口均切换为白底深字。控制台链接和按钮的键盘焦点用 3px 青蓝色轮廓标识。
+- **任务入口**沿用图标加文字。主要入口使用蓝底白字，次要入口使用白底和浅蓝描边。控制台链接和按钮的键盘焦点用 3px 青蓝色轮廓标识。
 - **侧栏快捷入口**按权限显示，实时监控排在三项模型操作之后。悬停时整行提亮。
 - **数据面板**把切换和查看全部放在顶部。训练记录可整行进入详情，模型分布用横条比较数量，数值右对齐。加载失败显示重试，空列表显示暂无数据。
 - **场景搜索**在门户与工作台按关键词筛选。无结果时保留输入内容并显示提示。
-- **登录表单**保留可见标签和空白初值，提交期间禁用登录按钮。开启减少动态效果后，直接显示组合完成的 AI 标志并关闭错误抖动。
+- **登录表单**保留可见标签和空白初值，提交期间禁用登录按钮。登录使用平台名称文字和静态点云。开启减少动态效果后关闭错误抖动。
 
 ## Do's and Don'ts
 

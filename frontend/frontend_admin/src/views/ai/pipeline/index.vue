@@ -133,7 +133,7 @@
           @connect="onConnect"
           @node-drag-stop="onNodeDragStop"
         >
-          <Background v-if="grid" :variant="bgVariant" pattern-color="#46464b" :gap="22" />
+          <Background v-if="grid" :variant="bgVariant" pattern-color="#abc1dd" :gap="22" />
         </VueFlow>
       </div>
       <aside v-if="selected || listOpen" class="eva-rail inspector">
@@ -1564,27 +1564,27 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .eva-studio {
-  --eva-ink: #f2f2f5;
-  --eva-muted: #b6b7c3;
-  --eva-line: #34353a;
-  --eva-blue: #2184ff;
-  --el-color-primary: #2384fc;
-  --el-fill-color-blank: #131316;
-  --el-fill-color-light: #262629;
-  --el-fill-color: #33343a;
-  --el-text-color-regular: #ececf0;
-  --el-text-color-primary: #fff;
-  --el-text-color-placeholder: #97979e;
-  --el-border-color: #3b3c41;
-  --el-border-color-light: #303136;
-  --el-bg-color: #18181b;
+  --eva-ink: #172e48;
+  --eva-muted: #536b84;
+  --eva-line: #dbe4ee;
+  --eva-blue: #145ed8;
+  --el-color-primary: #145ed8;
+  --el-fill-color-blank: #fff;
+  --el-fill-color-light: #edf5ff;
+  --el-fill-color: #e9f0f9;
+  --el-text-color-regular: #36506b;
+  --el-text-color-primary: #172e48;
+  --el-text-color-placeholder: #536b84;
+  --el-border-color: #cbd9e9;
+  --el-border-color-light: #dbe4ee;
+  --el-bg-color: #fff;
   display: flex;
   flex-direction: column;
   position: relative;
   height: calc(100dvh - 100px);
   min-height: 400px;
-  background: #141414;
-  color: #ececf1;
+  background: #f1f6fc;
+  color: #172e48;
   font-size: 14px;
   line-height: 1.5;
 }
@@ -1608,11 +1608,11 @@ onBeforeUnmount(() => {
   flex: none;
   height: 56px;
   padding: 0 24px;
-  background: #19191c;
-  border-bottom: 1px solid #29292d;
+  background: #fff;
+  border-bottom: 1px solid #dbe4ee;
 }
 .studio-footer {
-  border-top: 1px solid #29292d;
+  border-top: 1px solid #dbe4ee;
   overflow: auto;
   white-space: nowrap;
 }
@@ -1621,7 +1621,7 @@ onBeforeUnmount(() => {
 }
 .application-name {
   background: transparent;
-  color: white;
+  color: #172e48;
   border: 0;
   field-sizing: content;
   min-width: 28px;
@@ -1631,15 +1631,15 @@ onBeforeUnmount(() => {
 }
 .revision {
   white-space: nowrap;
-  color: #9bcaff;
-  background: #0c2644;
+  color: #104da7;
+  background: #e7f1ff;
   border-radius: 14px;
   font-size: 12px;
   padding: 3px 9px;
 }
 .revision.dirty {
-  color: #ffad45;
-  background: #34230f;
+  color: #8a5415;
+  background: #fff2df;
 }
 .template-choice {
   width: 202px;
@@ -1652,12 +1652,12 @@ onBeforeUnmount(() => {
   border: 0;
   font: inherit;
   cursor: pointer;
-  color: #bbbcc6;
+  color: #536b84;
   padding: 6px;
   gap: 6px;
 }
 .eva-studio button:not(.el-button):hover {
-  color: #78b8ff;
+  color: #145ed8;
 }
 .eva-studio button .el-icon {
   font-size: 17px;
@@ -1673,11 +1673,11 @@ onBeforeUnmount(() => {
   min-width: 36px;
   height: 40px;
   border-radius: 11px;
-  color: #2486ff;
+  color: #145ed8;
 }
 .eva-studio .tools button:hover,
 .eva-studio .tools button.chosen {
-  background: #152742;
+  background: #e1eeff;
 }
 .tools button .el-icon {
   font-size: 20px;
@@ -1695,7 +1695,7 @@ onBeforeUnmount(() => {
 .eva-canvas :deep(.vue-flow) {
   height: 100%;
   width: 100%;
-  background: #141414;
+  background: #f1f6fc;
 }
 .eva-canvas :deep(.vue-flow__edge.selected path) {
   stroke: #308aff !important;
@@ -1708,15 +1708,15 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
   width: clamp(220px, 19vw, 288px);
   padding: 14px 12px;
-  background: #030304;
-  color: white;
-  border: 1px solid #2c2c31;
+  background: #fff;
+  color: #172e48;
+  border: 1px solid #dbe4ee;
   border-radius: 9px;
   z-index: 8;
   overflow: auto;
   scrollbar-width: thin;
-  scrollbar-color: #333 transparent;
-  box-shadow: 0 2px 10px #0005;
+  scrollbar-color: #b9cce0 transparent;
+  box-shadow: 0 2px 10px #17426b18;
 }
 .library {
   left: 16px;
@@ -1731,7 +1731,7 @@ onBeforeUnmount(() => {
   margin: 0 3px 16px;
 }
 .rail-hd button[title='搜索插件'] {
-  color: #2087ff;
+  color: #145ed8;
 }
 .categories {
   gap: 12px;
@@ -1744,11 +1744,11 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 .eva-studio .categories button.active {
-  color: #2185ff;
-  border-bottom: 2px solid #2185ff;
+  color: #145ed8;
+  border-bottom: 2px solid #145ed8;
 }
 .library section + section {
-  border-top: 1px solid #2e2e31;
+  border-top: 1px solid #dbe4ee;
 }
 .eva-studio button.fold {
   justify-content: space-between;
@@ -1756,11 +1756,11 @@ onBeforeUnmount(() => {
   font-size: 15px;
   font-weight: 600;
   padding: 11px 0;
-  color: #ececef;
+  color: #172e48;
 }
 .eva-studio button.fold .el-icon {
   font-size: 12px;
-  color: #999;
+  color: #536b84;
 }
 .eva-studio button.plugin {
   display: grid;
@@ -1769,24 +1769,24 @@ onBeforeUnmount(() => {
   gap: 4px;
   text-align: left;
   cursor: grab;
-  color: white;
-  background: #27272a;
-  border: 1px solid #3d3d43;
+  color: #172e48;
+  background: #f7fafe;
+  border: 1px solid #dbe4ee;
   border-radius: 12px;
   padding: 10px 12px;
   margin: 0 0 12px;
 }
 .eva-studio button.plugin:hover {
-  color: white;
-  border-color: #2185ff;
-  background: #1e293a;
+  color: #172e48;
+  border-color: #145ed8;
+  background: #edf5ff;
 }
 .plugin b {
   font-size: 15px;
 }
 .plugin small {
   font-size: 13px;
-  color: #c0c0c8;
+  color: #536b84;
   line-height: 1.45;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -1796,13 +1796,13 @@ onBeforeUnmount(() => {
 .debug,
 .io {
   font-size: 12px;
-  color: #babbc5;
+  color: #536b84;
   line-height: 1.65;
 }
 .debug {
   padding: 12px;
   margin-bottom: 16px;
-  background: #18181a;
+  background: #f1f6fc;
   border-radius: 7px;
 }
 .debug img,
@@ -1819,33 +1819,33 @@ details {
 }
 summary {
   cursor: pointer;
-  color: #c1c7d3;
+  color: #405d79;
   font-size: 14px;
   margin-bottom: 10px;
 }
 .service-note {
   font-size: 13px;
-  color: #e2ac5e;
+  color: #795015;
 }
 .inspector :deep(.el-form-item__label) {
-  color: #eee;
+  color: #38536d;
 }
 .inspector :deep(.el-switch) {
   --el-switch-on-color: #1378f5;
-  --el-switch-off-color: #4c4d56;
+  --el-switch-off-color: #a6bdd8;
 }
 .inspector :deep(.el-select),
 .inspector :deep(.el-input-number) {
   width: 100%;
 }
 .eva-rail .rail-card {
-  background: #202024;
-  border: 1px solid #39393f;
+  background: #f8fbff;
+  border: 1px solid #dbe4ee;
 }
 .studio-footer .el-button {
   background: transparent;
-  border-color: #2384ff;
-  color: #4a9eff;
+  border-color: #145ed8;
+  color: #145ed8;
 }
 @media (max-width: 850px) {
   .eva-rail {
@@ -1882,7 +1882,7 @@ summary {
   .studio-footer .el-button {
     position: sticky;
     right: 0;
-    background: #101d30;
+    background: #fff;
   }
 }
 .rail-card {
@@ -1923,7 +1923,7 @@ summary {
   flex: 1;
   overflow: auto;
   padding: 16px 20px;
-  background: #141414;
+  background: #f1f6fc;
 }
 .params-form {
   max-width: 640px;
@@ -1943,13 +1943,13 @@ summary {
   width: 100%;
   max-height: 420px;
   object-fit: contain;
-  background: #111;
+  background: #f5f8fc;
   border-radius: 8px;
 }
 .stats {
   margin-top: 10px;
   font-size: 11px;
-  background: #222;
+  background: #edf3fa;
   padding: 10px;
   border-radius: 8px;
   max-height: 220px;

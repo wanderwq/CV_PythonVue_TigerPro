@@ -7,6 +7,7 @@ import {
 import { fetchHealth, fetchOpenApiHealth, fetchPortalSummary } from './api/portal'
 import { consoleEntryHref, goConsole, openApiDocsHref, isConsoleLoggedIn } from './config'
 import { vPointCloud } from '../../shared/pointCloud'
+import { platformName } from '../../shared/platformBrand'
 
 const consoleLoggedIn = ref(isConsoleLoggedIn())
 const backendOnline = ref(null)
@@ -117,7 +118,7 @@ onUnmounted(() => {
 <template>
   <header>
     <div class="wrap top">
-      <a href="#start"><img src="/brand-logo.svg?v=ai1" alt="AI Platform" /></a>
+      <a class="brand" href="#start">{{ platformName }}</a>
       <nav aria-label="门户导航">
         <a href="#training">模型训练</a>
         <a href="#scenarios">应用场景</a>
@@ -134,7 +135,7 @@ onUnmounted(() => {
     <section id="start">
       <canvas v-point-cloud aria-hidden="true"></canvas>
       <div class="wrap intro">
-        <h1>AI 模型开发与测试</h1>
+        <h1>{{ platformName }}</h1>
         <p>测试视觉、文本和语音模型。<br />标注自己的数据，训练并评估新版本。</p>
         <div class="actions">
           <a v-for="item in actions" :key="item.title" :href="consoleEntryHref(item.path,item.query)"

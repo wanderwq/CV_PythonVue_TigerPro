@@ -46,7 +46,8 @@ body,
   --el-table-row-hover-bg-color:#edf6ff;
   font-variant-numeric:tabular-nums;
 }
-.nav-popup .el-menu { background:#091d33; --el-menu-hover-bg-color:#183651; }
-.nav-popup .el-menu-item:hover,.nav-popup .el-sub-menu__title:hover { background:#173753; }
+.nav-popup .el-menu { background:#fff; --el-menu-hover-bg-color:#edf5ff; }
+.nav-popup .el-menu-item:hover,.nav-popup .el-sub-menu__title:hover { background:#edf5ff; color:#104da7; }
+.nav-popup .el-menu-item.is-active { background:#e4efff; }
 :where(a,button):focus-visible { outline: 3px solid #33bce5; outline-offset: 2px; }
 </style>

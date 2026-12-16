@@ -71,14 +71,14 @@ function portStyle(type, i, n) {
   width: 256px;
   padding: 12px 14px 10px;
   border-radius: 10px;
-  background: #030304;
-  border: 1px solid #3e4047;
-  color: #fff;
-  box-shadow: 0 3px 7px #0007;
+  background: #fff;
+  border: 1px solid #bbcee3;
+  color: #172e48;
+  box-shadow: 0 3px 7px #1e42691f;
 }
 .eva-node.selected {
   outline: 2px solid #187dff;
-  box-shadow: 0 0 22px #086ef531;
+  box-shadow: 0 0 22px #086ef51a;
 }
 .line {
   display: flex;
@@ -89,41 +89,41 @@ function portStyle(type, i, n) {
 }
 small {
   font-size: 11px;
-  color: #c5c5cb;
+  color: #536b84;
 }
 .bottom {
-  border-top: 1px solid #292a2e;
+  border-top: 1px solid #dbe4ee;
   margin-top: 9px;
   padding-top: 7px;
-  color: #c3c4ca;
+  color: #536b84;
   font-size: 11px;
 }
 .badge,
 .state {
   margin-left: auto;
   white-space: nowrap;
-  color: #65a6ff;
-  background: #08234a;
+  color: #104da7;
+  background: #e5efff;
   font-size: 10px;
   border-radius: 5px;
   padding: 0 6px;
 }
 .roi {
-  background: #291238;
-  color: #c195f2;
+  background: #f1e8fc;
+  color: #65338c;
 }
 .state {
-  color: #ffb33e;
-  background: #31200a;
+  color: #805013;
+  background: #fff1dc;
 }
 .state.ok {
-  background: #072d1b;
-  color: #62d992;
+  background: #e3f4e9;
+  color: #12653d;
 }
 .eva-node :deep(.vue-flow__handle) {
   width: 10px;
   height: 10px;
-  border: 1px solid #171717;
+  border: 1px solid #f7fbff;
   z-index: 2;
 }
 .eva-node :deep(.vue-flow__handle:hover) {

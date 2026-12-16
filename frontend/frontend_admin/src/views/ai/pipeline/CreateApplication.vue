@@ -117,13 +117,13 @@
               <span class="art">
                 <img v-if="images[t.previewId]" :src="images[t.previewId]" alt="算法工坊示例" />
                 <svg v-else viewBox="0 0 320 180" aria-hidden="true">
-                  <path d="M0 135L100 88 172 115 270 64 320 88V180H0Z" fill="#205373" />
-                  <path d="M0 167L125 110 184 138 277 93 320 111V180H0Z" fill="#32818c" />
-                  <g fill="none" stroke="#69edf2" stroke-width="2">
+                  <path d="M0 135L100 88 172 115 270 64 320 88V180H0Z" fill="#c3deef" />
+                  <path d="M0 167L125 110 184 138 277 93 320 111V180H0Z" fill="#a9d4df" />
+                  <g fill="none" stroke="#25869b" stroke-width="2">
                     <path d="M106 55H93V125H116M200 55H223V125H204M90 90H228" />
                     <circle v-if="t.id === 'image-dial'" cx="158" cy="90" r="30" />
                   </g>
-                  <text x="158" y="82" fill="#fff" text-anchor="middle" font-size="13">{{ t.category }}</text>
+                  <text x="158" y="82" fill="#173452" text-anchor="middle" font-size="13">{{ t.category }}</text>
                 </svg>
                 <span v-if="selected === t.id" class="checked"><Check /></span>
               </span>
@@ -352,10 +352,10 @@ async function submit() {
 </script>
 <style scoped>
 .creator {
-  color-scheme: dark;
-  --accent: #2878ff;
-  --field: #252528;
-  --sub: #a1a1aa;
+  color-scheme: light;
+  --accent: #145ed8;
+  --field: #f1f5fa;
+  --sub: #536b84;
   width: min(448px, 96vw);
   max-width: 96vw;
   max-height: 94dvh;
@@ -363,14 +363,14 @@ async function submit() {
   padding: 0;
   border: none;
   border-radius: 14px;
-  color: #fafafa;
-  background: #18181b;
+  color: #172e48;
+  background: #fff;
   font-size: 14px;
   line-height: 1.5;
-  box-shadow: 0 20px 60px #0005;
+  box-shadow: 0 20px 60px #18395630;
 }
 .creator::backdrop {
-  background: rgba(0, 0, 0, 0.58);
+  background: rgba(18, 41, 72, 0.38);
 }
 .creator * {
   box-sizing: border-box;
@@ -437,27 +437,27 @@ h2 {
   height: 32px;
   border-radius: 9px;
   justify-content: center;
-  color: #d4d4d8;
+  color: #38536d;
 }
 .creator .close {
   margin-left: auto;
   margin-right: -12px;
   align-self: flex-start;
-  color: #999;
+  color: #526980;
 }
 .creator .back,
 .creator button:hover:not(:disabled, :is(.card, .primary, .upload button)) {
-  background: #303035;
+  background: #eaf2fd;
 }
 .creator .ownership {
-  color: #c9c9d2;
+  color: #405973;
   font-size: 12px;
   max-width: 46%;
   margin-left: auto;
 }
 .creator option {
-  background: #232327;
-  color: white;
+  background: #fff;
+  color: #172e48;
 }
 .info {
   padding: 4px 24px 0;
@@ -478,7 +478,7 @@ h2 {
   font-size: 12px;
 }
 .field em {
-  color: #fc4777;
+  color: #b52d45;
   font-style: normal;
   margin-left: 3px;
 }
@@ -491,28 +491,28 @@ h2 {
   background: none !important;
   padding: 0 !important;
   min-height: 24px !important;
-  color: white;
+  color: #172e48;
 }
 .field :deep(.el-select__placeholder),
 .field :deep(.el-select__input) {
-  color: #fafafa !important;
+  color: #172e48 !important;
 }
 .field :deep(.is-transparent) {
   color: var(--sub) !important;
 }
 .field :deep(.chip-menu) {
-  --el-bg-color-overlay: #252528;
-  --el-text-color-regular: #eee;
-  --el-fill-color-light: #3a3a40;
-  --el-border-color-light: #404045;
-  --el-color-primary: #60a5fa;
-  --el-select-option-hover-bg-color: #393941;
+  --el-bg-color-overlay: #f1f5fa;
+  --el-text-color-regular: #304b65;
+  --el-fill-color-light: #eaf2fd;
+  --el-border-color-light: #cedbea;
+  --el-color-primary: #145ed8;
+  --el-select-option-hover-bg-color: #edf5ff;
 }
 .warning {
   position: absolute;
   top: 144px;
   right: 24px;
-  color: #efbb6b;
+  color: #795015;
   font-size: 12px;
 }
 .upload {
@@ -530,15 +530,15 @@ h2 {
   width: 100%;
   height: 100%;
   position: absolute;
-  border: 2px dashed #45454e;
+  border: 2px dashed #aebfd3;
   border-radius: 12px;
   overflow: hidden;
 }
 .creator .upload > button:first-child:hover,
 .creator .drag > button:first-child {
   border-color: var(--accent);
-  color: #fff;
-  background: #2272fa0d;
+  color: #104da7;
+  background: #edf5ff;
 }
 .upload button > * {
   pointer-events: none;
@@ -556,7 +556,8 @@ h2 {
   position: absolute;
   top: 8px;
   right: 8px;
-  background: #0009;
+  background: #183956d9;
+  color: #fff;
 }
 footer {
   padding: 22px 24px;
@@ -577,7 +578,7 @@ footer {
   filter: brightness(1.14);
 }
 footer span {
-  color: #ff8b95;
+  color: #b03046;
   margin-right: auto;
   font-size: 12px;
 }
@@ -602,7 +603,7 @@ footer span {
   height: 32px;
   padding: 0 10px;
   font-size: 13px;
-  color: #d4d4d8;
+  color: #38536d;
   gap: 8px;
 }
 .search label {
@@ -631,26 +632,26 @@ footer span {
   display: flex;
   flex-direction: column;
   text-align: left;
-  border: 1px solid #37373e;
+  border: 1px solid #dbe4ee;
   border-radius: 13px;
   overflow: hidden;
   min-height: 332px;
   padding-bottom: 13px;
 }
 .creator .card:hover {
-  border-color: #777780;
+  border-color: #8aafdb;
 }
 .creator .card[aria-pressed='true'] {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px var(--accent);
-  background: #1b2231;
+  background: #edf5ff;
 }
 .art {
   display: block;
   position: relative;
   width: 100%;
   aspect-ratio: 16/9;
-  background: linear-gradient(135deg, #12253d, #184664);
+  background: linear-gradient(135deg, #eff6ff, #d8edf2);
   overflow: hidden;
   border-radius: 12px;
 }
@@ -659,7 +660,6 @@ footer span {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  filter: brightness(0.89);
 }
 .checked {
   position: absolute;
@@ -683,7 +683,7 @@ footer span {
 }
 .caption > span {
   gap: 4px;
-  color: #589dff;
+  color: #1359bc;
   font-size: 12px;
   flex-shrink: 0;
 }
@@ -700,19 +700,19 @@ footer span {
   font-size: 12px;
   padding: 2px 6px;
   border-radius: 6px;
-  color: #61a2ff;
-  background: #163052;
+  color: #145197;
+  background: #e7f0ff;
 }
 .format,
 .description {
   margin: 0 12px;
   font-size: 13px;
   line-height: 1.6;
-  color: #b1b1ba;
+  color: #536b84;
 }
 .format b {
   font-weight: 500;
-  color: #ededf0;
+  color: #172e48;
 }
 .description {
   margin-top: 4px;
@@ -721,8 +721,8 @@ footer span {
   padding-block: 16px;
 }
 .creator .green {
-  background: #16c782;
-  color: #062516;
+  background: #087e69;
+  color: #fff;
   font-weight: 600;
 }
 .no-results {
@@ -732,7 +732,7 @@ footer span {
   color: var(--sub);
 }
 .creator .no-results button {
-  color: #649fff;
+  color: #145ed8;
   margin-left: 8px;
 }
 @media (max-width: 960px) {

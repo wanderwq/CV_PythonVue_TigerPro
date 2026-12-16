@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="AI Platform">
-<rect width="128" height="128" fill="#FFFFFF"/>
-
-  <rect x="8" y="8" width="112" height="112" rx="27" fill="#172A40"/>
-  <path d="M18 93 38 35H56L76 93H60L56 81H38L34 93ZM41 69H53L47 50Z" fill="#FFFFFF"/>
-  <path d="M81 35H109V47H102V81H109V93H81V81H88V47H81Z" fill="#34D1CF"/>
-
-</svg>

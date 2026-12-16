@@ -1,11 +1,9 @@
-import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
-const STORAGE_KEY = 'tiger-admin-login-theme'
+const STORAGE_KEY = 'platform-login-theme'
 
 /** @type {import('vue').Ref<'dark' | 'light'>} */
-const theme = ref('dark')
-let media
-let mediaHandler
+const theme = ref(readStored() || 'light')
 
 function readStored() {
   try {
@@ -15,14 +13,6 @@ function readStored() {
     /* ignore */
   }
   return null
-}
-
-function systemPrefersDark() {
-  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true
-}
-
-function resolveInitial() {
-  return readStored() || (systemPrefersDark() ? 'dark' : 'light')
 }
 
 export function useLoginTheme() {
@@ -37,21 +27,6 @@ export function useLoginTheme() {
   function toggle() {
     setTheme(isDark.value ? 'light' : 'dark')
   }
-
-  onMounted(() => {
-    theme.value = resolveInitial()
-    media = window.matchMedia?.('(prefers-color-scheme: dark)')
-    if (!media) return
-    mediaHandler = (e) => {
-      if (readStored()) return
-      theme.value = e.matches ? 'dark' : 'light'
-    }
-    media.addEventListener?.('change', mediaHandler)
-  })
-
-  onBeforeUnmount(() => {
-    media?.removeEventListener?.('change', mediaHandler)
-  })
 
   watch(
     theme,

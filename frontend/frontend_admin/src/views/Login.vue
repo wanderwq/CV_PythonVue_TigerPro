@@ -1,14 +1,9 @@
 <template>
   <main class="login-root" :data-theme="theme">
     <section class="identity">
-      <canvas v-point-cloud aria-hidden="true"></canvas>
-      <BrandAssemble :size="logoSize" />
+      <canvas v-point-cloud="theme" aria-hidden="true"></canvas>
       <div>
-        <h1 aria-label="AI Platform">
-          <svg viewBox="167 62 296 64" aria-hidden="true">
-            <image href="/brand-logo.svg?v=ai1" width="480" height="180" />
-          </svg>
-        </h1>
+        <h1>{{ platformName }}</h1>
         <p>模型测试、数据标注与训练平台</p>
       </div>
     </section>
@@ -23,47 +18,38 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from 'vue'
-import BrandAssemble from '../components/BrandAssemble.vue'
 import LoginBox from '../components/LoginBox.vue'
 import { useLoginTheme } from '../composables/useLoginTheme'
 import { vPointCloud } from '../../../shared/pointCloud'
+import { platformName } from '../../../shared/platformBrand'
 
 const { theme, isDark, label:themeLabel, toggle:toggleTheme } = useLoginTheme()
-const logoSize = ref(96)
-function resize() {
-  logoSize.value = window.innerWidth < 800 ? 49 : 104
-}
-onMounted(() => {
-  resize()
-  window.addEventListener('resize', resize)
-})
-onBeforeUnmount(() => window.removeEventListener('resize', resize))
 </script>
 
 <style scoped>
 .login-root {
-  min-height:100dvh; display:grid; grid-template-columns:54% 46%; color:#122942;
+  min-height:100dvh; display:grid; grid-template-columns:54% 46%; color:#122942; background:#fff;
+  --identity-bg:#edf5ff; --identity-text:#172e48; --identity-sub:#46617d;
   --secondary:#536881; --input:#fff; --line:#bfcede; --accent:#105acf;
 }
 .login-root[data-theme=dark] {
   background:#081b2e; color:#f0f6ff;
+  --identity-bg:#082746; --identity-text:#fff; --identity-sub:#d3e6ff;
   --secondary:#b9cadc; --input:#10283f; --line:#39546b; --accent:#59ded6;
 }
-.identity { color:white; position:relative; isolation:isolate; overflow:hidden; display:flex; flex-direction:column;
-  align-items:flex-start; justify-content:center; gap:30px; padding:0 0 23vh 8vw; background:#082746; }
+.identity { color:var(--identity-text); position:relative; isolation:isolate; overflow:hidden; display:flex; flex-direction:column;
+  align-items:flex-start; justify-content:center; padding:0 32px 18vh 8vw; background:var(--identity-bg); }
 canvas { position:absolute; z-index:-1; width:132%; height:54%; bottom:0; right:-14%; mask-image:linear-gradient(transparent,#000 30%); }
-h1 { margin:0; width:clamp(234px,28vw,480px); }
-h1 svg { display:block; width:100%; overflow:hidden; }
-p { margin:18px 0 0; font-size:clamp(16px,1.45vw,23px); letter-spacing:.06em; color:#d3e6ff; }
+h1 { margin:0; font-size:clamp(32px,3.55vw,58px); line-height:1.22; font-weight:700; text-wrap:balance; }
+p { margin:18px 0 0; font-size:clamp(16px,1.45vw,23px); letter-spacing:.06em; color:var(--identity-sub); }
 .auth { position:relative; padding:90px 42px; display:grid; place-items:center; }
 .theme-toggle { position:absolute; right:32px; top:28px; border:none; color:var(--secondary); cursor:pointer; background:none; display:flex; gap:7px; align-items:center; padding:8px; }
 .theme-toggle:hover { color:var(--accent) }
 @media(max-width:799px) {
  .login-root { grid-template-columns:100%; grid-template-rows:clamp(156px,25vh,250px) auto; }
- .identity { padding:0 0 32px; flex-direction:row; align-items:center; gap:14px; }
+ .identity { padding:16px 20px; align-items:center; text-align:center; }
  canvas { height:68%; bottom:-24%; }
- h1 { width:160px; }
+ h1 { font-size:clamp(24px,6.5vw,36px); }
  p { font-size:13px; margin-top:6px; }
  .auth { padding:56px 24px 34px; align-items:start; }
  .theme-toggle { right:16px; top:12px; }

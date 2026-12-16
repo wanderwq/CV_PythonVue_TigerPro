@@ -757,8 +757,8 @@ summary:focus-visible,
 
 .preview-panel {
   border-radius: 11px;
-  background: #091d33;
-  color: #eaf2fa;
+  background: #f0f5fc;
+  color: #172e48;
   overflow: hidden;
 }
 
@@ -770,7 +770,7 @@ summary:focus-visible,
   gap: 8px;
   min-height: 41px;
   padding: 6px 14px;
-  border-bottom: 1px solid #284058;
+  border-bottom: 1px solid #dbe4ee;
   font-size: 13px;
   font-weight: 550;
 }
@@ -779,8 +779,8 @@ summary:focus-visible,
   gap: 6px;
   border-radius: 6px;
   padding: 3px 8px;
-  background: #18334e;
-  color: #ccdded;
+  background: #e0eaf6;
+  color: #38536d;
   font-weight: 500;
   font-size: 12px;
 }
@@ -794,11 +794,11 @@ summary:focus-visible,
 
 .state.active,
 .state.complete {
-  color: #83eee0;
+  color: #087e69;
 }
 
 .state.failed {
-  color: #ffb6ad;
+  color: #ab3b31;
 }
 
 .stage {
@@ -812,7 +812,7 @@ summary:focus-visible,
 }
 
 .stage.is-empty {
-  background: radial-gradient(ellipse at center, #163550 0, transparent 74%), #091d33;
+  background: radial-gradient(ellipse at center, #e0efff 0, transparent 74%), #f0f5fc;
 }
 
 .stage > img,
@@ -830,12 +830,12 @@ summary:focus-visible,
   gap: 8px;
   padding: 16px;
   text-align: center;
-  color: #b9ccdf;
+  color: #536b84;
   font-size: 13px;
 }
 
 .empty-stage strong {
-  color: #f2f7fb;
+  color: #172e48;
   font-weight: 600;
   font-size: 16px;
 }
@@ -847,8 +847,8 @@ summary:focus-visible,
   height: 52px;
   margin-bottom: 4px;
   border-radius: 11px;
-  border: 1px solid #436880;
-  color: #83eee0;
+  border: 1px solid #bfd7e7;
+  color: #087e69;
   font-size: 24px;
 }
 
@@ -857,7 +857,7 @@ summary:focus-visible,
   bottom: 12px;
   padding: 5px 9px;
   border-radius: 6px;
-  background: #10263b;
+  background: #e0ecf9;
   font-size: 12px;
 }
 

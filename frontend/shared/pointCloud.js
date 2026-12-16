@@ -1,5 +1,6 @@
 // A static height field. Only recompute when the visible canvas changes size.
-function render(canvas) {
+function render(canvas, theme) {
+  const dark = theme === 'dark'
   const { clientWidth: w, clientHeight: h } = canvas
   if (!w || !h) return
   const dpr = Math.min(2, window.devicePixelRatio || 1)
@@ -8,7 +9,7 @@ function render(canvas) {
   const ctx = canvas.getContext('2d')
   if (!ctx) return
   ctx.scale(dpr, dpr)
-  ctx.globalCompositeOperation = 'lighter'
+  if (dark) ctx.globalCompositeOperation = 'lighter'
   const { sin, cos, exp, PI } = Math
   const glow = (x, y, radius, color) => {
     const light = ctx.createRadialGradient(x, y, 0, x, y, radius)
@@ -17,8 +18,8 @@ function render(canvas) {
     ctx.fillStyle = light
     ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2)
   }
-  glow(w * .64, h * .48, w * .37, '#00657574')
-  glow(w * .34, h * .78, w * .32, '#0347c14a')
+  glow(w * .64, h * .48, w * .37, dark ? '#00657574' : '#84ced333')
+  glow(w * .34, h * .78, w * .32, dark ? '#0347c14a' : '#83b7f536')
   const height = (u, z) => {
     const crest = exp(-((u - .62 + z * .23) ** 2) * 36)
     return h * (.59 + .52 * z + .105 * sin(u * 13 + 5 * z)
@@ -32,13 +33,15 @@ function render(canvas) {
     const depth = j / rows
     const z = depth ** 1.45 - .43
     const tint = (1 + cos(7 * z)) / 2
-    ctx.fillStyle = `rgb(${Math.floor(23 + 56 * tint)},${Math.floor(105 + 145 * tint)},255)`
+    ctx.fillStyle = dark
+      ? `rgb(${Math.floor(23 + 56 * tint)},${Math.floor(105 + 145 * tint)},255)`
+      : `rgb(${Math.floor(42 - 10 * tint)},${Math.floor(109 + 41 * tint)},${Math.floor(218 - 27 * tint)})`
     for (let i = -cols; i < cols; i++) {
       const x = .62 + i / cols * (1 + z * .65) + z * .16
       if (x <= 0 || x >= 1) continue
       const size = .62 + depth * 1.23
       const y = height(x, z)
-      ctx.globalAlpha = Math.min(1, x * 3.6) * (.24 + .64 * tint) * Math.min(1, depth * 4)
+      ctx.globalAlpha = Math.min(1, x * 3.6) * (.24 + .64 * tint) * Math.min(1, depth * 4) * (dark ? 1 : .58)
       ctx.fillRect(x * w, y, size, size)
       if ((i * 193 + j * 331) % 37 === 0) {
         ctx.globalAlpha *= .6
@@ -49,7 +52,7 @@ function render(canvas) {
   for (const z of [-.3, -.08, .03, .22, .42]) {
     ctx.beginPath()
     for (let x = 0; x <= w; x += 2) ctx.lineTo(x, height(x / w, z))
-    ctx.strokeStyle = z < 0 ? '#52abfe' : '#66fff2'
+    ctx.strokeStyle = dark ? (z < 0 ? '#52abfe' : '#66fff2') : '#4489ba'
     ctx.lineWidth = .8
     ctx.globalAlpha = .42
     ctx.stroke()
@@ -57,27 +60,33 @@ function render(canvas) {
   ctx.globalAlpha = 1
   for (const [u, z] of [[.33, .22], [.55, .03], [.75, -.08], [.89, .42]]) {
     const x = u * w, y = height(u, z)
-    glow(x, y, 18, '#19ddecaa')
-    ctx.fillStyle = '#dfffff'
+    glow(x, y, 18, dark ? '#19ddecaa' : '#51a5cd39')
+    ctx.fillStyle = dark ? '#dfffff' : '#207ca7'
     ctx.beginPath()
     ctx.arc(x, y, 2.4, 0, 2 * PI)
     ctx.fill()
-    ctx.strokeStyle = '#71ffff95'
+    ctx.strokeStyle = dark ? '#71ffff95' : '#398dac71'
     ctx.beginPath()
     ctx.arc(x, y, 6.5, 0, 2 * PI)
     ctx.stroke()
   }
 }
 
-const observers = new WeakMap()
+const canvases = new WeakMap()
 export const vPointCloud = {
-  mounted(canvas) {
-    const observer = new ResizeObserver(() => render(canvas))
-    observers.set(canvas, observer)
-    observer.observe(canvas)
+  mounted(canvas, { value }) {
+    const state = { theme: value, observer: new ResizeObserver(() => render(canvas, state.theme)) }
+    canvases.set(canvas, state)
+    state.observer.observe(canvas)
+  },
+  updated(canvas, { value, oldValue }) {
+    const state = canvases.get(canvas)
+    if (value === oldValue || !state) return
+    state.theme = value
+    render(canvas, value)
   },
   unmounted(canvas) {
-    observers.get(canvas)?.disconnect()
-    observers.delete(canvas)
+    canvases.get(canvas)?.observer.disconnect()
+    canvases.delete(canvas)
   },
 }

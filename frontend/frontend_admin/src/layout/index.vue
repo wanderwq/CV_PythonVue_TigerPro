@@ -6,10 +6,10 @@
       class="aside"
       :class="{ 'aside-resizing': resizing, 'drawer-open': drawer }"
     >
-      <div class="logo" :class="{ 'logo-collapsed': collapse }">
-        <img v-if="collapse" class="logo-icon" src="/brand-icon.svg?v=ai1" alt="AI Platform" />
-        <img v-else class="logo-lockup" src="/brand-logo.svg?v=ai1" alt="AI Platform" />
-      </div>
+      <router-link class="logo" :class="{ 'logo-collapsed': collapse }" to="/index" :aria-label="platformName"
+        :title="collapse ? platformName : undefined">
+        {{ collapse ? '协同' : platformName }}
+      </router-link>
       <el-menu
         :key="collapse ? 'icons' : 'expanded'"
         ref="sideMenu"
@@ -24,8 +24,8 @@
         unique-opened
         router
         background-color="transparent"
-        text-color="#c6d4e6"
-        active-text-color="#fff"
+        text-color="#38536d"
+        active-text-color="#104da7"
         class="side-menu"
       >
         <template v-for="(section, index) in sections" :key="section.name">
@@ -142,6 +142,7 @@ import { logout as logoutApi } from '../api/auth'
 import { resolvePortalUrl } from '../utils/portal'
 import { activeMenuKey, buildNavigation, navigationEntries, searchNavigation } from './navigation'
 import MenuItem from './MenuItem.vue'
+import { platformName } from '../../../shared/platformBrand'
 
 const router = useRouter()
 const store = useUserStore()
@@ -335,8 +336,8 @@ body.aside-resizing-global canvas {
 .aside {
   position: relative;
   container-type: inline-size;
-  background: #091d33;
-  border-right: 1px solid rgba(120, 170, 255, 0.12);
+  background: #fff;
+  border-right: 1px solid #dbe4ee;
   overflow: hidden;
   transition: width 0.28s ease;
   height: 100dvh;
@@ -387,23 +388,20 @@ body.aside-resizing-global canvas {
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 0 18px;
-  border-bottom: 1px solid rgba(120, 170, 255, 0.12);
+  padding: 0 16px;
+  border-bottom: 1px solid #dbe4ee;
+  color: #172e48;
+  text-decoration: none;
+  font-size: 17px;
+  font-weight: 700;
+  white-space: nowrap;
 }
-.logo-icon {
-  width: 34px;
-  height: 34px;
-  display: block;
-}
-.logo-lockup {
-  width: 175px;
-  max-width: 100%;
-  height: auto;
-  display: block;
-}
+.logo:hover { color: #145ed8; }
+.logo:focus-visible { outline-offset: -4px; }
 .logo-collapsed {
-  padding: 0 15px;
+  justify-content: center;
+  padding: 0;
+  font-size: 14px;
 }
 .side-menu {
   border-right: none;
@@ -411,7 +409,7 @@ body.aside-resizing-global canvas {
   overflow-y: auto;
   overflow-x: hidden;
 }
-/* 菜单滚动条：暗色细滚动条，不占布局 */
+/* 菜单滚动条不占布局 */
 .side-menu::-webkit-scrollbar {
   width: 6px;
 }
@@ -432,7 +430,7 @@ body.aside-resizing-global canvas {
   --row-height: clamp(33px, 4.32dvh, 42px);
   --el-menu-item-height: var(--row-height);
   --el-menu-sub-item-height: var(--row-height);
-  --el-menu-hover-bg-color: #173753;
+  --el-menu-hover-bg-color: #edf5ff;
   --el-menu-base-level-padding: 13px;
   --el-menu-level-padding: 12px;
   padding: 7px 9px 6px;
@@ -448,26 +446,26 @@ body.aside-resizing-global canvas {
   gap: 10px;
   font-size: 12px;
   font-weight: 500;
-  color: #96afc7;
+  color: #526c87;
 }
-.section-label::after { content: ''; flex: 1; height: 1px; background: #29435b; }
+.section-label::after { content: ''; flex: 1; height: 1px; background: #dfe8f2; }
 .side-menu :deep(:is(.el-menu-item, .el-sub-menu__title)) {
   border-radius: 7px;
   font-weight: 500;
   min-width: 0;
 }
 .side-menu :deep(.el-icon:not(.el-sub-menu__icon-arrow)) { width: 19px; margin-right: 11px; font-size: 17px; }
-.side-menu :deep(.frequent .el-icon) { color: #65e5d7; }
-.side-menu :deep(.el-sub-menu__icon-arrow) { right: 13px; color: #97b1cc; }
-.side-menu :deep(.el-menu-item.is-active) { background: #16445d; font-weight: 600; }
+.side-menu :deep(.frequent .el-icon) { color: #0d7080; }
+.side-menu :deep(.el-sub-menu__icon-arrow) { right: 13px; color: #627a94; }
+.side-menu :deep(.el-menu-item.is-active) { background: #e4efff; font-weight: 600; }
 .side-menu :deep(.is-active > .el-sub-menu__title),
 .side-menu :deep(.is-opened > .el-sub-menu__title),
-.side-menu :deep(.el-menu-item.is-active .el-icon) { color: #65f0de; }
-.side-menu :deep(.el-sub-menu > .el-menu) { background:#06172a; border-radius: 7px; }
+.side-menu :deep(.el-menu-item.is-active .el-icon) { color: #104da7; }
+.side-menu :deep(.el-sub-menu > .el-menu) { background:#f6f9fd; border-radius: 7px; }
 .side-menu :deep(.el-sub-menu .el-menu-item) { font-size: 13px; font-weight: 400; padding-right: 8px; }
 .side-menu :deep(.el-sub-menu .el-menu-item .el-icon) { font-size: 15px; margin-right: 8px; }
-.side-menu :deep(:is(.el-menu-item, .el-sub-menu__title):hover) { background: #173753; color: #fff; }
-.side-menu :deep(:is(.el-menu-item, .el-sub-menu__title):focus-visible) { outline: 2px solid #53ebdc; outline-offset: -2px; }
+.side-menu :deep(:is(.el-menu-item, .el-sub-menu__title):hover) { background: #edf5ff; color: #104da7; }
+.side-menu :deep(:is(.el-menu-item, .el-sub-menu__title):focus-visible) { outline: 2px solid #145ed8; outline-offset: -2px; }
 .side-menu.el-menu--collapse { width: 100%; }
 .side-menu.el-menu--collapse .section-label { padding: 0 6px; height: 16px; }
 .side-menu.el-menu--collapse :deep(.el-icon) { margin: 0; }
