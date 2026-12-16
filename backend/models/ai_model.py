@@ -34,10 +34,12 @@ class AiModel(db.Model):
 
     @staticmethod
     def _hub_label(url):
-        """从来源 URL 推断下载源：huggingface / modelscope / other。"""
+        """根据来源名称或仓库 URL 生成列表中的来源标识。"""
         if not url:
             return "other"
-        u = url.lower()
+        u = url.strip().lower()
+        if u == "kyeeai":
+            return "kyeeai"
         if "modelscope" in u:
             return "modelscope"
         if "huggingface" in u or "hf.co" in u:

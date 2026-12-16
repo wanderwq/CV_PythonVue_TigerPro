@@ -133,6 +133,7 @@ class Config:
 
     # HuggingFace 访问令牌（拉取私有/受限 gated 模型权重时认证用）
     HF_TOKEN = os.getenv("HF_TOKEN") or os.getenv("HUGGINGFACE_TOKEN")
+    HF_PUBLIC_ENDPOINT = os.getenv("HF_PUBLIC_ENDPOINT", "").strip().rstrip("/")
     # ModelScope（模搭社区）访问令牌（拉取受限模型权重时用）
     MODELSCOPE_TOKEN = os.getenv("MODELSCOPE_TOKEN") or os.getenv("MODELSCOPE_API_TOKEN")
     # Roboflow API Key（拉取 Universe 公开模型权重 / 标注工具）
@@ -146,7 +147,7 @@ class Config:
     CVAT_PASSWORD = os.getenv("CVAT_PASSWORD")
     XANYLABELING_CMD = os.getenv("XANYLABELING_CMD")
 
-    # Ultralytics YOLO CPU 推理后端：auto|torch|openvino（热路径：跟踪/车辆/告警视频）
+    # Ultralytics YOLO 推理后端：auto|torch|openvino|cuda
     YOLO_INFER_BACKEND = (os.getenv("YOLO_INFER_BACKEND") or "auto").strip().lower()
     YOLO_OPENVINO_PRECISION = (os.getenv("YOLO_OPENVINO_PRECISION") or "fp16").strip().lower()
     try:

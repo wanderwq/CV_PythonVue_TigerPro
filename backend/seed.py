@@ -1639,12 +1639,12 @@ def seed_ai_models():
         source_url="https://huggingface.co/openvision/yolo26-n-obb#model.pt",
         description="openvision/yolo26-n-obb 旋转目标检测。车辆 ROI 内可用于车牌定向四点透视（通用权重，需 ROI 约束）。", status="0",
     ))
-    # 数字人合成（Linly-Talker/SadTalker，脚手架：生成需 GPU + SadTalker 运行环境）
+    # 数字人合成（Linly-Talker/SadTalker）
     created |= _ensure_ai_model("linly-talker", dict(
         model_name="Linly-Talker 数字人", category="数字人",
         task="talking-head", library="linly", version="v1",
         source_url="https://huggingface.co/Kedreamix/Linly-Talker",
-        description="人像图 + 驱动音频 → 说话头像视频(SadTalker)。需 GPU 运行环境，当前为脚手架。", status="0",
+        description="上传单人正脸图和语音，使用 SadTalker 生成说话头像视频。需 CUDA 和 SadTalker 运行环境。", status="0",
     ))
     # 文本转语音（MMS-TTS / VITS，transformers 原生 pipeline，CPU 直接可用）
     created |= _ensure_ai_model("mms-tts-eng", dict(

@@ -154,8 +154,9 @@ def tool_label_dir(dataset_dir: Path, tool: str) -> Path:
 
 def tool_stats(dataset_dir: Path, tool: str) -> dict[str, Any]:
     raw_dir = dataset_dir / "raw"
-    ensure_annotation_dirs(raw_dir)
-    samples = list_annotation_samples(raw_dir)
+    if tool == TOOL_WEB:
+        return {**annotation_stats(raw_dir), "labelDir": "raw/labels"}
+    samples = list_annotation_samples(raw_dir, include_splits=False)
     total = len(samples)
     lbl_dir = tool_label_dir(dataset_dir, tool)
     annotated = 0

@@ -50,7 +50,7 @@ PLATFORM_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "get_offshore_fire_assets",
-        "description": "查询海上平台烟火安防模块本地已部署的6个轻量化检测模型（F1-F6）与6段测试视频清单及基准指标",
+        "description": "查询海上平台烟火安防模块本地烟火检测模型与测试视频清单及基准指标",
         "execution_mode": "sync",
         "read_only": True,
         "parameters": {
@@ -69,11 +69,15 @@ PLATFORM_TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "video_key": {
                     "type": "string",
-                    "description": "测试视频标识，可选 pos_factory_fire（工厂火灾）、pos_fire_01（早期明火）、pos_fire_02（强火焰）、neg_workstation（中控室）、neg_crowd（人群）、neg_outdoor_road（室外强光）",
+                    "description": "请先查询可用视频。示例有 sea_flare（受控火炬）、sea_fog（海岸雾）、sea_glitter（水面闪光）、sea_sunset（落日强光）和 furg_car2（车辆起火）",
+                },
+                "start_sec": {
+                    "type": "integer",
+                    "description": "可选，原片起点秒数。只能从该视频的 sampleStarts 选择，默认使用第一个起点。",
                 },
                 "model_code": {
                     "type": "string",
-                    "description": "模型编号，可选 F4（推荐YOLO11s-Fire）、F5（低误报YOLO26s-FS）、F6（极速ONNX）、F2、F1、F3",
+                    "description": "模型编号，默认 F5，F7 与 F8 供对比，其他请先查询可用模型",
                 },
                 "fog_beta": {
                     "type": "number",
@@ -100,7 +104,7 @@ PLATFORM_TOOLS: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "复核结论：confirm_fire（确认真实火险）或 false_alarm（标记误报并回灌）",
                 },
-                "model_code": {"type": "string", "description": "模型编号，如 F4"},
+                "model_code": {"type": "string", "description": "模型编号，如 F5"},
                 "video_name": {"type": "string", "description": "告警来源场景或视频名称"},
                 "cusum_h": {"type": "number", "description": "当前 CW-CUSUM 阈值 h*，默认 5.5"},
                 "note": {"type": "string", "description": "值班员备注"},
@@ -201,27 +205,30 @@ def execute_platform_tool(name: str, raw_arguments: str | dict[str, Any]) -> dic
                 for m in assets["models"]
             ],
             "videos": [
-                {"key": v["key"], "name": v["name"], "category": v["category"], "ready": v["exists"]}
+                {"key": v["key"], "name": v["name"], "category": v["category"],
+                 "sampleStarts": v.get("sampleStarts", [0]), "ready": v["exists"]}
                 for v in assets["videos"]
             ],
         }
     elif name == "run_offshore_fire_check":
-        video_key = str(args.get("video_key") or "pos_factory_fire")
-        model_code = str(args.get("model_code") or "F4")
-        fog_beta = float(args.get("fog_beta") if args.get("fog_beta") is not None else 0.8)
+        video_key = str(args.get("video_key") or of_svc.DEFAULT_VIDEO)
+        model_code = str(args.get("model_code") or of_svc.DEFAULT_MODEL)
+        fog_beta = float(args.get("fog_beta") if args.get("fog_beta") is not None else 0.0)
         clahe_mode = str(args.get("clahe_mode") or "auto")
         out = of_svc.run_three_zone_analysis(
             video_key=video_key,
             model_code=model_code,
             fog_beta=fog_beta,
             clahe_mode=clahe_mode,
-            max_frames=12,
+            start_sec=args.get("start_sec"),
+            max_frames=40 if video_key.startswith("sea_") else 12,
         )
         res = {
             "summary": out["summary"],
             "conclusion": (
                 f"检测到 {out['summary']['cusumAlarms']} 次 CW-CUSUM 火险告警（首报 {out['summary']['firstCusumSec']} 秒），"
-                f"对比传统二值3帧触发 {out['summary']['binaryAlarms']} 次，纯CPU中位推理 {out['summary']['medianInferMs']} 毫秒，"
+                f"另有 {out['summary']['reviewCount']} 次疑似干扰待复核，后续升级 {out['summary']['escalations']} 次。"
+                f"对比传统二值3帧触发 {out['summary']['binaryAlarms']} 次，{out['summary']['device']} 中位推理 {out['summary']['medianInferMs']} 毫秒，"
                 f"海事VSAT窄带回传速率 {out['summary']['estimatedKbps']} kbps（预算20 kbps以内）。"
             ),
         }
@@ -235,7 +242,7 @@ def execute_platform_tool(name: str, raw_arguments: str | dict[str, Any]) -> dic
     elif name == "record_offshore_alarm_feedback":
         entry = of_svc.record_operator_feedback(
             verdict=str(args.get("verdict") or "confirm_fire"),
-            model_code=str(args.get("model_code") or "F4"),
+            model_code=str(args.get("model_code") or of_svc.DEFAULT_MODEL),
             video_name=str(args.get("video_name") or "海上平台实时语音复核"),
             cusum_h=float(args.get("cusum_h") if args.get("cusum_h") is not None else 5.5),
             note=str(args.get("note") or "由 MOSS-Live 语音指挥官提交"),

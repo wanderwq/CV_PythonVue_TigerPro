@@ -2,6 +2,8 @@
 """Offshore Platform 3-Zone Fire/Smoke Monitoring API (/api/ai/offshore-fire)."""
 from __future__ import annotations
 
+import json
+
 from flask import Blueprint, jsonify, request, send_file
 
 from security import permission_required
@@ -39,7 +41,7 @@ def _as_bool(val, default: bool = True) -> bool:
 @offshore_fire_bp.get("/assets")
 @permission_required("ai:model:query")
 def assets():
-    """List local models (F1-F6), staged offshore test videos, risk presets & benchmark."""
+    """List local models, staged offshore test videos, risk presets & benchmark."""
     return jsonify(code=0, message="ok", data=engine.list_assets())
 
 
@@ -51,7 +53,8 @@ def stream_video(video_key: str):
         vpath = engine.resolve_video_path(video_key)
     except engine.OffshoreFireError as exc:
         return jsonify(code=404, message=str(exc)), 404
-    return send_file(str(vpath), mimetype="video/mp4", conditional=True)
+    mime = "video/webm" if vpath.suffix.lower() == ".webm" else "video/mp4"
+    return send_file(str(vpath), mimetype=mime, conditional=True)
 
 
 @offshore_fire_bp.post("/preview-degradation")
@@ -59,14 +62,15 @@ def stream_video(video_key: str):
 def preview_degradation():
     """Instant single-frame comparison: Clean vs Degraded vs LAB-CLAHE Enhanced."""
     body = request.get_json(silent=True) or {}
-    video_key = (body.get("videoKey") or "pos_factory_fire").strip()
-    model_code = (body.get("modelCode") or "F4").strip()
+    video_key = (body.get("videoKey") or engine.DEFAULT_VIDEO).strip()
+    model_code = (body.get("modelCode") or engine.DEFAULT_MODEL).strip()
     try:
         data = engine.preview_degradation(
             video_key=video_key,
             model_code=model_code,
+            start_sec=body.get("startSec"),
             frame_ratio=_as_float(body.get("frameRatio"), 0.35),
-            fog_beta=_as_float(body.get("fogBeta"), 0.8),
+            fog_beta=_as_float(body.get("fogBeta"), 0.0),
             blur_sigma=_as_float(body.get("blurSigma"), 0.0),
             low_gamma=_as_float(body.get("lowGamma"), 1.0),
             conf_op=_as_float(body.get("confOp"), 0.35),
@@ -92,16 +96,25 @@ def analyze():
         video_bytes = None
         video_filename = None
 
-    video_key = (src.get("videoKey") or "").strip() or None
-    model_code = (src.get("modelCode") or "F4").strip()
+    video_key = (src.get("videoKey") or engine.DEFAULT_VIDEO).strip() or None
+    model_code = (src.get("modelCode") or engine.DEFAULT_MODEL).strip()
     clahe_mode = (src.get("claheMode") or "auto").strip().lower()
     if clahe_mode not in ("auto", "always", "off"):
         clahe_mode = "auto"
 
     try:
+        zone = src.get("flareZone")
+        if isinstance(zone, str):
+            try:
+                zone = json.loads(zone)
+            except ValueError:
+                raise engine.OffshoreFireError("火炬区域格式无效") from None
         data = engine.run_three_zone_analysis(
+            enable_scene_review=_as_bool(src.get("enableSceneReview"), True),
+            flare_zone=zone,
             video_key=video_key,
             video_bytes=video_bytes,
+            start_sec=src.get("startSec"),
             video_filename=video_filename,
             model_code=model_code,
             fog_beta=_as_float(src.get("fogBeta"), 0.0),
@@ -132,7 +145,7 @@ def feedback():
     try:
         entry = engine.record_operator_feedback(
             verdict=(body.get("verdict") or "").strip(),
-            model_code=(body.get("modelCode") or "F4").strip(),
+            model_code=(body.get("modelCode") or engine.DEFAULT_MODEL).strip(),
             video_name=(body.get("videoName") or "").strip(),
             cusum_h=_as_float(body.get("cusumH"), 5.5),
             note=str(body.get("note") or ""),

@@ -78,7 +78,9 @@ class PoseFrameEstimator:
         ok, encoded = cv2.imencode(".jpg", frame)
         if not ok:
             raise ValueError("failed to encode video frame")
-        raw = encoded.tobytes()
+        return self.infer_jpeg(encoded.tobytes())
+
+    def infer_jpeg(self, raw):
         if self.library == "rtmlib":
             from inference import estimate_pose_rtmlib
             payload = estimate_pose_rtmlib(

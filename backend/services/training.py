@@ -61,6 +61,15 @@ def _clamp_float(raw, lo: float, hi: float, default: float) -> float:
     return max(lo, min(hi, value))
 
 
+def training_workers(value, device):
+    if str(device).lower() == "cpu":
+        return 0
+    try:
+        return max(0, min(16, int(value))) if value is not None else 8
+    except (ValueError, TypeError, OverflowError):
+        return 8
+
+
 def normalize_train_hyperparams(data: dict | None) -> dict:
     """Normalize / whitelist job hyperparams from API JSON (incl. aug + enhanced mode)."""
     data = data or {}
@@ -98,6 +107,7 @@ def normalize_train_hyperparams(data: dict | None) -> dict:
         "batch": batch,
         "imgsz": imgsz,
         "device": device,
+        "workers": training_workers(data.get("workers"), device),
         "patience": patience,
         "enhancedAug": enhanced,
     }
@@ -1749,6 +1759,31 @@ def _update_job_metrics(job, save_dir):
                 break
 
 
+def resume_checkpoint(job, upload_root):
+    """只允许读取该任务自己的 last.pt，不接受客户端传入权重路径。"""
+    run = Path(upload_root) / "training" / "runs" / str(job.id) / f"train_{job.id}"
+    last = run / "weights" / "last.pt"
+    if not last.is_file() or not last.stat().st_size:
+        raise ValueError("该任务没有可用的 last.pt 断点")
+    epoch = int(parse_results_csv(run / "results.csv").get("epoch", 0))
+    if not 0 < epoch < job.total_epochs:
+        raise ValueError("没有可续训的完整轮次，请检查训练历史")
+    return last, epoch
+
+
+def validate_resume_state(ckpt, epoch, yaml_abs, save_dir, epochs):
+    """Ultralytics 对缺少优化器的权重可能回退到新训练，必须先拦截。"""
+    if not ckpt or ckpt.get("epoch", -1) + 1 != epoch:
+        raise ValueError("断点轮次与训练历史不一致，已阻止从头训练")
+    if not (ckpt.get("optimizer") or {}).get("state") or ckpt.get("ema") is None:
+        raise ValueError("断点缺少优化器或 EMA 状态，已阻止从头训练")
+    args = ckpt.get("train_args") or {}
+    if (Path(args.get("data") or "").resolve() != yaml_abs.resolve()
+            or Path(args.get("save_dir") or "").resolve() != save_dir.resolve()
+            or args.get("epochs") != epochs):
+        raise ValueError("断点数据集、训练目录或总轮数不匹配，已停止续训")
+
+
 def run_training_worker(app, job_id):
     """后台训练线程。"""
     with app.app_context():
@@ -1788,6 +1823,8 @@ def run_training_worker(app, job_id):
         batch = int(hp.get("batch", 8))
         imgsz = int(hp.get("imgsz", 640))
         device = str(hp.get("device", "cpu"))
+        workers = training_workers(hp.get("workers"), device)
+        resume_epoch = int(hp.get("resumeEpoch") or 0)
         patience = int(hp.get("patience", 20))
         aug_kwargs = train_aug_kwargs_from_hp(hp)
 
@@ -1814,19 +1851,6 @@ def run_training_worker(app, job_id):
             j.error_message = reason
             db.session.commit()
 
-        def _stop_trainer(trainer, reason="收到取消请求，正在停止…"):
-            try:
-                trainer.stop = True
-            except Exception:  # noqa: BLE001
-                pass
-            try:
-                # 部分版本用此属性
-                if hasattr(trainer, "stopper"):
-                    trainer.stopper.possible_stop = True
-            except Exception:  # noqa: BLE001
-                pass
-            _log(reason)
-
         # 仅清理「上一轮残留」标志；若此刻已取消则退出
         if is_cancelled(job_id, upload_root):
             _mark_cancelled()
@@ -1837,13 +1861,13 @@ def run_training_worker(app, job_id):
 
         job.status = "running"
         job.total_epochs = epochs
-        job.current_epoch = 0
-        job.progress = 0
+        job.current_epoch = resume_epoch
+        job.progress = min(99, int(resume_epoch / max(epochs, 1) * 100))
         job.error_message = None
         job.log_dir = str(runs_root.relative_to(upload_root)).replace("\\", "/")
         db.session.commit()
 
-        _log(f"训练开始: job={job_id} base={job.base_model} epochs={epochs} batch={batch} imgsz={imgsz} device={device}")
+        _log(f"训练开始: job={job_id} base={job.base_model} epochs={epochs} batch={batch} imgsz={imgsz} device={device} workers={workers} resumeEpoch={resume_epoch}")
         if aug_kwargs:
             _log(f"数据增强: enhanced={bool(hp.get('enhancedAug'))} {aug_kwargs}")
         _log(f"data.yaml: {ds.yaml_path}")
@@ -1859,16 +1883,22 @@ def run_training_worker(app, job_id):
                 except Exception:  # noqa: BLE001
                     pass
             if is_cancelled(job_id, upload_root):
-                _stop_trainer(trainer, f"收到取消请求（{where}），正在停止…")
-                return True
-            return False
+                # trainer.stop 会保存未跑完的一轮并在 final_eval 中清除优化器。
+                # 在回调处退出，由外层取消分支清理，保留上一完整轮的权重与 CSV。
+                _log(f"收到取消请求（{where}），保留最后完整轮次")
+                raise InterruptedError("用户取消训练")
 
         def on_train_batch_end(trainer):
             _check_stop(trainer, "batch")
 
-        def on_train_epoch_end(trainer):
-            if _check_stop(trainer, "epoch"):
-                return
+        def on_train_start(trainer):
+            if resume_epoch and (not trainer.resume or trainer.start_epoch != resume_epoch
+                                 or Path(trainer.save_dir).resolve() != (runs_root / run_name).resolve()):
+                raise RuntimeError("续训起始轮次或输出目录异常，已阻止训练")
+            _log(f"实际起始轮次={trainer.start_epoch + 1}/{trainer.epochs} "
+                 f"workers={trainer.train_loader.num_workers} device={trainer.device}")
+
+        def on_model_save(trainer):
             with app.app_context():
                 j = TrainingJob.query.get(job_id)
                 if j is None:
@@ -1894,7 +1924,13 @@ def run_training_worker(app, job_id):
                 return
 
             try:
-                base_resolved = resolve_base_model(job.base_model or "yolo11n.pt", upload_root)
+                if resume_epoch:
+                    checkpoint, completed = resume_checkpoint(job, upload_root)
+                    if completed != resume_epoch:
+                        raise ValueError("排队后断点轮次发生变化，已停止续训")
+                    base_resolved = str(checkpoint)
+                else:
+                    base_resolved = resolve_base_model(job.base_model or "yolo11n.pt", upload_root)
             except ValueError as e:
                 job.status = "failed"
                 job.error_message = str(e)
@@ -1909,8 +1945,12 @@ def run_training_worker(app, job_id):
 
             _log(f"加载基座: {base_resolved}")
             model = YOLO(base_resolved)
+            if resume_epoch:
+                validate_resume_state(model.ckpt, resume_epoch, yaml_abs, runs_root / run_name, epochs)
+                _log(f"断点验证通过，已完成 {resume_epoch} 轮，从第 {resume_epoch + 1} 轮继续")
+            model.add_callback("on_train_start", on_train_start)
             model.add_callback("on_train_batch_end", on_train_batch_end)
-            model.add_callback("on_train_epoch_end", on_train_epoch_end)
+            model.add_callback("on_model_save", on_model_save)
             model.add_callback("on_fit_epoch_end", on_fit_epoch_end)
 
             if is_cancelled(job_id, upload_root):
@@ -1927,7 +1967,8 @@ def run_training_worker(app, job_id):
                 project=str(runs_root),
                 name=run_name,
                 patience=patience,
-                workers=0,
+                workers=workers,
+                resume=base_resolved if resume_epoch else False,
                 exist_ok=True,
                 verbose=True,
                 **aug_kwargs,
@@ -1952,7 +1993,7 @@ def run_training_worker(app, job_id):
                     job.output_weight_path = str(out_pt.relative_to(upload_root)).replace("\\", "/")
                     job.status = "done"
                     job.progress = 100
-                    job.current_epoch = epochs
+                    job.current_epoch = int(parse_results_csv(save_dir / "results.csv").get("epoch", epochs))
                     _update_job_metrics(job, save_dir)
                     _log(f"训练完成，best.pt 已保存: {job.output_weight_path}")
                 else:
@@ -2131,6 +2172,10 @@ def deploy_to_ai_model(app, job, model_name, model_key, category, description=""
     )
     db.session.add(m)
     db.session.flush()
+    # Snapshot once. Edits to a deployed model must not change its source job.
+    from services import image_detection
+    if image_detection.defaults_for(m) is not None:
+        image_detection.save(upload_root, m, image_detection.load(upload_root, job))
     job.output_model_id = m.id
     db.session.commit()
     return m

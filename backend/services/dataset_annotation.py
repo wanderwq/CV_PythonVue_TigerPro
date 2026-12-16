@@ -99,9 +99,32 @@ def _resolve_image(stem: str, img_dir: Path) -> Path | None:
     return None
 
 
-def list_annotation_samples(raw_dir: Path) -> list[dict]:
-    """列出可标注样本及是否已标注。"""
-    img_dir, lbl_dir = ensure_annotation_dirs(raw_dir)
+_SPLITS = {"train": "训练", "val": "验证", "test": "测试"}
+
+
+def _sample_location(raw_dir: Path, stem: str) -> tuple[Path, Path, str]:
+    """分组样本使用 split:stem 作为单段路由参数，保留原扁平样本名。"""
+    if not stem or ".." in stem or "/" in stem or "\\" in stem:
+        raise ValueError("非法样本名")
+    images, labels = ensure_annotation_dirs(raw_dir)
+    split, sep, name = stem.partition(":")
+    if sep and name and split in _SPLITS and (images / split).is_dir():
+        return images / split, labels / split, name
+    return images, labels, stem
+
+
+def list_annotation_samples(raw_dir: Path, *, include_splits: bool = True) -> list[dict]:
+    """内置标注同时支持扁平样本和 YOLO 原生分组目录。"""
+    images, labels = ensure_annotation_dirs(raw_dir)
+    samples = _list_samples(images, labels, "")
+    if include_splits:
+        for split in _SPLITS:
+            if (images / split).is_dir():
+                samples.extend(_list_samples(images / split, labels / split, split))
+    return samples
+
+
+def _list_samples(img_dir: Path, lbl_dir: Path, split: str) -> list[dict]:
     samples = []
     for img in sorted(img_dir.iterdir()):
         if not img.is_file() or img.suffix.lower() not in IMG_EXTENSIONS:
@@ -116,8 +139,9 @@ def list_annotation_samples(raw_dir: Path) -> list[dict]:
             except OSError:
                 box_count = 0
         samples.append({
-            "stem": stem,
-            "name": img.name,
+            "stem": f"{split}:{stem}" if split else stem,
+            "name": f"{_SPLITS[split]}/{img.name}" if split else img.name,
+            "split": split,
             "annotated": lbl.is_file() and box_count > 0,
             "boxCount": box_count,
             "size": img.stat().st_size,
@@ -197,9 +221,7 @@ def write_yolo_labels(lbl_path: Path, boxes: list[dict], class_names: list[str])
 
 
 def get_sample_image_path(raw_dir: Path, stem: str) -> Path:
-    img_dir, _ = ensure_annotation_dirs(raw_dir)
-    if ".." in stem or "/" in stem or "\\" in stem:
-        raise ValueError("非法样本名")
+    img_dir, _, stem = _sample_location(raw_dir, stem)
     img = _resolve_image(stem, img_dir)
     if img is None:
         raise FileNotFoundError(f"图片不存在: {stem}")
@@ -207,7 +229,5 @@ def get_sample_image_path(raw_dir: Path, stem: str) -> Path:
 
 
 def get_sample_label_path(raw_dir: Path, stem: str) -> Path:
-    _, lbl_dir = ensure_annotation_dirs(raw_dir)
-    if ".." in stem or "/" in stem or "\\" in stem:
-        raise ValueError("非法样本名")
+    _, lbl_dir, stem = _sample_location(raw_dir, stem)
     return lbl_dir / f"{stem}.txt"

@@ -245,9 +245,18 @@ def create_session():
             camera = Camera.query.get(camera_id) if camera_id else None
             if camera is None or camera.status != "0":
                 raise SessionError("enabled managed camera not found")
-            from services.camera_stream import _resolve_source
+            from functools import partial
+            from services.camera_stream import _resolve_source, ensure_shared_hub
             source = _resolve_source(camera, current_app.config["UPLOAD_FOLDER"])
-            session = _session_manager.create_network(owner_id, source, estimator, config)
+            # Capture ORM values on the request thread so the background task
+            # shares exactly the same feed as the preview and monitoring wall.
+            hub_factory = None
+            if camera.source_type == "rtsp":
+                hub_factory = partial(ensure_shared_hub, camera.id, camera.source_type,
+                                      source, camera.resolution, camera.fps)
+            session = _session_manager.create_network(
+                owner_id, source, estimator, config, hub_factory=hub_factory,
+            )
     except (ValueError, SessionError) as exc:
         return jsonify(code=400, message=str(exc)), 400
     return jsonify(code=0, data=session.public_snapshot())
@@ -310,4 +319,7 @@ def stream_session(session_id):
         frames = _session_manager.mjpeg(session_id, str(get_jwt_identity()))
     except SessionError as exc:
         return jsonify(code=404, message=str(exc)), 404
-    return Response(frames, mimetype="multipart/x-mixed-replace; boundary=frame")
+    return Response(frames, mimetype="multipart/x-mixed-replace; boundary=frame", headers={
+        "Cache-Control": "no-store, no-transform",
+        "X-Accel-Buffering": "no",
+    })

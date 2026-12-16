@@ -10,6 +10,7 @@ from werkzeug.utils import secure_filename
 
 from extensions import db
 from models.training import TrainingDataset, TrainingJob
+from services import image_detection
 from security import permission_required
 from services.training import (
     build_yolo_dataset,
@@ -33,6 +34,8 @@ from services.training import (
     list_base_models,
     badminton_deploy_defaults,
     normalize_train_hyperparams,
+    resume_checkpoint,
+    training_workers,
 )
 from services.dataset_annotation import (
     ensure_annotation_dirs,
@@ -937,10 +940,43 @@ def create_job():
     return jsonify(code=0, message="创建成功", data=job.to_dict())
 
 
+@training_bp.post("/jobs/<int:jid>/resume")
+@permission_required("ai:training:edit")
+def resume_job(jid):
+    job = TrainingJob.query.filter_by(id=jid).with_for_update().first_or_404()
+    if job.status not in ("cancelled", "failed"):
+        return jsonify(code=400, message="仅已取消或失败的任务可续训"), 400
+    active = admin_jobs.state(job.worker_job_id) if job.worker_job_id else None
+    if active and active["status"] in ("queued", "running"):
+        return jsonify(code=409, message="原训练进程尚未退出，请稍后再试"), 409
+    if not job.dataset or job.dataset.status != "ready" or not job.dataset.yaml_path:
+        return jsonify(code=400, message="原数据集未就绪"), 400
+    try:
+        checkpoint, epoch = resume_checkpoint(job, _upload_root())
+    except (ValueError, OSError) as exc:
+        return jsonify(code=400, message=str(exc)), 400
+    yaml_path = _upload_root() / job.dataset.yaml_path
+    if not yaml_path.is_file() or yaml_path.stat().st_mtime_ns > checkpoint.stat().st_mtime_ns:
+        return jsonify(code=400, message="原数据集已重新构建或不存在，不能直接续训"), 400
+    data = request.get_json(silent=True) or {}
+    hp = job.hyperparams_dict()
+    hp["workers"] = training_workers(data.get("workers", 8), hp.get("device", "cpu"))
+    hp["resumeEpoch"] = epoch
+    job.set_hyperparams(hp)
+    job.current_epoch = epoch
+    job.progress = min(99, int(epoch * 100 / job.total_epochs))
+    job.status = "pending"
+    job.error_message = None
+    clear_cancel(jid, _upload_root())
+    job.worker_job_id = admin_jobs.enqueue("admin:training-run", args=[jid])
+    db.session.commit()
+    return jsonify(code=0, message=f"已提交续训，从第 {epoch + 1} 轮继续", data=job.to_dict(detail=True))
+
+
 @training_bp.post("/jobs/<int:jid>/start")
 @permission_required("ai:training:edit")
 def start_job(jid):
-    job = TrainingJob.query.get_or_404(jid)
+    job = TrainingJob.query.filter_by(id=jid).with_for_update().first_or_404()
     active = admin_jobs.state(job.worker_job_id) if job.worker_job_id else None
     if active and active["status"] in ("queued", "running"):
         return jsonify(code=400, message="任务已在队列或正在训练中"), 400
@@ -948,6 +984,10 @@ def start_job(jid):
         return jsonify(code=400, message="任务正在训练中"), 400
     if job.status == "done":
         return jsonify(code=400, message="任务已完成，请新建任务"), 400
+    if job.current_epoch or job.hyperparams_dict().get("resumeEpoch"):
+        return jsonify(code=400, message="已有训练进度，请使用断点续训，避免覆盖原权重"), 400
+    if job.status not in ("pending", "failed", "cancelled"):
+        return jsonify(code=400, message="任务暂时不能启动"), 400
 
     job.status = "pending"
     job.error_message = None
@@ -1070,6 +1110,18 @@ def validate_progress(jid):
     })
 
 
+@training_bp.get("/jobs/<int:jid>/image-settings")
+@permission_required("ai:training:query")
+def job_image_settings(jid):
+    return image_detection.settings_response(TrainingJob.query.get_or_404(jid))
+
+
+@training_bp.put("/jobs/<int:jid>/image-settings")
+@permission_required("ai:training:edit")
+def save_job_image_settings(jid):
+    return image_detection.settings_response(TrainingJob.query.get_or_404(jid), update=True)
+
+
 @training_bp.post("/jobs/<int:jid>/test")
 @permission_required("ai:training:query")
 def test_job(jid):
@@ -1079,10 +1131,15 @@ def test_job(jid):
     file = request.files.get("image")
     if not file or not file.filename:
         return jsonify(code=400, message="请上传测试图片"), 400
-    conf = float(request.form.get("conf") or 0.25)
     weight_abs = _upload_root() / job.output_weight_path
     try:
-        data = test_predict(weight_abs, file.read(), conf=conf)
+        options = image_detection.for_request(_upload_root(), job, request.form)
+        if options["mode"] == "smart":
+            data = image_detection.smart_predict(weight_abs, file.read(), options)
+        else:
+            data = test_predict(weight_abs, file.read(), conf=options["confidence"])
+    except ValueError as e:
+        return jsonify(code=400, message=str(e)), 400
     except Exception as e:  # noqa: BLE001
         return jsonify(code=500, message=f"测试失败：{e}"), 500
     return jsonify(code=0, message="测试完成", data=data)

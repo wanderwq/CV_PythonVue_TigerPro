@@ -4,8 +4,8 @@
 Implements the complete methodology from the SCI-grade offshore platform paper:
   - Zone 1 (Ex-d Hazardous Area): Video ingestion + Koschmieder sea-fog / PSF oil-film blur /
     Gamma low-light physical degradation simulation & optical quality assessment.
-  - Zone 2 (Explosion-Proof Edge Node, Pure CPU): Degradation-gated LAB-CLAHE restoration +
-    6 heterogeneous local YOLO fire/smoke detectors (F1-F6) + Risk-Calibrated Confidence-Weighted
+  - Zone 2 (Explosion-Proof Edge Node, CUDA/CPU): Degradation-gated LAB-CLAHE restoration +
+    Local YOLO fire/smoke detectors + Risk-Calibrated Confidence-Weighted
     CUSUM (CW-CUSUM) vs Binary N-Frame comparison + Spatio-Temporal Dynamic Persistence Filter.
   - Zone 3 (CCR / ROC Narrowband Telemetry Loop): Compact event-only VSAT packet generation
     (<20 kbps) + operator verification & hard-negative feedback persistence.
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import math
 import os
 import threading
@@ -25,6 +26,8 @@ from typing import Any
 import cv2
 import numpy as np
 
+from .offshore_review import REASONS, SceneReview
+
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
 UPLOADS_DIR = BACKEND_ROOT / "uploads"
 MODELS_ROOT = UPLOADS_DIR / "models"
@@ -33,6 +36,8 @@ VIDEOS_ROOT = OFFSHORE_DIR / "videos"
 BENCHMARK_JSON = OFFSHORE_DIR / "benchmark_results.json"
 FEEDBACK_JSON = OFFSHORE_DIR / "feedback_log.json"
 
+DEFAULT_MODEL = "F5"
+DEFAULT_VIDEO = "furg_car2"
 FIRE_KEYWORDS = ("fire", "smoke", "flame")
 
 # Default Laplace-smoothed 10-bin log-likelihood ratio table calibrated on F4 (YOLO11s-Fire)
@@ -43,6 +48,38 @@ DEFAULT_LLR_BINS = [
 
 OFFSHORE_MODELS: list[dict[str, Any]] = [
     {
+        "code": DEFAULT_MODEL,
+        "name": "YOLO26s-FS",
+        "label": "F5 · YOLO26s-FS（默认）",
+        "format": "PyTorch",
+        "domain": "专用烟火",
+        "relPath": "fire-smoke-detection/best.pt",
+        "fallbackPath": "SalahALHaismawi-yolov26-fire-detection/best.pt",
+        "recommended": True,
+        "notes": "复用模型库的烟火检测权重，输入尺寸 640。建议先用原始画面测试。",
+    },
+    {
+        "code": "F7",
+        "name": "Firewatch YOLO11s",
+        "label": "F7 · Firewatch YOLO11s（对比）",
+        "format": "ONNX",
+        "domain": "专用烟火",
+        "relPath": "offshore-firewatch/firewatch-yolo11s.onnx",
+        "recommended": False,
+        "notes": "Firewatch v0.1.0，输入尺寸 640，识别烟雾和火焰。供对比测试。",
+    },
+    {
+        "code": "F8",
+        "name": "Oralmanke YOLO11s",
+        "label": "F8 · Oralmanke YOLO11s（对比）",
+        "format": "ONNX",
+        "domain": "专用烟火",
+        "relPath": "offshore-oralmanke/best.onnx",
+        "imgsz": 960,
+        "recommended": False,
+        "notes": "Oralmanke，输入尺寸 960，识别烟雾和火焰。供对比测试。",
+    },
+    {
         "code": "F4",
         "name": "YOLO11s-Fire",
         "label": "F4 · YOLO11s-Fire（推荐高精度）",
@@ -51,16 +88,6 @@ OFFSHORE_MODELS: list[dict[str, Any]] = [
         "relPath": "leeyunjai-yolo11-firedetect/firedetect-11s.pt",
         "recommended": True,
         "notes": "基准综合最优（F1=90.5%，AUC=0.9683，纯CPU约4.8帧/s），配合LAB-CLAHE可完全恢复海雾召回率。",
-    },
-    {
-        "code": "F5",
-        "name": "YOLO26s-FS",
-        "label": "F5 · YOLO26s-FS（低误报均衡）",
-        "format": "PyTorch",
-        "domain": "专用烟火",
-        "relPath": "SalahALHaismawi-yolov26-fire-detection/best.pt",
-        "recommended": True,
-        "notes": "负样本误报率极低（0.8%，纯CPU约5.5帧/s），对海雾与暗光具备天然鲁棒性。",
     },
     {
         "code": "F6",
@@ -104,7 +131,69 @@ OFFSHORE_MODELS: list[dict[str, Any]] = [
     },
 ]
 
+# FURG Fire Dataset (CC0). Labels indicate flame annotations, not offshore provenance.
 OFFSHORE_VIDEOS: list[dict[str, Any]] = [
+    {"key": DEFAULT_VIDEO, "name": "FURG · 车辆起火", "filename": "car2.mp4",
+     "category": "positive", "scene": "车辆起火（有火焰标注）"},
+    {"key": "furg_house6", "name": "FURG · 房屋起火", "filename": "house6.mp4",
+     "category": "positive", "scene": "房屋起火（有火焰标注）"},
+    {"key": "furg_night", "name": "FURG · 夜间火焰", "filename": "hand_held_batteries_night.mp4",
+     "category": "positive", "scene": "夜间手持拍摄（有火焰标注）"},
+    {"key": "furg_coolerbot", "name": "FURG · CoolerBot", "filename": "coolerbot.mp4",
+     "category": "negative", "scene": "移动视角（无火焰标注）"},
+    {"key": "furg_patrolbot", "name": "FURG · PatrolBot", "filename": "non_fire_patrolbot_onboard.mp4",
+     "category": "negative", "scene": "巡检视角（无火焰标注）"},
+    {"key": "furg_rover", "name": "FURG · Rover", "filename": "rover.mp4",
+     "category": "negative", "scene": "移动车视角（无火焰标注）"},
+    # Public source videos. Start times are in seconds on the original timeline.
+    {
+        "key": "sea_flare", "name": "受控放空火炬", "filename": "samples/315421.mp4",
+        "category": "controlled", "scene": "墨西哥湾 · Discoverer Enterprise 钻井船", "sampleStarts": [9, 20, 34, 71, 83, 96],
+        "credit": "美国海岸警卫队 Patrick Kelley / DVIDS · 2010 年井口事故处置期间的放空燃烧，不能代表常规生产状态。",
+        "sourceUrl": "https://www.dvidshub.net/video/315421/drillship-flaring-operations",
+    },
+    {
+        "key": "sea_drillship", "name": "钻井船与水面倒影", "filename": "samples/315524.mp4",
+        "category": "interference", "scene": "墨西哥湾 · 钻井船及支援船", "sampleStarts": [7, 16, 24],
+        "credit": "美国海岸警卫队 / DVIDS · 事故处置期间的航拍，选取可见水面倒影的远景。",
+        "sourceUrl": "https://www.dvidshub.net/video/315524/discoverer-enterprise",
+    },
+    {
+        "key": "sea_ameland", "name": "平台远景与白浪", "filename": "samples/ameland.webm",
+        "category": "interference", "scene": "北海 · AWG-1 与 AME-2", "sampleStarts": [36, 196],
+        "credit": "Marc Plomp / Stichting Natuurbeelden · CC BY-SA 3.0 NL · 岸上拍摄的天然气平台，非平台内摄像头。",
+        "sourceUrl": "https://commons.wikimedia.org/wiki/File:Olieplatform_in_de_Noordzee-4804238.webm",
+    },
+    {
+        "key": "sea_fog", "name": "海岸自然雾", "filename": "samples/fog.mp4",
+        "category": "interference", "scene": "美国加州 · 克拉马斯河口", "sampleStarts": [0, 11, 21],
+        "credit": "NPS / Liam-Carey Rand · 自然海岸雾，未拍到海上平台。",
+        "sourceUrl": "https://www.nps.gov/media/video/view.htm?id=E15AC08A-A4B0-C708-82080C9ACDE99606",
+    },
+    {
+        "key": "sea_bridge", "name": "桥塔与云雾", "filename": "samples/bridge.webm",
+        "category": "interference", "scene": "美国旧金山 · 金门大桥", "sampleStarts": [3, 11],
+        "credit": "Eugenia Loli · CC BY 3.0 · 16 倍延时，仅用于观察结构物附近云雾的干扰。",
+        "sourceUrl": "https://commons.wikimedia.org/wiki/File:Golden_Gate_Bridge_timelapse.webm",
+    },
+    {
+        "key": "sea_sunset", "name": "落日强光与平台远景", "filename": "samples/sun.mp4",
+        "category": "interference", "scene": "落日海面 · 岸上视角", "sampleStarts": [0],
+        "credit": "Zeynep Erten / Pexels · 右侧太阳与过曝区入镜，远处为海上钻井平台。",
+        "sourceUrl": "https://www.pexels.com/video/serene-sunset-beach-with-surfers-and-offshore-rig-29767461/",
+    },
+    {
+        "key": "sea_glitter", "name": "水面闪光特写", "filename": "samples/glitter.webm",
+        "category": "interference", "scene": "北海 · 旺格鲁格岛港池", "sampleStarts": [12, 26],
+        "credit": "Rhetos · CC BY-SA 4.0 · 慢动作及字幕，选取可见水面闪光的镜头。",
+        "sourceUrl": "https://commons.wikimedia.org/wiki/File:Sonnenglitzern.webm",
+    },
+    {
+        "key": "sea_surf", "name": "海滩落日与浪花", "filename": "samples/pacific.mp4",
+        "category": "interference", "scene": "美国加州 · Freshwater Beach", "sampleStarts": [0, 29, 39, 50],
+        "credit": "NPS / Greg Litten · 日落与浪花，包含逆光及明亮浪带。",
+        "sourceUrl": "https://www.nps.gov/media/video/view.htm?id=56132319-1DD8-B71B-0B410405E8F135F8",
+    },
     {
         "key": "pos_factory_fire",
         "name": "工业装置火灾与浓烟（正样本）",
@@ -149,7 +238,7 @@ OFFSHORE_VIDEOS: list[dict[str, Any]] = [
     },
 ]
 
-_MODEL_CACHE: dict[str, tuple[Any, set[int]]] = {}
+_MODEL_CACHE: dict[tuple[Path, int, str], Any] = {}
 _CACHE_LOCK = threading.Lock()
 
 
@@ -171,24 +260,35 @@ def _video_entry(key: str) -> dict[str, Any]:
     raise OffshoreFireError(f"未知的测试视频标识: {key}")
 
 
+def _model_path(entry: dict[str, Any]) -> Path:
+    path = MODELS_ROOT / entry["relPath"]
+    if not path.is_file() and entry.get("fallbackPath"):
+        legacy = MODELS_ROOT / entry["fallbackPath"]
+        if legacy.is_file():
+            return legacy
+    return path
+
+
 def resolve_model_path(code: str) -> Path:
     entry = _model_entry(code)
-    p = (MODELS_ROOT / entry["relPath"]).resolve()
-    if not p.exists():
+    path = _model_path(entry)
+    if not path.is_file() or not path.stat().st_size:
         raise OffshoreFireError(f"本地模型权重不存在: {entry['relPath']}")
-    return p
+    return path.resolve()
+
+
+def _video_path(entry: dict[str, Any]) -> Path:
+    path = VIDEOS_ROOT / entry["filename"]
+    fallback = BACKEND_ROOT.parent / "docs" / "test_data" / "video" / entry["filename"]
+    return fallback if not path.is_file() and fallback.is_file() else path
 
 
 def resolve_video_path(key: str) -> Path:
     entry = _video_entry(key)
-    p = (VIDEOS_ROOT / entry["filename"]).resolve()
-    if p.exists():
-        return p
-    # Fallback to docs/test_data/video if not staged yet
-    fallback = (BACKEND_ROOT.parent / "docs" / "test_data" / "video" / entry["filename"]).resolve()
-    if fallback.exists():
-        return fallback
-    raise OffshoreFireError(f"本地测试视频不存在: {entry['filename']}")
+    path = _video_path(entry)
+    if not path.is_file():
+        raise OffshoreFireError(f"本地测试视频不存在: {entry['filename']}")
+    return path.resolve()
 
 
 def _fire_class_ids(names_dict: dict[int, str]) -> set[int]:
@@ -200,23 +300,73 @@ def _fire_class_ids(names_dict: dict[int, str]) -> set[int]:
     return ids
 
 
-def _load_yolo_model(code: str) -> tuple[Any, set[int]]:
-    key = code.upper()
-    with _CACHE_LOCK:
-        if key in _MODEL_CACHE:
-            return _MODEL_CACHE[key]
-    wpath = resolve_model_path(key)
-    from ultralytics import YOLO
+def _preferred_device(onnx: bool) -> str:
+    import torch
 
-    model = YOLO(str(wpath), task="detect")
-    fids = _fire_class_ids(model.names)
-    with _CACHE_LOCK:
-        # Keep at most 3 models in memory to bound RAM on CPU servers
-        if len(_MODEL_CACHE) >= 3:
-            oldest = next(iter(_MODEL_CACHE))
-            _MODEL_CACHE.pop(oldest, None)
-        _MODEL_CACHE[key] = (model, fids)
-    return model, fids
+    if torch.cuda.is_available():
+        if onnx:
+            import onnxruntime as ort
+
+            if "CUDAExecutionProvider" not in ort.get_available_providers():
+                return "cpu"
+        return "cuda:0"
+    return "cpu"
+
+
+class _Detector:
+    """One inference run. Cache predictors by file version and device, never switch them in place."""
+
+    def __init__(self, code: str):
+        self.path = resolve_model_path(code)
+        self.version = self.path.stat().st_mtime_ns
+        self.imgsz = _model_entry(code).get("imgsz", 640)
+        self.onnx = self.path.suffix.lower() == ".onnx"
+        self.device = _preferred_device(self.onnx)
+        self.fallback = self.device == "cpu"
+
+    def _predict(self, frame: np.ndarray):
+        import torch
+        from ultralytics import YOLO
+
+        key = (self.path, self.version, self.device)
+        # Ultralytics initializes the predictor lazily and mutates it on predict().
+        with _CACHE_LOCK:
+            model = _MODEL_CACHE.get(key)
+            if model is None:
+                model = YOLO(str(self.path), task="detect")
+            result = model.predict(
+                frame, conf=0.05, iou=0.5, imgsz=self.imgsz,
+                device=torch.device(self.device), verbose=False,
+            )[0]
+            if self.device != "cpu":
+                if self.onnx:
+                    session = model.predictor.model.session
+                    if "CUDAExecutionProvider" not in session.get_providers():
+                        raise RuntimeError("ONNX Runtime 未启用 CUDA")
+                elif model.predictor.model.device.type != "cuda":
+                    raise RuntimeError("PyTorch 未启用 CUDA")
+            if key not in _MODEL_CACHE:
+                if len(_MODEL_CACHE) >= 3:
+                    _MODEL_CACHE.pop(next(iter(_MODEL_CACHE)))
+                _MODEL_CACHE[key] = model
+            return result
+
+    def predict(self, frame: np.ndarray):
+        try:
+            return self._predict(frame)
+        except Exception:
+            if self.device == "cpu":
+                raise
+            logging.getLogger(__name__).warning("烟火模型 CUDA 推理失败，改用 CPU", exc_info=True)
+            with _CACHE_LOCK:
+                _MODEL_CACHE.pop((self.path, self.version, self.device), None)
+            self.device = "cpu"
+            self.fallback = True
+        # Retry this frame, then stay on CPU for the rest of the request.
+        return self._predict(frame)
+
+    def runtime_info(self) -> dict[str, Any]:
+        return {"device": self.device, "cpuFallback": self.fallback, "imgsz": self.imgsz}
 
 
 # ---------------------------------------------------------------------------
@@ -331,6 +481,33 @@ class CwCusumEngine:
         return {"llr": round(inc, 3), "cusumS": s_snapshot, "triggered": bool(ready)}
 
 
+class ReviewDecision:
+    """Preserve the baseline. Review must not consume the cooldown for a new hazard."""
+
+    def __init__(self, threshold, cooldown, bins):
+        self.threshold = threshold
+        self.cooldown = cooldown
+        self.bins = bins
+        self.recheck = None
+        self.until = 0.0
+
+    def update(self, original, reason, timestamp, confidence):
+        if original:
+            self.recheck = None
+            if reason:
+                self.recheck = CwCusumEngine(self.threshold, self.cooldown, self.bins)
+                self.until = timestamp + self.cooldown
+                return "review"
+            return "alarm"
+        if self.recheck is not None:
+            if timestamp >= self.until:
+                self.recheck = None
+            elif self.recheck.update(0 if reason else confidence, timestamp)["triggered"]:
+                self.recheck = None
+                return "escalated"
+        return None
+
+
 class BinaryNFrameEngine:
     """Traditional hard-threshold consecutive N-frame confirmation baseline."""
 
@@ -417,14 +594,13 @@ def _draw_boxes(img: np.ndarray, detections: list[dict[str, Any]], banner: str =
 
 
 def detect_fire_frame(
-    model: Any,
-    fire_ids: set[int],
+    detector: _Detector,
     frame: np.ndarray,
     conf_op: float = 0.35,
-    imgsz: int = 640,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
-    res = model.predict(frame, conf=0.05, iou=0.5, imgsz=imgsz, device="cpu", verbose=False)[0]
+    res = detector.predict(frame)
+    fire_ids = _fire_class_ids(res.names)
     ms = (time.perf_counter() - t0) * 1000.0
     h, w = frame.shape[:2]
     max_conf = 0.0
@@ -439,7 +615,7 @@ def detect_fire_frame(
                 sf = float(s)
                 if sf >= conf_op:
                     dets.append({
-                        "label": str(model.names[int(c)]),
+                        "label": str(res.names[int(c)]),
                         "conf": round(sf, 4),
                         "bbox": [round(float(v), 1) for v in b.tolist()],
                     })
@@ -473,27 +649,29 @@ def _load_llr_bins() -> list[float]:
 # Public API Facade
 # ---------------------------------------------------------------------------
 def list_assets() -> dict[str, Any]:
-    """Return local models (F1-F6), staged test videos, and paper benchmark summary."""
+    """Return local models, staged test videos, and paper benchmark summary."""
     models_out = []
     for m in OFFSHORE_MODELS:
-        p = MODELS_ROOT / m["relPath"]
+        p = _model_path(m)
+        size = p.stat().st_size if p.is_file() else 0
         models_out.append({
             **m,
-            "exists": p.exists(),
+            "exists": size > 0,
             "localPath": str(p),
-            "sizeMB": round(p.stat().st_size / 1e6, 2) if p.exists() else 0.0,
+            "sizeMB": round(size / 1e6, 2),
         })
 
     videos_out = []
     for v in OFFSHORE_VIDEOS:
-        p = VIDEOS_ROOT / v["filename"]
-        exists = p.exists()
+        p = _video_path(v)
+        exists = p.is_file()
         frames = 0
         fps = 0.0
         res_str = ""
         if exists:
             cap = cv2.VideoCapture(str(p))
             frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+            exists = cap.isOpened() and frames > 0
             fps = round(float(cap.get(cv2.CAP_PROP_FPS) or 30.0), 1)
             res_str = f"{int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))}x{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))}"
             cap.release()
@@ -515,6 +693,8 @@ def list_assets() -> dict[str, Any]:
             benchmark = None
 
     return {
+        "defaultModel": DEFAULT_MODEL,
+        "defaultVideo": DEFAULT_VIDEO,
         "models": models_out,
         "videos": videos_out,
         "benchmark": benchmark,
@@ -527,23 +707,44 @@ def list_assets() -> dict[str, Any]:
     }
 
 
+def _sample_start(entry: dict[str, Any], requested: int | None) -> int:
+    starts = entry.get("sampleStarts", [0])
+    if requested is None:
+        return starts[0]
+    if type(requested) is not int or requested not in starts:
+        raise OffshoreFireError("请选择该视频提供的测试起点")
+    return requested
+
+
+def _seek_frame(cap: cv2.VideoCapture, index: int) -> None:
+    if index and not cap.set(cv2.CAP_PROP_POS_FRAMES, index):
+        raise OffshoreFireError("无法定位到指定测试画面")
+
+
 def preview_degradation(
     video_key: str,
-    model_code: str = "F4",
+    model_code: str = DEFAULT_MODEL,
     frame_ratio: float = 0.35,
-    fog_beta: float = 0.8,
+    fog_beta: float = 0.0,
     blur_sigma: float = 0.0,
     low_gamma: float = 1.0,
     conf_op: float = 0.35,
+    start_sec: int | None = None,
 ) -> dict[str, Any]:
     """Instant single-frame comparison: Clean vs Degraded vs LAB-CLAHE Enhanced."""
-    vpath = resolve_video_path(video_key)
-    cap = cv2.VideoCapture(str(vpath))
-    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    idx = max(0, min(total - 1, int(total * max(0.0, min(0.95, float(frame_ratio))))))
-    cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
-    ok, clean = cap.read()
-    cap.release()
+    entry = _video_entry(video_key)
+    start = _sample_start(entry, start_sec)
+    cap = cv2.VideoCapture(str(resolve_video_path(video_key)))
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        first = round(start * fps)
+        length = min(total - first, round(8 * fps)) if "sampleStarts" in entry else total
+        idx = first + max(0, min(length - 1, int(length * max(0.0, min(0.95, frame_ratio)))))
+        _seek_frame(cap, idx)
+        ok, clean = cap.read()
+    finally:
+        cap.release()
     if not ok or clean is None:
         raise OffshoreFireError("无法读取视频样本帧")
 
@@ -551,10 +752,10 @@ def preview_degradation(
     quality = assess_optical_quality(degraded)
     enhanced, clahe_ms = enhance_clahe_lab(degraded)
 
-    model, fids = _load_yolo_model(model_code)
-    d_clean = detect_fire_frame(model, fids, clean, conf_op=conf_op)
-    d_deg = detect_fire_frame(model, fids, degraded, conf_op=conf_op)
-    d_enh = detect_fire_frame(model, fids, enhanced, conf_op=conf_op)
+    detector = _Detector(model_code)
+    d_clean = detect_fire_frame(detector, clean, conf_op=conf_op)
+    d_deg = detect_fire_frame(detector, degraded, conf_op=conf_op)
+    d_enh = detect_fire_frame(detector, enhanced, conf_op=conf_op)
 
     b64_clean, _ = _encode_jpg_b64(_draw_boxes(clean, d_clean["detections"], f"Clean | conf={d_clean['maxConf']:.2f}"), 460)
     b64_deg, _ = _encode_jpg_b64(_draw_boxes(degraded, d_deg["detections"], f"Degraded | conf={d_deg['maxConf']:.2f}"), 460)
@@ -563,7 +764,10 @@ def preview_degradation(
     return {
         "videoKey": video_key,
         "modelCode": model_code,
+        **detector.runtime_info(),
         "frameIndex": idx,
+        "startSec": start,
+        "timeSec": round(idx / fps, 2),
         "quality": quality,
         "claheMs": clahe_ms,
         "clean": {"image": b64_clean, "maxConf": d_clean["maxConf"], "count": len(d_clean["detections"]), "inferMs": d_clean["inferMs"]},
@@ -576,7 +780,7 @@ def run_three_zone_analysis(
     video_key: str | None = None,
     video_bytes: bytes | None = None,
     video_filename: str | None = None,
-    model_code: str = "F4",
+    model_code: str = DEFAULT_MODEL,
     fog_beta: float = 0.0,
     blur_sigma: float = 0.0,
     low_gamma: float = 1.0,
@@ -589,10 +793,19 @@ def run_three_zone_analysis(
     area_pulse_min: float = 0.04,
     sample_fps: float = 5.0,
     max_frames: int = 45,
+    start_sec: int | None = None,
+    enable_scene_review: bool = True,
+    flare_zone: list[float] | None = None,
 ) -> dict[str, Any]:
     """Execute the full 3-zone hierarchical offshore fire monitoring pipeline end-to-end."""
+    try:
+        scene = SceneReview(flare_zone) if enable_scene_review else None
+    except ValueError as exc:
+        raise OffshoreFireError(str(exc)) from exc
     t_wall0 = time.perf_counter()
     tmp_path: Path | None = None
+    cap = None
+    start = 0
     try:
         if video_bytes:
             OFFSHORE_DIR.mkdir(parents=True, exist_ok=True)
@@ -605,17 +818,22 @@ def run_three_zone_analysis(
             if not video_key:
                 raise OffshoreFireError("请选择本地测试视频或上传视频文件")
             ventry = _video_entry(video_key)
+            start = _sample_start(ventry, start_sec)
             src_path = resolve_video_path(video_key)
             src_name = ventry["name"]
             src_category = ventry["category"]
 
-        model, fids = _load_yolo_model(model_code)
-        cusum = CwCusumEngine(threshold_h=cusum_h, cooldown_sec=cooldown_sec, llr_bins=_load_llr_bins())
+        detector = _Detector(model_code)
+        bins = _load_llr_bins()
+        cusum = CwCusumEngine(threshold_h=cusum_h, cooldown_sec=cooldown_sec, llr_bins=bins)
+        decision = ReviewDecision(cusum_h, cooldown_sec, bins)
         binary = BinaryNFrameEngine(n_confirm=binary_n, conf_op=conf_op, cooldown_sec=cooldown_sec)
         dyn_filter = DynamicPersistenceFilter(area_pulse_min=area_pulse_min)
 
         cap = cv2.VideoCapture(str(src_path))
         native_fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+        first_frame = round(start * native_fps)
+        _seek_frame(cap, first_frame)
         stride = max(1, int(round(native_fps / max(1.0, float(sample_fps)))))
 
         timeline: list[dict[str, Any]] = []
@@ -624,6 +842,9 @@ def run_three_zone_analysis(
         clahe_ms_list: list[float] = []
         clahe_hits = 0
         fouled_frames = 0
+        original_alarms = 0
+        review_count = 0
+        escalations = 0
         cusum_alarms = 0
         binary_alarms = 0
         dynamic_suppressed = 0
@@ -642,7 +863,7 @@ def run_three_zone_analysis(
                 raw_idx += 1
                 continue
 
-            ts = round(raw_idx / native_fps, 2)
+            ts = round(start + raw_idx / native_fps, 2)
             # Zone 1: Maritime physical optical degradation + quality gate
             deg_frm = apply_maritime_degradation(frm, fog_beta=fog_beta, blur_sigma=blur_sigma, low_gamma=low_gamma)
             qual = assess_optical_quality(deg_frm)
@@ -659,7 +880,7 @@ def run_three_zone_analysis(
                 proc_frm, cms = deg_frm, 0.0
 
             # Zone 2b: Lightweight edge detection
-            det = detect_fire_frame(model, fids, proc_frm, conf_op=conf_op)
+            det = detect_fire_frame(detector, proc_frm, conf_op=conf_op)
             infer_ms_list.append(det["inferMs"])
 
             # Capture mid-stream visual comparison strip (Clean / Degraded / Processed)
@@ -667,7 +888,7 @@ def run_three_zone_analysis(
                 c_b64, _ = _encode_jpg_b64(frm, 360, 70)
                 d_b64, _ = _encode_jpg_b64(deg_frm, 360, 70)
                 p_b64, _ = _encode_jpg_b64(_draw_boxes(proc_frm, det["detections"], f"conf={det['maxConf']:.2f}"), 360, 70)
-                sample_compare = {"clean": c_b64, "degraded": d_b64, "processed": p_b64, "frameIdx": raw_idx}
+                sample_compare = {"clean": c_b64, "degraded": d_b64, "processed": p_b64, "frameIdx": first_frame + raw_idx}
 
             # Zone 2c: CW-CUSUM vs Binary N-Frame + Dynamic Persistence Filter
             c_res = cusum.update(det["maxConf"], ts)
@@ -679,17 +900,31 @@ def run_three_zone_analysis(
                 cusum_final = False
                 dynamic_suppressed += 1
 
+            original = cusum_final
+            original_alarms += int(original)
+            reason = scene.inspect(proc_frm, det["detections"]) if scene else None
+            event = decision.update(original, reason, ts, det["maxConf"])
+            review_count += int(event == "review")
+            escalations += int(event == "escalated")
+            cusum_final = event in ("alarm", "escalated")
             if cusum_final:
                 cusum_alarms += 1
                 if first_cusum_sec is None:
                     first_cusum_sec = ts
-                # Zone 3: Narrowband VSAT event packet (metadata + compact 320px JPEG)
-                vis = _draw_boxes(proc_frm, det["detections"], f"CW-CUSUM ALARM t={ts:.1f}s S={c_res['cusumS']}")
+            if event:
+                # Keep both reviews and alerts visible, including their original evidence.
+                vis = _draw_boxes(proc_frm, det["detections"], f"{event.upper()} t={ts:.1f}s S={c_res['cusumS']}")
+                if scene and scene.zone:
+                    h, w = vis.shape[:2]
+                    x1, y1, x2, y2 = np.rint(np.array(scene.zone) * [w, h, w, h]).astype(int)
+                    cv2.rectangle(vis, (x1, y1), (x2, y2), (0, 200, 255), 2)
                 ev_b64, img_bytes = _encode_jpg_b64(vis, max_width=320, quality=65)
                 meta = {
                     "packetId": f"PKT-{len(telemetry_packets) + 1:02d}",
                     "timestampSec": ts,
-                    "frameIdx": raw_idx,
+                    "event": event,
+                    "reviewReason": REASONS[reason] if event == "review" else None,
+                    "frameIdx": first_frame + raw_idx,
                     "modelCode": model_code,
                     "maxConf": det["maxConf"],
                     "cusumS": c_res["cusumS"],
@@ -713,7 +948,7 @@ def run_three_zone_analysis(
 
             timeline.append({
                 "step": processed + 1,
-                "frameIdx": raw_idx,
+                "frameIdx": first_frame + raw_idx,
                 "timeSec": ts,
                 "maxConf": det["maxConf"],
                 "detCount": len(det["detections"]),
@@ -721,6 +956,9 @@ def run_three_zone_analysis(
                 "cusumS": c_res["cusumS"],
                 "binaryStreak": b_res["streak"],
                 "cusumAlarm": cusum_final,
+                "originalAlarm": original,
+                "sceneReason": reason,
+                "event": event,
                 "binaryAlarm": b_res["triggered"],
                 "contrast": qual["contrast"],
                 "sharpness": qual["sharpness"],
@@ -733,8 +971,9 @@ def run_three_zone_analysis(
             processed += 1
             raw_idx += 1
 
-        cap.release()
-        duration_sec = max(0.2, (timeline[-1]["timeSec"] if timeline else 0.2) + (1.0 / max(1.0, sample_fps)))
+        if not timeline:
+            raise OffshoreFireError("无法读取所选视频片段")
+        duration_sec = timeline[-1]["timeSec"] - start + stride / native_fps
         # Average narrowband bitrate in kbps over the analyzed video duration
         estimated_kbps = round((total_tx_bytes * 8.0) / 1000.0 / duration_sec, 2)
         med_infer = round(float(np.median(infer_ms_list)), 1) if infer_ms_list else 0.0
@@ -755,15 +994,15 @@ def run_three_zone_analysis(
             },
             {
                 "zone": "Zone 2 · 防爆边缘节点",
-                "step": "3. 纯CPU轻量化烟火推理",
+                "step": f"3. 烟火推理（{detector.device}）",
                 "status": "done",
                 "detail": f"模型 {model_code}（{_model_entry(model_code)['name']}），中位推理 {med_infer} ms（{round(1000.0/max(med_infer,1.0), 1)} 帧/s）",
             },
             {
                 "zone": "Zone 2 · 防爆边缘节点",
                 "step": "4. CW-CUSUM 序贯决策与动态过滤",
-                "status": "alarm" if cusum_alarms > 0 else "done",
-                "detail": f"CW-CUSUM(h={cusum_h})触发 {cusum_alarms} 次（首报 {first_cusum_sec if first_cusum_sec is not None else '—'}s）vs 二值N={binary_n}触发 {binary_alarms} 次（首报 {first_binary_sec if first_binary_sec is not None else '—'}s）；动态过滤抑制 {dynamic_suppressed} 次",
+                "status": "alarm" if cusum_alarms else ("warning" if review_count else "done"),
+                "detail": f"原始告警 {original_alarms} 次，待复核 {review_count} 次，后续升级 {escalations} 次，主告警 {cusum_alarms} 次（首报 {first_cusum_sec if first_cusum_sec is not None else '—'}s）vs 二值N={binary_n}触发 {binary_alarms} 次（首报 {first_binary_sec if first_binary_sec is not None else '—'}s）；动态过滤抑制 {dynamic_suppressed} 次",
             },
             {
                 "zone": "Zone 3 · CCR/ROC闭环",
@@ -777,8 +1016,10 @@ def run_three_zone_analysis(
             "summary": {
                 "videoName": src_name,
                 "videoCategory": src_category,
+                "startSec": start,
                 "modelCode": model_code,
                 "modelName": _model_entry(model_code)["name"],
+                **detector.runtime_info(),
                 "processedFrames": processed,
                 "durationSec": round(duration_sec, 1),
                 "medianInferMs": med_infer,
@@ -787,6 +1028,11 @@ def run_three_zone_analysis(
                 "claheTriggeredFrames": clahe_hits,
                 "fouledFrames": fouled_frames,
                 "cusumAlarms": cusum_alarms,
+                "sceneReview": bool(scene),
+                "flareZone": scene.zone if scene else None,
+                "originalAlarms": original_alarms,
+                "reviewCount": review_count,
+                "escalations": escalations,
                 "binaryAlarms": binary_alarms,
                 "dynamicSuppressed": dynamic_suppressed,
                 "firstCusumSec": first_cusum_sec,
@@ -803,6 +1049,8 @@ def run_three_zone_analysis(
             "telemetry": telemetry_packets,
         }
     finally:
+        if cap is not None:
+            cap.release()
         if tmp_path is not None and tmp_path.exists():
             try:
                 tmp_path.unlink()

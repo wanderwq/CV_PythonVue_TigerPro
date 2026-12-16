@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -63,6 +64,10 @@ def build_ffmpeg_cmd(ffmpeg_exe, source_type, source, width, fps):
         src = [
             "-rtsp_transport", "tcp",
             *_rtsp_io_timeout_args(ffmpeg_exe),
+            # Keep the first keyframe during probing. Bound frame threading on many-core hosts.
+            "-allowed_media_types", "video",
+            "-probesize", "131072", "-analyzeduration", "150000",
+            "-fflags", "+discardcorrupt", "-threads", "1", "-flags", "+low_delay",
             "-i", source,
         ]
     elif source_type == "device":
@@ -82,11 +87,20 @@ def build_ffmpeg_cmd(ffmpeg_exe, source_type, source, width, fps):
         f"scale={w}:{w}:force_original_aspect_ratio=decrease:flags=fast_bilinear,"
         "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuvj420p"
     )
+    output = ["-r", str(f)]
+    if source_type == "rtsp":
+        # Forward the first frame in each output interval immediately. Unlike fps,
+        # select needs no future frame and never duplicates frames after a stall.
+        # Restart the sampling grid on timestamp resets. Single-frame decoding
+        # and MJPEG encoding avoid queuing whole frames in worker threads.
+        vf = (f"select='isnan(t)+isnan(prev_selected_t)+lt(t,prev_selected_t)"
+              f"+gt(floor(t*{f}),floor(prev_selected_t*{f}))'," + vf)
+        output = ["-vsync", "0", "-threads", "1", "-flush_packets", "1"]
     return [
         ffmpeg_exe, *common_in, *src,
         "-an",
         "-vf", vf,
-        "-r", str(f),
+        *output,
         "-c:v", "mjpeg",
         "-f", "mjpeg", "-q:v", "5",
         "pipe:1",
@@ -220,7 +234,9 @@ def check_source_ready(camera, upload_folder=None):
 def _drain_stderr(proc, bucket):
     try:
         if proc.stderr:
-            bucket.append(proc.stderr.read())
+            # Bound diagnostic memory even for a long-lived, noisy RTSP connection.
+            while chunk := proc.stderr.read(4096):
+                bucket[:] = [(b"".join(bucket) + chunk)[-8192:]]
     except Exception:  # noqa: BLE001
         pass
 
@@ -318,12 +334,17 @@ def probe_rtsp_mjpeg(camera, upload_folder=None, timeout=12):
     return "无法连接 RTSP 或超时未收到画面"
 
 
-def _pack_frame(frame: bytes) -> bytes:
+_DELIMITER = b"--" + BOUNDARY + b"\r\n"
+
+
+def _pack_frame(frame: bytes, *, first=True, flush=False) -> bytes:
+    # Browsers can wait for the following delimiter before presenting a JPEG.
+    # In live mode send it immediately, exactly once between consecutive parts.
     return (
-        b"--" + BOUNDARY + b"\r\n"
+        (_DELIMITER if first else b"") +
         b"Content-Type: image/jpeg\r\n"
         b"Content-Length: " + str(len(frame)).encode() + b"\r\n\r\n"
-        + frame + b"\r\n"
+        + frame + b"\r\n" + (_DELIMITER if flush else b"")
     )
 
 
@@ -423,7 +444,7 @@ class SharedMjpegHub:
                     with self._cond:
                         if self.clients <= 0:
                             return
-                    data = proc.stdout.read(4096) if proc.stdout else b""
+                    data = proc.stdout.read(65536) if proc.stdout else b""
                     if not data:
                         return
                     yield data
@@ -442,6 +463,8 @@ class SharedMjpegHub:
                         self._cond.notify_all()
             finally:
                 self._kill_proc()
+                with self._cond:
+                    self.latest = None
             if self._stop.is_set():
                 break
             with self._cond:
@@ -450,7 +473,7 @@ class SharedMjpegHub:
                 continue
             err = b"".join(err_bucket).decode("utf-8", errors="ignore").strip()
             if err:
-                self._warn_throttled("camera hub ffmpeg exit %s: %s", self.key, err[-300:])
+                self._warn_throttled("camera hub ffmpeg exit %s: %s", self.key, err.replace(self.source, "[camera]")[-300:])
             elif not got:
                 self._warn_throttled("camera hub no frame %s", self.key)
             # 无帧失败：结束当前 HTTP，等前端退避重连；切页后不再订阅
@@ -464,7 +487,7 @@ class SharedMjpegHub:
         with self._cond:
             return self.latest, self.frame_seq
 
-    def subscribe_raw(self) -> Generator[tuple[bytes, int], None, None]:
+    def subscribe_raw(self, cancelled=None) -> Generator[tuple[bytes, int], None, None]:
         """原始 JPEG 帧订阅（不打包 multipart），供跨镜 AI 引擎复用同一拉流。"""
         with self._cond:
             self.clients += 1
@@ -476,58 +499,39 @@ class SharedMjpegHub:
         last_seq = -1
         try:
             while not self._stop.is_set():
-                with self._cond:
-                    if self._epoch != start_epoch:
-                        break
-                    self._cond.wait(timeout=1.0)
-                    if self._epoch != start_epoch:
-                        break
-                    if self.latest is None or self.frame_seq == last_seq:
-                        continue
-                    frame = self.latest
-                    last_seq = self.frame_seq
-                yield frame, last_seq
-        finally:
-            with self._cond:
-                self.clients = max(0, self.clients - 1)
-                gone = self.clients <= 0
-                self._cond.notify_all()
-            if gone:
-                self._kill_proc()
-                self._schedule_idle_stop()
-
-    def subscribe(self) -> Generator[bytes, None, None]:
-        with self._cond:
-            self.clients += 1
-            start_epoch = self._epoch
-            self._cond.notify_all()
-            if self._idle_timer:
-                self._idle_timer.cancel()
-                self._idle_timer = None
-        last_seq = -1
-        try:
-            while not self._stop.is_set():
-                if _request_disconnected():
+                if cancelled is not None and cancelled():
                     break
                 with self._cond:
                     if self._epoch != start_epoch:
                         break
-                    self._cond.wait(timeout=1.0)
-                    if self._epoch != start_epoch:
-                        break
                     if self.latest is None or self.frame_seq == last_seq:
+                        self._cond.wait(timeout=0.5)
                         continue
-                    frame = self.latest
-                    last_seq = self.frame_seq
-                yield _pack_frame(frame)
+                    # A slow consumer jumps straight to the latest completed frame.
+                    frame, last_seq = self.latest, self.frame_seq
+                yield frame, last_seq
         finally:
             with self._cond:
                 self.clients = max(0, self.clients - 1)
-                gone = self.clients <= 0
+                if not self.clients:
+                    self.latest = None
+                    # Only signal the process here. The producer owns wait() and cleanup.
+                    if self._proc is not None:
+                        try:
+                            self._proc.kill()
+                        except OSError:
+                            pass
+                    self._schedule_idle_stop()
                 self._cond.notify_all()
-            if gone:
-                self._kill_proc()
-                self._schedule_idle_stop()
+
+    def subscribe(self) -> Generator[bytes, None, None]:
+        frames = self.subscribe_raw(cancelled=_request_disconnected)
+        try:
+            live = self.source_type == "rtsp"
+            for index, (frame, _) in enumerate(frames):
+                yield _pack_frame(frame, first=not live or index == 0, flush=live)
+        finally:
+            frames.close()
 
     def _schedule_idle_stop(self):
         if self._idle_timer:
@@ -556,7 +560,8 @@ class SharedMjpegHub:
 
 
 def _hub_key(camera_id, source_type, source, width=640, fps=15) -> str:
-    return f"{camera_id}:{source_type}:{source}:{int(width or 640)}:{int(fps or 15)}"
+    digest = hashlib.sha256(str(source).encode()).hexdigest()
+    return f"{camera_id}:{source_type}:{digest}:{int(width or 640)}:{int(fps or 15)}"
 
 
 def ensure_shared_hub(camera_id, source_type, source, width=640, fps=15) -> SharedMjpegHub:
@@ -718,8 +723,9 @@ def mjpeg_stream(source_type, source, width=640, fps=15):
     try:
         yielded = False
         for frame in iter_jpeg_frames(_chunks()):
+            live = source_type == "rtsp"
+            yield _pack_frame(frame, first=not live or not yielded, flush=live)
             yielded = True
-            yield _pack_frame(frame)
         if not yielded:
             err = b"".join(err_bucket).decode("utf-8", errors="ignore").strip()
             if err:

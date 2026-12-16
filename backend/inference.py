@@ -1207,8 +1207,9 @@ def _ensure_openvino_artifact(abs_path: str, *, precision: str = "fp16", imgsz: 
 
 
 def _yolo_predict_kwargs(conf=0.25, imgsz=None, **extra):
-    """统一 CPU 推理参数。"""
-    kw = dict(conf=conf, verbose=False, device="cpu")
+    """显式选择 CUDA 时使用第一张可见显卡，其他模式保留 CPU 行为。"""
+    backend, _, _ = _yolo_infer_settings()
+    kw = dict(conf=conf, verbose=False, device=0 if backend == "cuda" else "cpu")
     if imgsz is not None:
         kw["imgsz"] = imgsz
     kw.update(extra)
@@ -1839,8 +1840,9 @@ def resolve_rtmlib_onnx(path_or_url=None, model_key="rtmo-s"):
 
 
 def _rtmlib_device():
-    import torch
-    return "cuda" if torch.cuda.is_available() else "cpu"
+    """rtmlib 使用 ONNX Runtime 推理，CPU 环境无需安装 PyTorch。"""
+    import onnxruntime as ort
+    return "cuda" if "CUDAExecutionProvider" in ort.get_available_providers() else "cpu"
 
 
 def _get_rtmo_model(abs_weight_path=None, model_key="rtmo-s"):
@@ -2395,8 +2397,10 @@ def _track_yolo_frame(model, frame, *, conf, imgsz, classes, reset=False):
             model.add_callback("on_predict_batch_start", _configure_bytetrack_batch)
     token = _tracking_request.set((conf, reset))
     try:
-        result = model.track(frame, persist=True, tracker="bytetrack.yaml", conf=conf,
-                             imgsz=imgsz, classes=classes or None, verbose=False, device="cpu")[0]
+        result = model.track(
+            frame, persist=True, tracker="bytetrack.yaml",
+            **_yolo_predict_kwargs(conf=conf, imgsz=imgsz, classes=classes or None),
+        )[0]
     finally:
         _tracking_request.reset(token)
     # When nothing associates, Ultralytics returns raw detections. Keep the
@@ -4647,23 +4651,9 @@ def transcribe_audio_transformers(model_dir, audio_path):
 
 # ------------------------------------------------------------ Linly-Talker 数字人（SadTalker）
 def synthesize_talking_head(model_dir, image_path, audio_path, out_path, progress_cb=None):
-    """数字人合成：人像图 + 驱动音频 -> 说话头像视频(H.264 mp4)。
-
-    脚手架交付：数字人生成需 GPU + SadTalker 运行时（vendored 推理代码 + 子模型权重），
-    非 pip 单包。本函数已留好接入点（model_dir 为已拉取的 Kedreamix/Linly-Talker 子模型目录，
-    输出写 out_path，progress_cb(processed,total) 上报进度）。
-
-    GPU 环境接入步骤：
-      1) 安装 CUDA 版 torch/torchaudio；
-      2) 引入 Kedreamix/Linly-Talker(SadTalker) 推理代码；
-      3) 在此调用其 image+audio→video 推理，导出 H.264 mp4 到 out_path（可复用 _open_h264/_write_bgr）。
-
-    当前为 CPU 环境，生成未启用，抛出明确依赖提示。
-    """
-    raise RuntimeError(
-        "数字人合成需 GPU + SadTalker 运行环境：当前为 CPU 版 torch，暂未启用生成。"
-        "请先准备 CUDA 版 torch 并接入 Linly-Talker(SadTalker) 推理代码后再使用本功能。"
-    )
+    """在独立进程中运行 SadTalker，避免与其他模型共用 CUDA 上下文。"""
+    from services.talking_head import render
+    render(model_dir, image_path, audio_path, out_path, progress_cb)
 
 
 def synthesize_speech_hf(model_dir, text, task="text-to-speech"):
@@ -4763,6 +4753,10 @@ def _get_vibevoice(model_dir):
 
 def synthesize_speech_vibevoice(model_dir, text, speaker="en-Carter_man"):
     """VibeVoice-Realtime 文本转语音（预置音色）。返回 {audio(base64 wav), sampleRate, speaker}。"""
+    if os.getenv("VIBEVOICE_DEPS_DIR"):
+        from services.vibevoice_runner import synthesize
+        return synthesize(model_dir, text, speaker)
+
     import io
     import copy
     import base64 as _b64

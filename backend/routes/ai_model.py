@@ -18,6 +18,7 @@ from security import permission_required
 from services.model_paths import resolve_managed_model_path
 from services import admin_jobs
 from services import cpu_asr
+from services import image_detection
 
 ai_model_bp = Blueprint("ai_model", __name__, url_prefix="/api/ai/model")
 
@@ -58,7 +59,7 @@ def list_models():
     name = request.args.get("modelName", "").strip()
     category = request.args.get("category", "").strip()
     task = request.args.get("task", "").strip()
-    source = request.args.get("source", "").strip()  # 来源：huggingface / modelscope / other
+    source = request.args.get("source", "").strip().lower()
     order_by = request.args.get("orderBy", "").strip()
     order_dir = request.args.get("orderDir", "").strip().lower()
 
@@ -74,10 +75,13 @@ def list_models():
                                     AiModel.source_url.like("%hf.co%")))
     elif source == "modelscope":
         query = query.filter(AiModel.source_url.like("%modelscope%"))
+    elif source == "kyeeai":
+        query = query.filter(db.func.lower(db.func.trim(AiModel.source_url)) == "kyeeai")
     elif source == "other":
         query = query.filter(db.and_(AiModel.source_url.notlike("%huggingface%"),
                                      AiModel.source_url.notlike("%hf.co%"),
-                                     AiModel.source_url.notlike("%modelscope%")))
+                                     AiModel.source_url.notlike("%modelscope%"),
+                                     db.func.lower(db.func.trim(AiModel.source_url)) != "kyeeai"))
     total = query.count()
     # 列排序：前端列 prop(驼峰) -> 模型字段，白名单防注入；非法列回退 id
     col = _SORT_COLUMNS.get(order_by, AiModel.id)
@@ -852,20 +856,22 @@ def _fetch_huggingface(repo_id, folder, sub, is_dir_model, want=None, allow_ultr
 
     want：可选的目标权重文件名（来源链接锚点），单仓多权重时精确选取。
     """
-    token = current_app.config.get("HF_TOKEN")  # 受限/私有仓库需令牌认证
+    from huggingface_hub import HfApi
+    endpoint = current_app.config.get("HF_PUBLIC_ENDPOINT")
+    # 镜像仅供公开模型使用。False 同时禁止 SDK 自动读取本地令牌。
+    token = False if endpoint else current_app.config.get("HF_TOKEN")
+    api = HfApi(endpoint=endpoint or None, token=token)
     if is_dir_model:
         # 目录型模型(transformers/funasr 等) = 整个仓库目录（config + 权重 + tokenizer）
-        from huggingface_hub import snapshot_download
         _ensure_dir(folder)
-        snapshot_download(repo_id=repo_id, local_dir=folder, token=token)
+        api.snapshot_download(repo_id=repo_id, local_dir=folder)
         return f"models/{sub}", _dir_size(folder)
     # ultralytics：单文件权重(.pt/.onnx/.pth)
-    from huggingface_hub import list_repo_files, hf_hub_download
-    files = list_repo_files(repo_id, token=token)
+    files = api.list_repo_files(repo_id)
     filename, dest_name = _select_huggingface_weight(
         files, want=want, allow_ultralytics_bin=allow_ultralytics_bin,
     )
-    cached = hf_hub_download(repo_id=repo_id, filename=filename, token=token)
+    cached = api.hf_hub_download(repo_id=repo_id, filename=filename)
     _ensure_dir(folder)
     shutil.copy2(cached, os.path.join(folder, dest_name))
     return f"models/{sub}/{dest_name}", os.path.getsize(os.path.join(folder, dest_name))
@@ -1752,6 +1758,18 @@ def answer_question_route(mid):
     return jsonify(code=0, message="完成", data=result)
 
 
+@ai_model_bp.get("/<int:mid>/image-settings")
+@permission_required("ai:model:query")
+def model_image_settings(mid):
+    return image_detection.settings_response(AiModel.query.get_or_404(mid))
+
+
+@ai_model_bp.put("/<int:mid>/image-settings")
+@permission_required("ai:model:edit")
+def save_model_image_settings(mid):
+    return image_detection.settings_response(AiModel.query.get_or_404(mid), update=True)
+
+
 @ai_model_bp.post("/<int:mid>/detect")
 @permission_required("ai:model:query")
 def detect(mid):
@@ -1772,10 +1790,21 @@ def detect(mid):
         conf = 0.25
 
     draw = request.form.get("draw", "1") != "0"  # 实时场景传 0，省服务端画框/编码
+    # Camera clients send draw=0. Preserve their original single-pass behavior.
+    options = None
+    if draw or "inferenceOptions" in request.form:
+        try:
+            options = image_detection.for_request(current_app.config["UPLOAD_FOLDER"], m, request.form)
+        except ValueError as e:
+            return jsonify(code=400, message=str(e)), 400
+        if options:
+            conf = options["confidence"]
     classes = request.form.get("classes")
     prompt = (request.form.get("prompt") or "").strip()
     try:
-        if lib == "vlm-fo1":
+        if options and options["mode"] == "smart":
+            result = image_detection.smart_predict(abs_path, file.read(), options, draw=draw)
+        elif lib == "vlm-fo1":
             from inference import detect_image_vlm_fo1
             result = detect_image_vlm_fo1(
                 abs_path, file.read(), conf=conf, draw=draw,
@@ -2520,6 +2549,8 @@ def _talker_worker(job_id, model_dir, image_path, audio_path, out_path, out_name
 def talking_head_route(mid):
     """数字人合成：上传人像图 + 驱动音频，启动异步任务，返回 jobId。"""
     m = AiModel.query.get_or_404(mid)
+    if m.library != "linly" or m.task != "talking-head" or m.status != "0":
+        return jsonify(code=400, message="请选择已启用的数字人模型"), 400
     path = _abs_model_path(m)
     if path is None:
         return jsonify(code=400, message="该模型暂无本地权重，请先拉取"), 400
@@ -2543,18 +2574,23 @@ def talking_head_route(mid):
     for d in (video_folder, audio_folder, out_folder):
         _ensure_dir(d)
 
-    ts = int(time.time())
-    image_path = os.path.join(video_folder, f"talker_{ts}{img_ext}")
-    audio_path = os.path.join(audio_folder, f"talker_{ts}{aud_ext}")
-    out_name = f"talker_{ts}.mp4"
+    token = uuid.uuid4().hex
+    image_path = os.path.join(video_folder, f"talker_{token}{img_ext}")
+    audio_path = os.path.join(audio_folder, f"talker_{token}{aud_ext}")
+    out_name = f"talker_{token}.mp4"
     out_path = os.path.join(out_folder, out_name)
-    image.save(image_path)
-    audio.save(audio_path)
-
-    job_id = admin_jobs.enqueue(
-        "admin:model-talking-head", model_id=mid,
-        args=[path, image_path, audio_path, out_path, out_name],
-    )
+    try:
+        image.save(image_path)
+        audio.save(audio_path)
+        job_id = admin_jobs.enqueue(
+            "admin:model-talking-head", model_id=mid,
+            args=[path, image_path, audio_path, out_path, out_name],
+        )
+    except Exception:
+        for source in (image_path, audio_path):
+            if os.path.isfile(source):
+                os.remove(source)
+        raise
     return jsonify(code=0, message="任务已启动", data={"jobId": job_id})
 
 
