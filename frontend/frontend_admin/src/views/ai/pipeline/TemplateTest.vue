@@ -1,7 +1,8 @@
 <template>
   <el-dialog
     v-model="visible"
-    width="min(1120px, 96vw)"
+    width="min(1220px, calc(100vw - 24px))"
+    title="应用测试"
     align-center
     append-to-body
     destroy-on-close
@@ -9,15 +10,18 @@
     :close-on-click-modal="false"
     @close="dispose"
   >
-    <template #header>
+    <template #header="{ titleId }">
       <div class="heading">
-        <strong>应用测试</strong><span>{{ name }}</span
-        ><el-tag size="small" type="info">{{ revision }}</el-tag>
+        <h2 :id="titleId">应用测试</h2>
+        <div class="app-identity">
+          <span class="truncate" :title="name">{{ name }}</span>
+          <el-tag size="small" type="info" effect="plain">{{ revision }}</el-tag>
+        </div>
       </div>
     </template>
     <div class="test-layout">
       <section class="workspace">
-        <div class="sources">
+        <div class="sources" role="group" aria-label="测试输入方式">
           <button
             v-for="s in modes"
             :key="s.key"
@@ -71,32 +75,52 @@
             v-model="fps"
             aria-label="采样帧率"
             :disabled="running"
-            style="width: 112px; flex: none"
+            class="sample-rate"
           >
             <el-option v-for="f in [1, 2, 5, 10, 15]" :key="f" :label="f + ' 帧/秒'" :value="f" />
           </el-select>
         </div>
-        <div class="stage">
-          <video
-            v-show="(mode === 'video' || mode === 'webcam') && !result && (url || running)"
-            ref="video"
-            muted
-            playsinline
-            preload="auto"
-            @loadeddata="loaded"
-            @error="mediaError"
-          />
-          <img v-if="result" :src="resultUrl" alt="测试结果" />
-          <img v-else-if="mode === 'image' && url" :src="url" alt="测试原图" />
-          <div v-else-if="!url && !running" class="empty-stage">
-            <el-icon><component :is="modes.find((s) => s.key === mode).icon" /></el-icon>
-            <span>{{ fileMode ? '选择测试素材，预览识别效果' : '开始测试后显示实时识别画面' }}</span>
+        <div class="preview-panel">
+          <div class="preview-header">
+            <span>{{ result ? '识别画面' : '画面预览' }}</span>
+            <span
+              class="state"
+              :class="{ active: running, complete: status === '已完成', failed: status === '测试失败' }"
+              role="status"
+            >
+              <i aria-hidden="true" />{{ status }}
+            </span>
           </div>
-          <span class="state" :class="{ active: running }"><i />{{ status }}</span>
-          <span v-if="running && !result" class="waiting"
-            ><el-icon class="is-loading"><Loading /></el-icon>正在获取首帧</span
+          <div
+            class="stage"
+            :class="{ 'is-empty': !result && !url && !running }"
+            :aria-busy="running && !result"
           >
-          <span class="waiting" v-if="result && !result.ready">本帧未产生节点输出</span>
+            <video
+              v-show="(mode === 'video' || mode === 'webcam') && !result && (url || running)"
+              ref="video"
+              muted
+              playsinline
+              preload="auto"
+              @loadeddata="loaded"
+              @error="mediaError"
+            />
+            <img v-if="result" :src="resultUrl" alt="测试结果" />
+            <img v-else-if="mode === 'image' && url" :src="url" alt="测试原图" />
+            <div v-else-if="!url && !running" class="empty-stage">
+              <div class="empty-icon">
+                <el-icon><component :is="modes.find((s) => s.key === mode).icon" /></el-icon>
+              </div>
+              <strong>{{
+                mode === 'image' ? '选择一张图片' : mode === 'video' ? '选择一段视频' : '等待摄像头画面'
+              }}</strong>
+              <span>{{ fileMode ? '选择素材后点击「开始测试」' : '开始测试后显示实时识别画面' }}</span>
+            </div>
+            <span v-if="running && !result" class="waiting"
+              ><el-icon class="is-loading"><Loading /></el-icon>正在获取首帧</span
+            >
+            <span class="waiting" v-if="result && !result.ready">本帧未产生节点输出</span>
+          </div>
         </div>
         <div v-if="mode === 'video' && duration" class="progress">
           <span>{{ position.toFixed(1) }} / {{ duration.toFixed(1) }} 秒</span>
@@ -114,9 +138,8 @@
             v-if="result"
             :href="resultUrl"
             :download="'测试结果-' + result.frame + (result.mime === 'image/png' ? '.png' : '.jpg')"
-            >保存当前帧</a
+            ><el-icon><Download /></el-icon>保存当前帧</a
           >
-          <span>仅在训练平台测试，不写入告警或调用外部服务。</span>
         </div>
         <el-alert
           v-if="error || problem"
@@ -127,7 +150,7 @@
         />
       </section>
       <aside v-loading="loading">
-        <div class="panel-title">测试配置</div>
+        <h3 class="panel-title">测试配置</h3>
         <div v-for="n in missing" :key="n.id" class="setting">
           <label>{{ label(n.id) }} · 临时模型</label>
           <el-select
@@ -147,6 +170,7 @@
             <el-option v-for="n in dag.nodes" :key="n.id" :value="n.id" :label="label(n.id)" />
           </el-select>
         </div>
+        <p v-if="missing.length" class="panel-note">所选模型仅本次测试有效，不改动编排。</p>
         <div class="summary">
           <div>
             <span>已测帧数</span><b>{{ result?.frame ?? 0 }}</b>
@@ -155,18 +179,13 @@
             <span>当前目标</span><b>{{ result?.ready ? result.boxes.length : '—' }}</b>
           </div>
           <div>
-            <span>耗时 / ms</span><b>{{ result?.ms ?? '—' }}</b>
+            <span>推理耗时</span><b>{{ result?.ms ?? '—' }}<small v-if="result"> ms</small></b>
           </div>
         </div>
-        <div class="panel-title">节点结果</div>
+        <h3 class="panel-title">节点结果</h3>
         <div class="nodes">
-          <button
-            v-for="n in dag.nodes"
-            :key="n.id"
-            :class="{ chosen: n.id === node }"
-            @click="changeNode(n.id)"
-          >
-            <span class="truncate">{{ label(n.id) }}</span>
+          <button v-for="n in dag.nodes" :key="n.id" :aria-pressed="n.id === node" @click="changeNode(n.id)">
+            <span class="node-label truncate" :title="label(n.id)">{{ label(n.id) }}</span>
             <em v-if="stats(n.id)?.skipped" :title="stats(n.id).skipped">已跳过</em>
             <span v-else-if="stats(n.id)?.ready">{{ stats(n.id).count }} 个 · {{ stats(n.id).ms }} ms</span>
             <span v-else>{{ result ? '未输出' : '—' }}</span>
@@ -178,9 +197,15 @@
             JSON.stringify({ boxes: result.boxes, report: result.report, nodes: result.nodes }, null, 2)
           }}</pre>
         </details>
-        <p v-if="missing.length">所选模型仅本次测试有效，不改动编排。</p>
-        <p v-if="mode === 'video'">按视频时间抽帧，处理速度取决于推理耗时。</p>
       </aside>
+      <div class="test-note">
+        <el-icon><InfoFilled /></el-icon>
+        <span
+          >测试结果仅在训练平台预览，告警与外部服务已禁用。<template v-if="mode === 'video'">
+            视频按时间抽帧，处理速度取决于推理耗时。</template
+          ></span
+        >
+      </div>
     </div>
   </el-dialog>
 </template>
@@ -193,6 +218,8 @@ import {
   Camera,
   Monitor,
   Upload,
+  Download,
+  InfoFilled,
   VideoPlay,
   VideoPause,
   Loading,
@@ -553,250 +580,495 @@ async function start() {
 }
 </script>
 <style scoped>
+:global(.el-dialog.template-test) {
+  --test-ink: #172e48;
+  --test-muted: #536b84;
+  --test-line: #dbe4ee;
+  --test-accent: #145ed8;
+  --test-workspace: #f1f5f9;
+  --el-dialog-padding-primary: 0;
+  padding: 0;
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+:global(.template-test .el-dialog__header) {
+  margin: 0;
+  padding: 16px 56px 16px 22px;
+  border-bottom: 1px solid var(--test-line);
+}
+
+:global(.template-test .el-dialog__headerbtn) {
+  width: 44px;
+  height: 44px;
+  top: 10px;
+  right: 10px;
+}
+
 .heading,
-.sources,
+.app-identity,
 .picker,
 .toolbar,
 .state,
 .progress,
 .waiting,
-.empty-stage,
-.nodes button {
+.test-note {
   display: flex;
-  gap: 10px;
   align-items: center;
+  gap: 10px;
 }
+
 .heading {
-  padding-right: 24px;
-  min-width: 0;
+  gap: 16px;
+  min-height: 30px;
 }
-.heading strong {
-  font-size: 18px;
-  color: #102644;
+
+.heading h2 {
   flex: none;
+  white-space: nowrap;
+  margin: 0;
+  color: var(--test-ink);
+  font-size: 18px;
+  font-weight: 650;
 }
-.heading > span,
+
+.app-identity {
+  min-width: 0;
+  padding-left: 16px;
+  border-left: 1px solid var(--test-line);
+  color: var(--test-muted);
+  font-size: 13px;
+}
+
+.app-identity .el-tag {
+  flex-shrink: 0;
+}
+
 .truncate {
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+
 .test-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 304px;
-  gap: 20px;
-  max-height: 78dvh;
+  grid-template-columns: minmax(0, 1fr) 310px;
+  align-items: start;
+  gap: 16px 18px;
+  max-height: min(80dvh, calc(100dvh - 88px));
+  padding: 18px 22px 0;
   overflow: auto;
   overscroll-behavior: contain;
+  scrollbar-color: #b9c9dc transparent;
 }
+
 .test-layout > * {
   min-width: 0;
 }
+
 .workspace {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
+
 .sources {
-  flex-wrap: wrap;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  background: var(--test-workspace);
+  padding: 4px;
+  border-radius: 9px;
 }
+
 .sources button,
 .nodes button {
+  min-width: 0;
   font: inherit;
   cursor: pointer;
-  color: #536880;
+  color: var(--test-muted);
   background: transparent;
-  border: none;
+  border: 1px solid transparent;
   border-radius: 7px;
 }
+
 .sources button {
   display: flex;
-  gap: 6px;
   align-items: center;
-  padding: 9px 14px;
-  background: #f1f5fb;
-  font-weight: 500;
+  justify-content: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 5px 8px;
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
 }
+
+.sources button:not(:disabled):hover,
+.nodes button:hover {
+  background: #edf4fe;
+  color: var(--test-accent);
+}
+
 .sources button[aria-pressed='true'] {
-  background: #116af0;
-  color: white;
+  color: var(--test-accent);
+  border-color: #d4e1f3;
+  background: #fff;
 }
+
 .sources button:disabled {
   cursor: default;
 }
+
+.sources button:disabled[aria-pressed='false'] {
+  opacity: 0.65;
+}
+
+.sources button:focus-visible,
+.nodes button:focus-visible,
+summary:focus-visible,
+.toolbar a:focus-visible {
+  outline: 2px solid var(--test-accent);
+  outline-offset: 2px;
+}
+
 .picker,
 .toolbar,
-.progress {
-  color: #647790;
+.progress,
+.test-note {
+  color: var(--test-muted);
   font-size: 13px;
 }
+
 .picker {
-  min-height: 32px;
+  min-height: 36px;
   justify-content: space-between;
 }
+
 .picker .truncate {
   flex: 1;
 }
-.progress .el-progress {
-  flex: 1;
+
+.picker .sample-rate {
+  width: 112px;
+  flex: none;
 }
+
+.preview-panel {
+  border-radius: 11px;
+  background: #091d33;
+  color: #eaf2fa;
+  overflow: hidden;
+}
+
+.preview-header {
+  box-sizing: border-box;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-height: 41px;
+  padding: 6px 14px;
+  border-bottom: 1px solid #284058;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.state {
+  gap: 6px;
+  border-radius: 6px;
+  padding: 3px 8px;
+  background: #18334e;
+  color: #ccdded;
+  font-weight: 500;
+  font-size: 12px;
+}
+
+.state i {
+  height: 7px;
+  width: 7px;
+  background: currentColor;
+  border-radius: 50%;
+}
+
+.state.active,
+.state.complete {
+  color: #83eee0;
+}
+
+.state.failed {
+  color: #ffb6ad;
+}
+
 .stage {
   position: relative;
   display: grid;
   place-items: center;
   aspect-ratio: 16/9;
-  border-radius: 10px;
-  background: #0c182b;
-  color: white;
+  min-height: 182px;
+  max-height: 49dvh;
   overflow: hidden;
 }
+
+.stage.is-empty {
+  background: radial-gradient(ellipse at center, #163550 0, transparent 74%), #091d33;
+}
+
 .stage > img,
 .stage > video {
   position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: contain;
 }
+
 .empty-stage {
-  flex-direction: column;
-  color: #9caec9;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 16px;
+  text-align: center;
+  color: #b9ccdf;
+  font-size: 13px;
 }
-.empty-stage .el-icon {
-  font-size: 42px;
+
+.empty-stage strong {
+  color: #f2f7fb;
+  font-weight: 600;
+  font-size: 16px;
 }
-.state,
+
+.empty-icon {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  margin-bottom: 4px;
+  border-radius: 11px;
+  border: 1px solid #436880;
+  color: #83eee0;
+  font-size: 24px;
+}
+
 .waiting {
   position: absolute;
-  padding: 6px 10px;
+  bottom: 12px;
+  padding: 5px 9px;
   border-radius: 6px;
-  background: #0f1c30dd;
+  background: #10263b;
   font-size: 12px;
 }
-.state {
-  top: 12px;
-  left: 12px;
+
+.progress span {
+  font-variant-numeric: tabular-nums;
 }
-.state i {
-  height: 7px;
-  width: 7px;
-  background: #9cb1cc;
-  border-radius: 50%;
+
+.progress .el-progress {
+  flex: 1;
 }
-.state.active i {
-  background: #22e3af;
-}
-.waiting {
-  bottom: 16px;
-}
+
 .toolbar {
   flex-wrap: wrap;
 }
+
+.toolbar .el-button--primary {
+  --el-button-bg-color: var(--test-accent);
+  --el-button-border-color: var(--test-accent);
+  --el-button-hover-bg-color: #104eac;
+  --el-button-hover-border-color: #104eac;
+}
+
 .toolbar a {
-  color: #1468d5;
-  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 7px;
+  color: var(--test-accent);
 }
-.toolbar span {
-  margin-left: auto;
+
+.toolbar a:hover {
+  background: #edf4fe;
 }
+
 aside {
   padding: 14px;
-  background: #f6f8fc;
-  border: 1px solid #e2e9f4;
-  border-radius: 10px;
-  overflow: auto;
-  max-height: 72dvh;
+  border: 1px solid var(--test-line);
+  border-radius: 11px;
+  background: #f8fafc;
 }
+
 .panel-title {
+  margin: 0;
   font-size: 14px;
   font-weight: 650;
-  color: #173152;
+  color: var(--test-ink);
 }
+
 .setting {
-  margin: 12px 0;
+  display: grid;
+  gap: 5px;
+  margin-top: 12px;
 }
-.setting label {
-  display: block;
-  margin-bottom: 6px;
-  color: #61728a;
+
+.setting label,
+.panel-note {
+  color: var(--test-muted);
   font-size: 12px;
 }
+
+.panel-note {
+  margin: 8px 0 0;
+}
+
 .summary {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
-  margin: 18px 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 14px 0;
+  padding: 10px 0;
+  border-block: 1px solid var(--test-line);
 }
+
 .summary div {
+  padding-inline: 8px;
   font-size: 12px;
-  color: #6b7e96;
+  color: var(--test-muted);
 }
+
+.summary div + div {
+  border-left: 1px solid var(--test-line);
+}
+
 .summary b {
   display: block;
-  color: #143454;
-  font-size: 19px;
+  margin-top: 5px;
+  color: var(--test-ink);
+  font-size: 18px;
+  font-weight: 650;
   font-variant-numeric: tabular-nums;
-  line-height: 1.7;
+  overflow-wrap: anywhere;
 }
+
+.summary small {
+  font-size: 11px;
+  font-weight: 550;
+}
+
 .nodes {
+  display: grid;
+  gap: 3px;
+  max-height: min(28dvh, 250px);
   margin: 8px 0;
+  overflow: auto;
+  padding: 3px;
 }
+
 .nodes button {
-  width: 100%;
-  padding: 9px 7px;
+  display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  padding: 6px 8px;
+  text-align: left;
   font-size: 12px;
 }
-.nodes button.chosen,
-.nodes button:hover {
-  background: #e3efff;
-  color: #1261ca;
+
+.nodes button[aria-pressed='true'] {
+  background: #e8f1ff;
+  border-color: #c8daf4;
+  color: #104eac;
 }
+
+.node-label {
+  flex: 1;
+}
+
 .nodes button > span:last-child,
 .nodes em {
-  flex: none;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
+
 .nodes em {
-  color: #997127;
+  color: #7d5316;
   font-style: normal;
 }
+
 summary {
+  width: fit-content;
   cursor: pointer;
   font-size: 13px;
-  color: #1261ca;
+  color: var(--test-accent);
 }
+
 pre {
-  overflow: auto;
-  font-size: 11px;
   max-height: 200px;
-}
-aside p {
+  overflow: auto;
   font-size: 12px;
-  color: #62738c;
-  line-height: 1.6;
-  margin: 10px 0 0;
+  padding: 10px;
+  border-radius: 7px;
+  background: var(--test-workspace);
 }
-@media (max-width: 840px) {
+
+.test-note {
+  grid-column: 1 / -1;
+  gap: 7px;
+  margin-inline: -22px;
+  padding: 10px 22px;
+  border-top: 1px solid var(--test-line);
+  background: #f8fafc;
+  line-height: 1.5;
+}
+
+.test-note .el-icon {
+  flex: none;
+}
+
+@media (max-width: 860px) {
   .test-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    padding-inline: 14px;
   }
-  .sources button {
-    font-size: 12px;
-    padding: 8px;
+
+  .nodes {
+    max-height: 220px;
   }
-  .toolbar span {
-    margin: 0;
+
+  .test-note {
+    margin-inline: -14px;
+    padding-inline: 14px;
   }
+}
+
+@media (max-width: 490px) {
+  :global(.template-test .el-dialog__header) {
+    padding-left: 14px;
+  }
+
+  .heading {
+    gap: 9px;
+  }
+
+  .app-identity {
+    gap: 6px;
+    padding-left: 9px;
+  }
+
+  .sources {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .picker {
     flex-wrap: wrap;
   }
-  .picker .el-select {
+
+  .picker .el-select:not(.sample-rate) {
     flex: 1;
-    min-width: 120px;
-  }
-  aside {
-    max-height: none;
+    min-width: 140px;
   }
 }
 </style>
