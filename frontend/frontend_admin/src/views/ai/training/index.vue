@@ -130,8 +130,10 @@
           </el-table-column>
           <el-table-column label="操作" width="300" fixed="right">
             <template #default="{ row }">
-              <el-button size="small" type="primary" v-if="row.status === 'pending' || row.status === 'failed'"
+              <el-button size="small" type="primary" v-if="!row.currentEpoch && ['pending', 'failed', 'cancelled'].includes(row.status)"
                 @click="startJob(row)">启动</el-button>
+              <el-button v-if="row.currentEpoch && ['cancelled', 'failed'].includes(row.status)"
+                size="small" type="primary" :loading="resumingId === row.id" @click="resumeJob(row)">断点续训</el-button>
               <el-button
                 size="small"
                 type="warning"
@@ -311,6 +313,10 @@
           </el-radio-group>
         </el-form-item>
 
+        <el-form-item v-if="jobForm.device !== 'cpu'" label="加载进程数">
+          <el-input-number v-model="jobForm.workers" :min="0" :max="16" :precision="0" />
+          <span class="field-hint-inline">workers，设为 0 时由训练进程读取数据</span>
+        </el-form-item>
         <el-divider content-position="left">数据增强</el-divider>
         <el-form-item label="增强模式">
           <div class="aug-field">
@@ -424,7 +430,9 @@
                 <span class="meta-dot">·</span>
                 <span><b>基座</b> {{ detailJob.baseModel || '—' }}</span>
                 <span class="meta-dot">·</span>
-                <span><b>设备</b> {{ detailJob.device === '0' ? 'GPU' : 'CPU' }}</span>
+                <span><b>设备</b> {{ detailDevice }}</span>
+                <span v-if="detailJob.hyperparams"><b>Workers</b> {{ detailJob.hyperparams.workers ?? 0 }}</span>
+                <span v-if="detailJob.hyperparams?.resumeEpoch"><b>续训起点</b> 第 {{ detailJob.hyperparams.resumeEpoch + 1 }} 轮</span>
               </div>
             </div>
             <el-tag :type="jobStatusType(detailJob.status)" effect="dark" size="large" round>
@@ -550,17 +558,22 @@
                   </div>
                 </div>
                 <div class="wf-body">
+                  <DetectionSettings v-if="detailOpen && detailJob.status === 'done'" ref="testSettings" job
+                    :id="detailJob.id" :key="detailJob.id" />
                   <div class="wf-actions">
-                    <el-upload :show-file-list="false" :auto-upload="false" accept="image/*" :on-change="onTestPick">
+                    <el-upload :show-file-list="false" :auto-upload="false" accept="image/*" :on-change="onTestPick" :disabled="testing">
                       <el-button :icon="Upload" :disabled="detailJob.status !== 'done'">选择图片</el-button>
                     </el-upload>
-                    <el-button type="primary" :loading="testing" :disabled="!testFile || detailJob.status !== 'done'" @click="runTest">
+                    <el-button type="primary" :loading="testing" :disabled="!testFile || !testSettings?.ready || detailJob.status !== 'done'" @click="runTest">
                       运行推理
                     </el-button>
                   </div>
+                  <div v-if="testFile" class="wf-desc">{{ testFile.name }}</div>
+                  <DetectionSummary :result="testResult" />
                   <div v-if="testResult?.imageBase64" class="test-preview">
-                    <img :src="'data:image/jpeg;base64,' + testResult.imageBase64" alt="检测结果" />
-                    <p>检出 <b>{{ testResult.count }}</b> 个目标</p>
+                    <el-image :src="'data:image/jpeg;base64,' + testResult.imageBase64" fit="contain" preview-teleported
+                      :preview-src-list="['data:image/jpeg;base64,' + testResult.imageBase64]" alt="检测结果" />
+                    <p v-if="!testResult.inference">检出 <b>{{ testResult.count }}</b> 个目标</p>
                   </div>
                   <div v-else class="wf-placeholder">训练完成后可上传测试图</div>
                 </div>
@@ -684,6 +697,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh, Edit, Delete, Upload, Document, VideoCamera, QuestionFilled } from '@element-plus/icons-vue'
 import { trainingApi } from '../../../api/ai'
+import DetectionSettings from '../DetectionSettings.vue'
+import DetectionSummary from '../DetectionSummary.vue'
 import AnnotateToolsPanel from './annotateTools.vue'
 import QualityPanel from './quality.vue'
 import ConvertPanel from './convert.vue'
@@ -977,6 +992,7 @@ const defaultJobForm = () => ({
   imgsz: 640,
   patience: 20,
   device: 'cpu',
+  workers: 8,
   enhancedAug: false,
   mosaic: 1.0,
   mixup: 0.1,
@@ -1236,6 +1252,38 @@ async function startJob(row) {
   openJobDetail(row)
 }
 
+const resumingId = ref(null)
+
+async function resumeJob(row) {
+  if (resumingId.value !== null) return
+  resumingId.value = row.id
+  try {
+    const { data } = await trainingApi.jobProgress(row.id)
+    const cpu = data.hyperparams?.device === 'cpu'
+    let workers = 0
+    const text = '从最后完整断点继续，保留模型、优化器和训练历史。'
+    if (cpu) {
+      await ElMessageBox.confirm(text, '断点续训')
+    } else {
+      const input = await ElMessageBox.prompt(text + '请输入数据加载进程数（0–16）。', '断点续训', {
+        inputValue: String(data.hyperparams?.workers || 8),
+        inputPattern: /^(?:[0-9]|1[0-6])$/,
+        inputErrorMessage: '请输入 0 到 16 之间的整数',
+        confirmButtonText: '继续训练',
+      })
+      workers = Number(input.value)
+    }
+    const res = await trainingApi.resumeJob(row.id, workers)
+    ElMessage.success(res.message)
+    await loadJobs()
+    await openJobDetail(res.data)
+  } catch (err) {
+    if (err !== 'cancel' && err !== 'close') ElMessage.error(err.message || '续训请求失败')
+  } finally {
+    resumingId.value = null
+  }
+}
+
 const cancellingId = ref(null)
 
 async function cancelJob(row) {
@@ -1315,6 +1363,16 @@ const CHART_LABELS = {
   'PR_curve.png': 'PR 曲线'
 }
 
+const detailDevice = computed(() => {
+  const job = detailJob.value
+  // 列表没有超参数，等待进度接口返回后再显示设备。
+  const device = String(job?.hyperparams?.device ?? job?.device ?? '').trim()
+  if (!device) return '—'
+  if (device.toLowerCase() === 'cpu') return 'CPU'
+  const gpu = device.match(/^(?:cuda:)?(\d+)$/i)
+  return gpu ? `GPU (cuda:${gpu[1]})` : device
+})
+
 const detailMap50 = computed(() =>
   fmtMetric(detailJob.value?.latestMetrics, 'metrics/mAP50(B)')
 )
@@ -1367,6 +1425,7 @@ async function openJobDetail(row) {
   monitorTab.value = row.status === 'done' ? 'workflow' : 'charts'
   valResult.value = null
   testResult.value = null
+  testFile.value = null
   exportInfo.value = null
   trainLogText.value = ''
   valLogText.value = ''
@@ -1398,6 +1457,7 @@ function stopPoll() {
 
 watch(detailOpen, (v) => {
   if (!v) {
+    if (route.query.jobId) router.replace({ path:route.path, query:{ ...route.query, jobId:undefined } })
     stopPoll()
     chartBlobUrls.forEach(u => URL.revokeObjectURL(u))
     chartBlobUrls.length = 0
@@ -1416,6 +1476,7 @@ onBeforeUnmount(() => {
 const validating = ref(false)
 const valResult = ref(null)
 const testing = ref(false)
+const testSettings = ref(null)
 const testFile = ref(null)
 const testResult = ref(null)
 const exporting = ref(false)
@@ -1474,16 +1535,20 @@ async function runValidate() {
   } finally { validating.value = false }
 }
 
-function onTestPick(f) { testFile.value = f.raw }
+function onTestPick(f) { testFile.value = f.raw; testResult.value = null }
 
 async function runTest() {
   if (!testFile.value) return
+  const id = detailJob.value.id
+  const file = testFile.value
+  const fd = new FormData()
+  if (!testSettings.value?.append(fd)) return
   testing.value = true
+  testResult.value = null
   try {
-    const fd = new FormData()
-    fd.append('image', testFile.value)
-    const res = await trainingApi.testJob(detailJob.value.id, fd)
-    testResult.value = res.data
+    fd.append('image', file)
+    const res = await trainingApi.testJob(id, fd)
+    if (id === detailJob.value?.id && testFile.value === file) testResult.value = res.data
   } finally { testing.value = false }
 }
 
@@ -1548,11 +1613,38 @@ watch(detailOpen, (v) => {
   }
 })
 
+// The dashboard only links to records in the first page. Resolve them using
+// this user's current lists before opening either tool.
+watch(() => route.query.tab, tab => {
+  if (['dataset', 'annotate', 'job', 'formats'].includes(tab)) activeTab.value = tab
+  else if (!tab) activeTab.value = 'dataset'
+}, { immediate: true })
+
+// Keep the address aligned with manual tab switches, so pinned links
+// still navigate when the user returns to a previously selected tab.
+watch(activeTab, tab => {
+  if ((route.query.tab || 'dataset') !== tab) {
+    router.replace({ path:route.path, query:{ ...route.query, tab, jobId:undefined, datasetId:undefined } })
+  }
+})
+
 onMounted(async () => {
   loadFormats()
   loadBaseModels()
-  loadDatasets()
-  loadJobs()
+  const datasetLoad = loadDatasets()
+  const jobLoad = loadJobs()
+  const { tab, jobId, datasetId } = route.query
+  if (tab === 'job' && jobId) {
+    await jobLoad
+    const row = jobs.value.find(item => String(item.id) === jobId)
+    if (row) await openJobDetail(row)
+    else ElMessage.warning('该任务已不在最近列表中，请在训练任务中查找')
+  } else if (tab === 'annotate' && datasetId) {
+    await datasetLoad
+    const row = datasets.value.find(item => String(item.id) === datasetId)
+    if (row) openAnnotate(row)
+    else ElMessage.warning('请重新选择数据集')
+  }
   if (route.query.preset === 'badminton') {
     await applyBadmintonPreset()
     // 清理 query，避免重复弹窗
@@ -1837,9 +1929,9 @@ onMounted(async () => {
   border-radius: 8px;
   border: 1px solid #ebeef5;
 }
-.test-preview img {
+.test-preview .el-image {
   width: 100%;
-  max-height: 220px;
+  height: 220px;
   object-fit: contain;
   border-radius: 6px;
   background: #f5f7fa;

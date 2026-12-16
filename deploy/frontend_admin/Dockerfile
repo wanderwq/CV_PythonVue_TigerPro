@@ -8,6 +8,7 @@ COPY frontend/frontend_admin/package.json frontend/frontend_admin/package-lock.j
 RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
 
 COPY frontend/frontend_admin/ ./
+COPY frontend/shared/ /shared/
 ENV VITE_PORTAL_URL=$VITE_PORTAL_URL \
     VITE_BASE=$VITE_BASE
 RUN npm run build

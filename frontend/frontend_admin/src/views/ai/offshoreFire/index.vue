@@ -7,7 +7,7 @@
           <div class="banner-kicker">OFFSHORE CCR · 三区协同边缘视觉安防 + MOSS-LIVE 全双工语音联动</div>
           <h2 class="banner-title">海上平台烟火视觉监测 · 防爆边缘三区协同工作台</h2>
           <p class="banner-sub">
-            集成海雾/油污/低照度物理退化仿真、LAB-CLAHE 自适应门控、6 型号轻量化烟火检测、置信度加权 CW-CUSUM 序贯决策与海事 VSAT 窄带回传；支持一键唤出 MOSS-Live 语音指挥官，动嘴即可驱动检测并实时联动图表。
+            先用原始视频检测烟雾和火焰，再模拟海雾、油污或低照度，对比告警结果。海上与沿岸实拍包含受控火炬、云雾和海面反光，供离线测试。
           </p>
         </div>
         <div class="banner-actions">
@@ -30,7 +30,7 @@
         <span class="zf-arrow">→</span>
         <div class="zf-node zf2">
           <span class="zf-tag">Zone 2</span>
-          <span class="zf-txt">纯CPU边缘节点（CLAHE门控 + 6模型 + CW-CUSUM）</span>
+          <span class="zf-txt">GPU 优先 · CPU 回退 · CW-CUSUM 告警</span>
         </div>
         <span class="zf-arrow">→</span>
         <div class="zf-node zf3">
@@ -54,34 +54,38 @@
           <template #header>
             <div class="card-hd">
               <span>三区协同参数配置</span>
-              <el-tag size="small" type="success">{{ readyModelCount }}/6 模型就绪 · {{ readyVideoCount }}/6 视频就绪</el-tag>
+              <el-tag size="small" type="success">{{ readyModels.length }} 个模型 · {{ readyVideos.length }} 段视频可用</el-tag>
             </div>
           </template>
 
           <el-form label-position="top" size="small">
             <!-- Zone 1 -->
             <div class="zone-divider z1">Zone 1 · 防爆危险区视频源与恶劣海况退化</div>
-            <el-form-item label="本地测试视频（backend/uploads/offshore_fire/videos）">
-              <el-select v-model="form.videoKey" style="width: 100%" placeholder="选择内置测试视频">
-                <el-option
-                  v-for="v in assets.videos"
-                  :key="v.key"
-                  :label="`${v.name} (${v.frames}帧 · ${v.resolution})`"
-                  :value="v.key"
-                  :disabled="!v.exists"
-                >
-                  <div class="opt-row">
-                    <span>{{ v.name }}</span>
-                    <el-tag size="small" :type="v.category === 'positive' ? 'danger' : 'info'">
-                      {{ v.category === 'positive' ? '烟火正样本' : '干扰负样本' }}
-                    </el-tag>
-                  </div>
-                </el-option>
+            <el-form-item label="内置测试视频">
+              <el-select
+                v-model="form.videoKey" style="width: 100%" placeholder="选择内置测试视频"
+                filterable :disabled="running || previewing || !!uploadFile"
+              >
+                <el-option-group v-for="group in videoGroups" :key="group.label" :label="group.label">
+                  <el-option v-for="v in group.items" :key="v.key" :label="v.name" :value="v.key">
+                    <div class="opt-row">
+                      <span>{{ v.name }}</span>
+                      <el-tag size="small" :type="v.category === 'positive' ? 'danger' : v.category === 'controlled' ? 'warning' : 'info'">
+                        {{ categoryLabels[v.category] || v.category }}
+                      </el-tag>
+                    </div>
+                  </el-option>
+                </el-option-group>
               </el-select>
+              <SourceVideo
+                v-if="selectedVideo && !uploadFile" :key="selectedVideo.key" :video="selectedVideo"
+                :start-sec="startSec" :busy="running || previewing" @select="startSec = $event"
+              />
             </el-form-item>
 
             <el-form-item label="或上传自定义视频文件（可选，优先于内置视频）">
               <el-upload
+                :disabled="running || previewing"
                 :auto-upload="false"
                 :limit="1"
                 accept="video/*"
@@ -90,6 +94,7 @@
               >
                 <el-button size="small">选择本地 MP4 视频</el-button>
               </el-upload>
+              <span v-if="uploadFile" class="model-hint">已选择上传视频，请直接运行全流程分析。</span>
             </el-form-item>
 
             <el-form-item label="一键海况退化场景预设">
@@ -113,14 +118,13 @@
 
             <!-- Zone 2 -->
             <div class="zone-divider z2">Zone 2 · 防爆边缘节点推理与风险校准决策</div>
-            <el-form-item label="轻量化烟火检测模型（backend/uploads/models）">
+            <el-form-item label="烟火检测模型">
               <el-select v-model="form.modelCode" style="width: 100%">
                 <el-option
-                  v-for="m in assets.models"
+                  v-for="m in readyModels"
                   :key="m.code"
                   :label="`${m.label} [${m.format} · ${m.sizeMB}MB]`"
                   :value="m.code"
-                  :disabled="!m.exists"
                 />
               </el-select>
               <div v-if="selectedModel" class="model-hint">{{ selectedModel.notes }}</div>
@@ -177,11 +181,19 @@
               </el-col>
             </el-row>
 
+            <el-form-item label="场景复核">
+              <el-switch v-model="form.enableSceneReview" active-text="云雾与强光复核" :disabled="running || previewing" />
+              <FlareZone v-if="form.enableSceneReview && (uploadFile || selectedVideo)"
+                         v-model="flareZone" :video-key="form.videoKey" :file="uploadFile"
+                         :start-sec="uploadFile ? 0 : startSec" :seconds="form.maxFrames / form.sampleFps"
+                         :busy="running || previewing" />
+              <div class="model-hint">疑似干扰保留证据，需人工复核。受控火炬需手动框选，切换视频或起点后重置。</div>
+            </el-form-item>
             <div class="action-bar">
-              <el-button type="primary" :loading="running" @click="runAnalysis" style="flex: 1">
+              <el-button type="primary" :disabled="previewing || !form.modelCode || (!uploadFile && !form.videoKey)" :loading="running" @click="runAnalysis" style="flex: 1">
                 运行三区协同全流程分析
               </el-button>
-              <el-button :loading="previewing" @click="runPreview">单帧退化/增强预览</el-button>
+              <el-button :disabled="running || !form.modelCode || !form.videoKey || !!uploadFile" :loading="previewing" @click="runPreview">内置视频单帧预览</el-button>
             </div>
           </el-form>
         </el-card>
@@ -196,7 +208,7 @@
               <!-- 单帧退化/CLAHE 即时预览区 -->
               <div v-if="preview" class="preview-strip">
                 <div class="strip-head">
-                  <span>单帧退化与 LAB-CLAHE 增强对比（帧 #{{ preview.frameIndex }} · 对比度 {{ preview.quality.contrast }} · 清晰度 {{ preview.quality.sharpness }}）</span>
+                  <span>{{ preview.modelCode }} · {{ deviceLabel(preview) }} · 增强对比（原片 {{ preview.timeSec }} s · 帧 #{{ preview.frameIndex }} · 对比度 {{ preview.quality.contrast }} · 清晰度 {{ preview.quality.sharpness }}）</span>
                   <el-tag size="small" :type="preview.quality.lensFouled ? 'warning' : 'success'">
                     {{ preview.quality.lensFouled ? '镜面油污模糊预警（建议联动雨刷）' : '视窗清晰度正常' }}
                   </el-tag>
@@ -225,13 +237,29 @@
 
               <!-- 全流程分析 KPI -->
               <template v-if="analysis">
+                <div class="strip-head">
+                  <span>{{ analysis.summary.videoName }} · 从 {{ analysis.summary.startSec }} 秒开始 · {{ analysis.summary.modelCode }} · {{ analysis.summary.modelName }}</span>
+                  <el-tag :type="analysis.summary.cpuFallback ? 'warning' : 'success'">
+                    {{ deviceLabel(analysis.summary) }} · {{ analysis.summary.imgsz }} px
+                  </el-tag>
+                </div>
+                <el-alert :closable="false" :type="analysis.summary.reviewCount ? 'warning' : 'info'">
+                  <template #title>
+                    {{ analysis.summary.sceneReview ? (analysis.summary.flareZone ? '场景复核 · 已框选火炬' : '场景复核 · 未框选火炬') : '场景复核已关闭' }}
+                    · 原始告警 {{ analysis.summary.originalAlarms }} 次 · 待复核 {{ analysis.summary.reviewCount }} 次 · 后续升级 {{ analysis.summary.escalations }} 次
+                  </template>
+                  <template v-if="analysis.summary.reviewCount">
+                    {{ reviewReasons }}
+                    <el-button link type="primary" @click="activeTab = 'zone3'">查看复核证据</el-button>
+                  </template>
+                </el-alert>
                 <el-row :gutter="10" class="kpi-row">
                   <el-col :span="4">
                     <div class="kpi-card">
                       <div class="kpi-val" :class="analysis.summary.cusumAlarms > 0 ? 'txt-danger' : 'txt-ok'">
                         {{ analysis.summary.cusumAlarms }} 次
                       </div>
-                      <div class="kpi-lbl">CW-CUSUM 告警<br />首报 {{ analysis.summary.firstCusumSec ?? '—' }}s</div>
+                      <div class="kpi-lbl">主告警<br />首报 {{ analysis.summary.firstCusumSec ?? '—' }}s</div>
                     </div>
                   </el-col>
                   <el-col :span="4">
@@ -243,7 +271,7 @@
                   <el-col :span="4">
                     <div class="kpi-card">
                       <div class="kpi-val">{{ analysis.summary.medianInferMs }} ms</div>
-                      <div class="kpi-lbl">纯CPU中位时延<br />{{ analysis.summary.effectiveFps }} 帧/s</div>
+                      <div class="kpi-lbl">推理中位时延<br />{{ analysis.summary.effectiveFps }} 帧/s</div>
                     </div>
                   </el-col>
                   <el-col :span="4">
@@ -295,7 +323,7 @@
                 </div>
               </template>
 
-              <el-empty v-else-if="!preview" description="选择左侧本地模型与测试视频，点击“运行三区协同全流程分析”或“单帧退化/增强预览”" />
+              <el-empty v-else-if="!preview" description="选择左侧本地模型与测试视频，点击“运行三区协同全流程分析”或“内置视频单帧预览”" />
             </el-tab-pane>
 
             <!-- Tab 2: Zone 3 窄带事件回传包与 CCR/ROC 复核闭环 -->
@@ -305,9 +333,12 @@
                   <el-col v-for="pkt in analysis.telemetry" :key="pkt.packetId" :xs="24" :md="12" style="margin-bottom: 12px">
                     <el-card shadow="hover" class="pkt-card">
                       <div class="pkt-hd">
-                        <el-tag type="danger" size="small">{{ pkt.packetId }} · t={{ pkt.timestampSec }}s</el-tag>
+                        <el-tag :type="pkt.event === 'review' ? 'warning' : 'danger'" size="small">
+                          {{ pkt.event === 'review' ? '待复核' : pkt.event === 'escalated' ? '升级告警' : '主告警' }} · {{ pkt.timestampSec }}s
+                        </el-tag>
                         <span class="pkt-size">窄带负载 {{ pkt.payloadKB }} KB</span>
                       </div>
+                      <div class="pkt-meta">{{ pkt.packetId }} {{ pkt.reviewReason }}</div>
                       <img :src="pkt.evidenceImage" class="pkt-img" />
                       <div class="pkt-meta">
                         模型 {{ pkt.modelCode }} · 置信度 {{ (pkt.maxConf * 100).toFixed(1) }}% · CUSUM S={{ pkt.cusumS }} · 面积脉动 {{ (pkt.areaPulse * 100).toFixed(1) }}%
@@ -340,9 +371,9 @@
               </el-table>
             </el-tab-pane>
 
-            <!-- Tab 3: 论文 6 模型基准与本地资产清单 -->
-            <el-tab-pane label="6 模型基准与本地测试资产" name="benchmark">
-              <div class="bench-section-title">1. 已集成的 6 个本地轻量化烟火检测模型（backend/uploads/models）</div>
+            <!-- Tab 3: 模型基准与本地资产清单 -->
+            <el-tab-pane label="模型基准与本地测试资产" name="benchmark">
+              <div class="bench-section-title">1. 本地烟火模型（{{ readyModels.length }} 个就绪，基准指标仅供参考）</div>
               <el-table :data="benchmarkModelRows" size="small" stripe border>
                 <el-table-column prop="code" label="编号" width="60" />
                 <el-table-column prop="name" label="模型" width="130" />
@@ -360,10 +391,10 @@
                 </el-table-column>
               </el-table>
 
-              <div class="bench-section-title" style="margin-top: 14px">2. 已集成的 6 段本地测试视频（backend/uploads/offshore_fire/videos）</div>
+              <div class="bench-section-title" style="margin-top: 14px">2. 内置视频（{{ readyVideos.length }} 段就绪）</div>
               <el-table :data="assets.videos" size="small" stripe border>
                 <el-table-column prop="name" label="测试视频" min-width="180" />
-                <el-table-column prop="scene" label="模拟场景" min-width="180" />
+                <el-table-column prop="scene" label="场景" min-width="180" />
                 <el-table-column prop="resolution" label="分辨率" width="95" />
                 <el-table-column prop="frames" label="总帧数" width="75" />
                 <el-table-column prop="sizeMB" label="大小(MB)" width="85" />
@@ -382,10 +413,12 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import * as echarts from 'echarts'
 import { offshoreFireApi } from '../../../api/offshoreFire'
+import FlareZone from './FlareZone.vue'
+import SourceVideo from './SourceVideo.vue'
 import MossLiveVoiceDock from '../../../components/MossLiveVoiceDock.vue'
 
 const activeTab = ref('live')
@@ -396,6 +429,9 @@ const previewing = ref(false)
 const uploadFile = ref(null)
 const preview = ref(null)
 const analysis = ref(null)
+const flareZone = ref(null)
+const reviewReasons = computed(() => [...new Set((analysis.value?.telemetry || [])
+  .map(p => p.reviewReason).filter(Boolean))].join('、'))
 const feedbackList = ref([])
 const chartRef = ref(null)
 let chartInst = null
@@ -409,9 +445,9 @@ const assets = reactive({
 
 const selectedPreset = ref('zone1_balanced')
 const form = reactive({
-  videoKey: 'pos_factory_fire',
-  modelCode: 'F4',
-  fogBeta: 0.8,
+  videoKey: '',
+  modelCode: '',
+  fogBeta: 0,
   blurSigma: 0.0,
   lowGamma: 1.0,
   claheMode: 'auto',
@@ -419,14 +455,37 @@ const form = reactive({
   binaryN: 3,
   cooldownSec: 30,
   confOp: 0.35,
+  enableSceneReview: true,
   enableDynamicFilter: true,
   areaPulseMin: 0.04,
   sampleFps: 5,
   maxFrames: 40,
 })
 
-const readyModelCount = computed(() => assets.models.filter((m) => m.exists).length)
-const readyVideoCount = computed(() => assets.videos.filter((v) => v.exists).length)
+const readyModels = computed(() => assets.models.filter((m) => m.exists))
+const readyVideos = computed(() => assets.videos.filter((v) => v.exists))
+const categoryLabels = { positive: '烟火正样本', negative: '干扰负样本', controlled: '受控燃烧', interference: '干扰测试' }
+const videoGroups = computed(() => [
+  { label: '海上与沿岸实拍', items: readyVideos.value.filter(v => v.sampleStarts) },
+  { label: '通用测试视频', items: readyVideos.value.filter(v => !v.sampleStarts) },
+].filter(group => group.items.length))
+const selectedVideo = computed(() => readyVideos.value.find(v => v.key === form.videoKey))
+const startSec = ref(0)
+watch(selectedVideo, video => {
+  startSec.value = video?.sampleStarts?.[0] ?? 0
+}, { flush: 'sync' })
+watch([selectedVideo, startSec, uploadFile], () => {
+  flareZone.value = null
+  preview.value = null
+  analysis.value = null
+  chartInst?.dispose()
+  chartInst = null
+}, { flush: 'sync' })
+
+function deviceLabel(result) {
+  if (result.cpuFallback) return 'CPU 回退'
+  return result.device?.startsWith('cuda') ? 'GPU · ' + result.device : result.device || '设备未知'
+}
 const selectedModel = computed(() => assets.models.find((m) => m.code === form.modelCode))
 
 const benchmarkModelRows = computed(() => {
@@ -480,6 +539,8 @@ async function onVoiceToolSync(payload) {
     if (a.model_code) form.modelCode = a.model_code
     if (a.fog_beta !== undefined) form.fogBeta = Number(a.fog_beta)
     if (a.clahe_mode) form.claheMode = a.clahe_mode
+    startSec.value = payload.uiSync.summary.startSec ?? 0
+    flareZone.value = null
     analysis.value = payload.uiSync
     activeTab.value = 'live'
     await nextTick()
@@ -498,6 +559,8 @@ async function loadAssets() {
     const d = res?.data || res
     assets.models = d.models || []
     assets.videos = d.videos || []
+    form.modelCode = (readyModels.value.find(m => m.code === d.defaultModel) || readyModels.value[0])?.code || ''
+    form.videoKey = (readyVideos.value.find(v => v.key === d.defaultVideo) || readyVideos.value[0])?.key || ''
     assets.benchmark = d.benchmark || null
     assets.riskPresets = d.riskPresets || []
     feedbackList.value = d.feedbackHistory || []
@@ -511,6 +574,7 @@ async function runPreview() {
   try {
     const res = await offshoreFireApi.previewDegradation({
       videoKey: form.videoKey,
+      startSec: startSec.value,
       modelCode: form.modelCode,
       fogBeta: form.fogBeta,
       blurSigma: form.blurSigma,
@@ -530,13 +594,15 @@ async function runAnalysis() {
   running.value = true
   try {
     let res
+    const zone = form.enableSceneReview ? flareZone.value : null
     if (uploadFile.value) {
       const fd = new FormData()
       fd.append('file', uploadFile.value)
+      if (zone) fd.append('flareZone', JSON.stringify(zone))
       Object.entries(form).forEach(([k, v]) => fd.append(k, String(v)))
       res = await offshoreFireApi.analyzeUpload(fd)
     } else {
-      res = await offshoreFireApi.analyzeJson({ ...form })
+      res = await offshoreFireApi.analyzeJson({ ...form, startSec: startSec.value, flareZone: zone })
     }
     analysis.value = res?.data || res
     activeTab.value = 'live'
@@ -560,8 +626,11 @@ function renderChart() {
   const confs = tl.map((r) => +(r.maxConf * 100).toFixed(1))
   const cusums = tl.map((r) => r.cusumS)
   const alarmPts = tl
-    .filter((r) => r.cusumAlarm)
-    .map((r) => ({ name: 'CW-CUSUM告警', xAxis: `${r.timeSec}s`, yAxis: r.cusumS }))
+    .filter(r => r.cusumAlarm || r.event === 'review')
+    .map(r => ({
+      value: r.event === 'review' ? '复核' : '告警', xAxis: `${r.timeSec}s`, yAxis: r.cusumS,
+      itemStyle: { color: r.event === 'review' ? '#B45309' : '#DC2626' },
+    }))
 
   chartInst.setOption({
     title: { text: '逐帧检测置信度 c_t 与 CW-CUSUM 累积证据 S_t 时序演化', left: 'center', textStyle: { fontSize: 13 } },

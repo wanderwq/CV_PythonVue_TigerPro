@@ -37,7 +37,7 @@
             </el-option>
           </el-select>
         </el-form-item>
-        <el-form-item label="置信度">
+        <el-form-item v-if="!imageSettings?.supported" label="置信度">
           <el-slider v-model="conf" :min="0.05" :max="0.95" :step="0.05" style="width: 160px" />
         </el-form-item>
         <el-form-item v-if="isOmdetModel" label="提示类别">
@@ -76,7 +76,7 @@
         </el-form-item>
         <el-form-item class="alert-action-item">
           <div class="alert-action-row">
-            <el-button type="primary" :icon="VideoPlay" :loading="detecting" :disabled="!modelId || !file" @click="detect">开始检测</el-button>
+            <el-button type="primary" :icon="VideoPlay" :loading="detecting" :disabled="!modelId || !file || !imageSettings?.ready" @click="detect">开始检测</el-button>
             <el-checkbox v-model="alertEnabled" :disabled="detecting" style="margin-left: 12px">启用告警</el-checkbox>
             <el-alert
               v-if="alertEnabled && allModels.length && filteredModels.length"
@@ -90,6 +90,7 @@
           </div>
         </el-form-item>
       </el-form>
+      <DetectionSettings v-if="modelId" :id="modelId" :key="modelId" ref="imageSettings" />
       <SelectedModelGuide :model="selectedModel" page="image" />
       <div v-if="imageInfo" class="picked">
         <el-icon><Picture /></el-icon>
@@ -171,7 +172,7 @@
           </div>
           <div class="img-box stage" ref="stageEl">
             <template v-if="result">
-              <img ref="imgEl" :src="previewSrc" class="stage-img" @load="onImgLoad" />
+              <img ref="imgEl" :src="result.suspectCount ? resultSrc : previewSrc" class="stage-img" @load="onImgLoad" />
               <canvas ref="overlayEl" class="stage-canvas" @click="onCanvasClick"></canvas>
             </template>
             <el-empty v-else :image-size="80" description="尚未检测" />
@@ -180,6 +181,7 @@
       </div>
 
       <div v-if="!detecting && result" class="result-meta">
+        <DetectionSummary :result="result" />
         <el-alert :title="`检测到 ${result.count} 个目标（图像 ${result.width}×${result.height}）·点击表格行或图中框可联动高亮`" type="success" :closable="false" />
         <div v-if="classCountSummary.length" class="class-count-bar">
           <span class="cc-label">按类别计数</span>
@@ -374,11 +376,14 @@ import {
   categoriesFromModels,
 } from '../../../utils/alertModels'
 import SelectedModelGuide from '../components/SelectedModelGuide.vue'
+import DetectionSettings from '../DetectionSettings.vue'
+import DetectionSummary from '../DetectionSummary.vue'
 import jsPDF from 'jspdf'
 import html2canvas from 'html2canvas'
 import { syncContainCanvas, canvasOffsetToImageXY } from '../../../utils/containCanvas'
 
 const allModels = ref([])
+const imageSettings = ref(null)
 const modelId = ref(null)
 const category = ref('')
 const conf = ref(0.25)
@@ -703,6 +708,11 @@ const onPick = (uploadFile) => {
 }
 
 const detect = async () => {
+  const id = modelId.value
+  const selected = file.value
+  const fd = new FormData()
+  if (!imageSettings.value?.append(fd)) return
+  const threshold = imageSettings.value.confidence ?? conf.value
   detecting.value = true
   startTime = Date.now()
   elapsedMs.value = 0
@@ -710,9 +720,8 @@ const detect = async () => {
   liveOverlay.value = null
   progTimer = setInterval(() => { elapsedMs.value = Date.now() - startTime }, 100)
   try {
-    const fd = new FormData()
-    fd.append('file', file.value)
-    fd.append('conf', conf.value)
+    fd.append('file', selected)
+    if (!imageSettings.value.supported) fd.append('conf', threshold)
     if (isOmdetModel.value && promptClasses.value.trim()) {
       fd.append('classes', promptClasses.value.trim())
     }
@@ -720,9 +729,10 @@ const detect = async () => {
       if (vlmPrompt.value.trim()) fd.append('prompt', vlmPrompt.value.trim())
       if (promptClasses.value.trim()) fd.append('classes', promptClasses.value.trim())
     }
-    const res = await modelApi.detect(modelId.value, fd)
+    const res = await modelApi.detect(id, fd)
+    if (modelId.value !== id || file.value !== selected) return
     estByModel[modelId.value] = Date.now() - startTime // 记录本次耗时供下次估算
-    result.value = res.data
+    result.value = { ...res.data, threshold }
     report.value = null
     activeIndex.value = -1
     activeClassName.value = ''
@@ -769,7 +779,7 @@ const genReport = async () => {
       height: result.value.height,
       count: result.value.count,
       imageName: file.value?.name || '未命名图片',
-      conf: conf.value
+      conf: result.value.threshold
     }
     const res = await modelApi.analyzeReport(modelId.value, payload)
     report.value = res.data

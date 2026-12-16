@@ -1,0 +1,347 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-16T03:27:11Z",
+  "title": "Design System: AI Platform",
+  "extensions": {
+    "colorMeta": {
+      "primary": {
+        "role": "primary",
+        "displayName": "操作蓝",
+        "canonical": "#145ed8",
+        "tonalRamp": [
+          "oklch(15% 0.0360 260.6)",
+          "oklch(26% 0.0760 260.6)",
+          "oklch(38% 0.1319 260.6)",
+          "oklch(49% 0.1699 260.6)",
+          "oklch(61% 0.1999 260.6)",
+          "oklch(72% 0.1599 260.6)",
+          "oklch(84% 0.0880 260.6)",
+          "oklch(95% 0.0300 260.6)"
+        ]
+      },
+      "sea": {
+        "role": "neutral",
+        "displayName": "深海蓝",
+        "canonical": "#091d33",
+        "tonalRamp": [
+          "oklch(15% 0.0090 252.7)",
+          "oklch(26% 0.0191 252.7)",
+          "oklch(38% 0.0331 252.7)",
+          "oklch(49% 0.0427 252.7)",
+          "oklch(61% 0.0502 252.7)",
+          "oklch(72% 0.0402 252.7)",
+          "oklch(84% 0.0221 252.7)",
+          "oklch(95% 0.0075 252.7)"
+        ]
+      },
+      "launch": {
+        "role": "neutral",
+        "displayName": "点云底色",
+        "canonical": "#092846",
+        "tonalRamp": [
+          "oklch(15% 0.0119 251.1)",
+          "oklch(26% 0.0252 251.1)",
+          "oklch(38% 0.0438 251.1)",
+          "oklch(49% 0.0564 251.1)",
+          "oklch(61% 0.0663 251.1)",
+          "oklch(72% 0.0530 251.1)",
+          "oklch(84% 0.0292 251.1)",
+          "oklch(95% 0.0099 251.1)"
+        ]
+      },
+      "cyan": {
+        "role": "secondary",
+        "displayName": "亮青",
+        "canonical": "#53ebdc",
+        "tonalRamp": [
+          "oklch(15% 0.0231 185.8)",
+          "oklch(26% 0.0489 185.8)",
+          "oklch(38% 0.0849 185.8)",
+          "oklch(49% 0.1093 185.8)",
+          "oklch(61% 0.1286 185.8)",
+          "oklch(72% 0.1029 185.8)",
+          "oklch(84% 0.0566 185.8)",
+          "oklch(95% 0.0193 185.8)"
+        ]
+      },
+      "cyan-ink": {
+        "role": "neutral",
+        "displayName": "亮青底文字",
+        "canonical": "#062737",
+        "tonalRamp": [
+          "oklch(15% 0.0086 234.1)",
+          "oklch(26% 0.0181 234.1)",
+          "oklch(38% 0.0315 234.1)",
+          "oklch(49% 0.0405 234.1)",
+          "oklch(61% 0.0477 234.1)",
+          "oklch(72% 0.0382 234.1)",
+          "oklch(84% 0.0210 234.1)",
+          "oklch(95% 0.0072 234.1)"
+        ]
+      },
+      "secondary-action": {
+        "role": "secondary",
+        "displayName": "次要入口蓝",
+        "canonical": "#103655",
+        "tonalRamp": [
+          "oklch(15% 0.0125 247.0)",
+          "oklch(26% 0.0265 247.0)",
+          "oklch(38% 0.0460 247.0)",
+          "oklch(49% 0.0592 247.0)",
+          "oklch(61% 0.0696 247.0)",
+          "oklch(72% 0.0557 247.0)",
+          "oklch(84% 0.0306 247.0)",
+          "oklch(95% 0.0104 247.0)"
+        ]
+      },
+      "workspace": {
+        "role": "neutral",
+        "displayName": "工作区灰蓝",
+        "canonical": "#f1f5f9",
+        "tonalRamp": [
+          "oklch(15% 0.0012 247.9)",
+          "oklch(26% 0.0026 247.9)",
+          "oklch(38% 0.0045 247.9)",
+          "oklch(49% 0.0058 247.9)",
+          "oklch(61% 0.0069 247.9)",
+          "oklch(72% 0.0055 247.9)",
+          "oklch(84% 0.0030 247.9)",
+          "oklch(95% 0.0010 247.9)"
+        ]
+      },
+      "paper": {
+        "role": "neutral",
+        "displayName": "面板白",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "oklch(15% 0.0000 0.0)",
+          "oklch(26% 0.0000 0.0)",
+          "oklch(38% 0.0000 0.0)",
+          "oklch(49% 0.0000 0.0)",
+          "oklch(61% 0.0000 0.0)",
+          "oklch(72% 0.0000 0.0)",
+          "oklch(84% 0.0000 0.0)",
+          "oklch(95% 0.0000 0.0)"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "正文深蓝",
+        "canonical": "#172e48",
+        "tonalRamp": [
+          "oklch(15% 0.0101 252.8)",
+          "oklch(26% 0.0212 252.8)",
+          "oklch(38% 0.0369 252.8)",
+          "oklch(49% 0.0475 252.8)",
+          "oklch(61% 0.0559 252.8)",
+          "oklch(72% 0.0447 252.8)",
+          "oklch(84% 0.0246 252.8)",
+          "oklch(95% 0.0084 252.8)"
+        ]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "面板边线",
+        "canonical": "#dbe4ee",
+        "tonalRamp": [
+          "oklch(15% 0.0030 250.9)",
+          "oklch(26% 0.0064 250.9)",
+          "oklch(38% 0.0110 250.9)",
+          "oklch(49% 0.0142 250.9)",
+          "oklch(61% 0.0167 250.9)",
+          "oklch(72% 0.0134 250.9)",
+          "oklch(84% 0.0074 250.9)",
+          "oklch(95% 0.0025 250.9)"
+        ]
+      },
+      "done": {
+        "role": "tertiary",
+        "displayName": "完成绿",
+        "canonical": "#007e6d",
+        "tonalRamp": [
+          "oklch(15% 0.0175 178.9)",
+          "oklch(26% 0.0369 178.9)",
+          "oklch(38% 0.0641 178.9)",
+          "oklch(49% 0.0825 178.9)",
+          "oklch(61% 0.0971 178.9)",
+          "oklch(72% 0.0777 178.9)",
+          "oklch(84% 0.0427 178.9)",
+          "oklch(95% 0.0146 178.9)"
+        ]
+      },
+      "failed": {
+        "role": "tertiary",
+        "displayName": "失败红",
+        "canonical": "#c33934",
+        "tonalRamp": [
+          "oklch(15% 0.0316 26.8)",
+          "oklch(26% 0.0668 26.8)",
+          "oklch(38% 0.1160 26.8)",
+          "oklch(49% 0.1493 26.8)",
+          "oklch(61% 0.1757 26.8)",
+          "oklch(72% 0.1406 26.8)",
+          "oklch(84% 0.0773 26.8)",
+          "oklch(95% 0.0264 26.8)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "主标题",
+        "purpose": "标识模型工作台。"
+      },
+      "title": {
+        "displayName": "面板标题",
+        "purpose": "标识模型分布和应用场景。"
+      },
+      "body": {
+        "displayName": "正文",
+        "purpose": "展示任务名称和训练数据。"
+      },
+      "metric": {
+        "displayName": "概览数字",
+        "purpose": "对照模型和数据集数量。"
+      },
+      "label": {
+        "displayName": "辅助标签",
+        "purpose": "展示列名、状态和更新提示。"
+      }
+    },
+    "shadows": [
+      {
+        "name": "selected",
+        "value": "0 1px 3px #0e244320",
+        "purpose": "模型分布中选中的统计维度。"
+      },
+      {
+        "name": "menu",
+        "value": "inset 3px 0 #48e5d6",
+        "purpose": "侧栏当前菜单。"
+      },
+      {
+        "name": "light",
+        "value": "0 5px 18px #0f30400d",
+        "purpose": "控制台 Element Plus 浅阴影。"
+      }
+    ],
+    "motion": [
+      {
+        "name": "aside",
+        "value": "width 0.28s ease",
+        "purpose": "侧栏收放。拖动或减少动态效果时关闭。"
+      },
+      {
+        "name": "login-error",
+        "value": "shake .28s ease",
+        "purpose": "登录失败。减少动态效果时关闭。"
+      },
+      {
+        "name": "logo-merge",
+        "value": "cubic-bezier(0.65, 0, 0.2, 1.25)",
+        "purpose": "AI 标志组合。减少动态效果时跳过。"
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "nav-drawer-max",
+        "value": "829px"
+      },
+      {
+        "name": "login-stack-max",
+        "value": "799px"
+      },
+      {
+        "name": "portal-single-max",
+        "value": "680px"
+      },
+      {
+        "name": "desk-container-compact-max",
+        "value": "940px"
+      },
+      {
+        "name": "desk-container-stack-max",
+        "value": "785px"
+      },
+      {
+        "name": "desk-container-small-max",
+        "value": "650px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "模型测试",
+      "kind": "button",
+      "refersTo": "action-primary",
+      "description": "工作台首个可用操作。",
+      "html": "<div class=\"ds-launch\"><a class=\"ds-action\" href=\"#action-primary\"><svg aria-hidden=\"true\" width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" stroke=\"currentColor\" fill=\"none\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M1 12h6m10 0h6M12 1v6m0 10v6\"/></svg>模型测试</a></div>",
+      "css": ".ds-launch{background:#092846;padding:16px;border-radius:12px}.ds-action{display:inline-flex;align-items:center;gap:9px;text-decoration:none;font:550 15px -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif;background:#53ebdc;color:#062737;height:39px;padding:0 19px;border:1px solid #53ebdc;border-radius:7px}.ds-action:hover,.ds-action:active{background:#fff;color:#0e3456}.ds-action:focus-visible{outline:3px solid #33bce5;outline-offset:2px}"
+    },
+    {
+      "name": "数据标注",
+      "kind": "button",
+      "refersTo": "action-secondary",
+      "description": "工作台其余操作。",
+      "html": "<div class=\"ds-launch\"><a class=\"ds-action\" href=\"#action-secondary\"><svg aria-hidden=\"true\" width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" stroke=\"currentColor\" fill=\"none\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M5 15 16 3l5 5L10 20l-7 1 2-6Zm0 0 5 5m3-14 5 5M14 21h7\"/></svg>数据标注</a></div>",
+      "css": ".ds-launch{background:#092846;padding:16px;border-radius:12px}.ds-action{display:inline-flex;align-items:center;gap:9px;text-decoration:none;font:550 15px -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif;background:#103655;color:#ffffff;height:39px;padding:0 19px;border:1px solid #7394ad;border-radius:7px}.ds-action:hover,.ds-action:active{background:#fff;color:#0e3456}.ds-action:focus-visible{outline:3px solid #33bce5;outline-offset:2px}"
+    },
+    {
+      "name": "侧栏快捷入口",
+      "kind": "nav",
+      "refersTo": "shortcut",
+      "description": "深海蓝导航中的实时监控。",
+      "html": "<nav class=\"ds-nav\"><a href=\"#monitor\"><svg aria-hidden=\"true\" width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" stroke=\"currentColor\" fill=\"none\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M2 5h13v14H2zM15 10l7-4v12l-7-4z\"/></svg>实时监控</a></nav>",
+      "css": ".ds-nav{padding:12px 9px;background:#091d33}.ds-nav a{display:flex;gap:10px;align-items:center;color:#d2e0f0;text-decoration:none;border-radius:6px;font:14px -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif;height:40px;padding:0 13px}.ds-nav svg{color:#62dacc}.ds-nav a:hover,.ds-nav a:active{background:#173753;color:white}.ds-nav a:focus-visible{outline:3px solid #33bce5;outline-offset:2px}"
+    },
+    {
+      "name": "模型分布",
+      "kind": "card",
+      "refersTo": "panel",
+      "description": "按数量排序，首行使用青色。",
+      "html": "<section class=\"ds-panel\"><h2>模型分布</h2><div><span>目标检测</span><i></i><b>55</b></div><div><span>语音识别</span><i></i><b>14</b></div></section>",
+      "css": ".ds-panel{background:#fff;color:#172e48;border:1px solid #dbe4ee;border-radius:11px;padding:0 22px 12px;font:13px -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif;font-variant-numeric:tabular-nums}.ds-panel h2{margin:0;display:flex;align-items:center;min-height:65px;font-size:18px;font-weight:650;line-height:1.35}.ds-panel div{display:grid;grid-template-columns:30% 1fr 28px;align-items:center;height:45px;gap:9px}.ds-panel b{font-size:14px;text-align:right}.ds-panel i{height:9px;border-radius:2px;background:linear-gradient(90deg,#3978de 25.45%,#e9f0f8 25.45%)}.ds-panel div:first-of-type i{background:#069d9c}"
+    },
+    {
+      "name": "训练状态",
+      "kind": "chip",
+      "refersTo": "training-state",
+      "description": "圆点与文字共同显示训练进度。",
+      "html": "<span class=\"ds-state\">训练中</span>",
+      "css": ".ds-state{display:inline-flex;align-items:center;gap:6px;font:13px -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif;color:var(--el-color-primary,#145ed8)}.ds-state::before{content:\"\";width:7px;height:7px;border-radius:50%;background:currentColor}"
+    },
+    {
+      "name": "门户场景搜索",
+      "kind": "input",
+      "refersTo": "search",
+      "description": "按场景名称或说明筛选。",
+      "html": "<input class=\"ds-search\" aria-label=\"搜索应用场景\" placeholder=\"搜索应用场景\" type=\"search\">",
+      "css": ".ds-search{box-sizing:border-box;width:208px;max-width:100%;padding:7px 12px;font:14px/1.6 -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif;border-radius:7px;border:1px solid #c5d4e3}.ds-search:hover,.ds-search:active{border-color:#c5d4e3}.ds-search:focus-visible{outline:3px solid #2baad9;outline-offset:3px}"
+    },
+    {
+      "name": "登录按钮",
+      "kind": "button",
+      "refersTo": "submit",
+      "description": "提交期间禁用。",
+      "html": "<button type=\"button\" class=\"ds-submit\">登录</button>",
+      "css": ".ds-submit{width:100%;height:48px;color:white;font:600 16px -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif;background:#115ed6;border:none;border-radius:8px;cursor:pointer}.ds-submit:hover,.ds-submit:active{background:#0d4ebc}.ds-submit:disabled{opacity:.75;cursor:wait}.ds-submit:focus-visible{outline:3px solid #33bce5;outline-offset:2px}"
+    }
+  ],
+  "narrative": {
+    "northStar": "工业视觉工作台",
+    "overview": "门户、登录页和工作台共用一片青蓝点云。曲面退到标题和操作后方，静止时也能看清轮廓。\n\n工作区用白底、细线和对齐的数字组织信息。用户从任务入口进入工具，也可以先核对权重、训练轮次和模型分布。",
+    "keyCharacteristics": [
+      "深海蓝导航与浅色工作区分开。",
+      "模型测试、数据标注、训练任务依次排列。",
+      "训练状态同时显示圆点和中文名称。"
+    ],
+    "rules": [],
+    "dos": [
+      "Do 让点云随画布尺寸重绘，保留标题和操作的阅读空间。",
+      "Do 在概览中用「—」表示未知值，用「0」表示已确认的零值。"
+    ],
+    "donts": [
+      "Don't 仅靠颜色传达训练状态。",
+      "Don't 在登录表单中预填演示账号或密码。"
+    ]
+  }
+}

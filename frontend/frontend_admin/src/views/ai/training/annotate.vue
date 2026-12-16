@@ -17,7 +17,7 @@
       </el-select>
       <el-button :icon="ArrowLeft" :disabled="!canPrev" @click="prevSample">上一张</el-button>
       <el-button :icon="ArrowRight" :disabled="!canNext" @click="nextSample">下一张</el-button>
-      <el-button type="primary" :loading="saving" @click="saveLabels">保存标注</el-button>
+      <el-button type="primary" :disabled="!img" :loading="saving" @click="saveLabels">保存标注</el-button>
       <el-button type="danger" plain :disabled="!selectedIdx && selectedIdx !== 0" @click="deleteSelected">删除框</el-button>
       <el-button plain :disabled="!currentStem" @click="clearLabels">清空本图</el-button>
     </div>
@@ -26,14 +26,26 @@
     <el-empty v-else-if="!samples.length" description="暂无图片，请先在「数据集管理」中视频抽帧或上传图片" />
 
     <div v-else class="annotate-main">
-      <div class="sample-list">
-        <div class="list-title">样本列表</div>
+      <div class="sample-list" ref="listRef">
+        <div class="list-title">
+          <el-select v-if="splits.length" v-model="split" size="small" @change="gotoSample(0)">
+            <el-option label="全部分组" value="" />
+            <el-option v-for="item in splits" :key="item.id" :label="item.label" :value="item.id" />
+          </el-select>
+          <el-input v-if="samples.length > pageSize" v-model="search" placeholder="输入图片编号，回车定位"
+            clearable size="small" @keyup.enter="findSample" />
+          <div class="page-buttons">
+            <el-button size="small" :disabled="!offset" @click="gotoSample(offset - pageSize)">上页</el-button>
+            <span>{{ currentIdx + 1 }} / {{ samples.length }}</span>
+            <el-button size="small" :disabled="offset + pageSize >= samples.length" @click="gotoSample(offset + pageSize)">下页</el-button>
+          </div>
+        </div>
         <div
-          v-for="(s, idx) in samples"
+          v-for="(s, idx) in samples.slice(offset, offset + pageSize)"
           :key="s.stem"
           class="sample-item"
-          :class="{ active: idx === currentIdx, done: s.annotated }"
-          @click="gotoSample(idx)"
+          :class="{ active: offset + idx === currentIdx, done: s.annotated }"
+          @click="gotoSample(offset + idx)"
         >
           <span class="si-name">{{ s.name }}</span>
           <el-tag size="small" :type="s.annotated ? 'success' : 'info'">{{ s.boxCount || 0 }}</el-tag>
@@ -41,7 +53,7 @@
       </div>
 
       <div class="canvas-wrap" ref="wrapRef">
-        <canvas
+        <canvas v-show="img"
           ref="canvasRef"
           @mousedown="onMouseDown"
           @mousemove="onMouseMove"
@@ -69,15 +81,25 @@ const CLASS_COLORS = ['#ff2d95', '#00e5ff', '#ffd400', '#7cff6b', '#ff8a00', '#b
 const datasetOptions = ref([])
 const datasetId = ref(props.initialDatasetId)
 const classNames = ref([])
-const samples = ref([])
+const allSamples = ref([])
+const split = ref('')
+const search = ref('')
+const pageSize = 50
+const splits = computed(() => Object.entries({ train: '训练集', val: '验证集', test: '测试集' })
+  .map(([id, label]) => ({ id, label, count: allSamples.value.filter(s => s.split === id).length }))
+  .filter(item => item.count)
+  .map(item => ({ ...item, label: item.label + '（' + item.count + '）' })))
+const samples = computed(() => split.value ? allSamples.value.filter(s => s.split === split.value) : allSamples.value)
 const stats = ref({ total: 0, annotated: 0, unannotated: 0 })
 const currentIdx = ref(0)
+const offset = computed(() => Math.floor(currentIdx.value / pageSize) * pageSize)
 const activeClassId = ref(0)
 const boxes = ref([])
 const selectedIdx = ref(-1)
 const saving = ref(false)
 
 const canvasRef = ref(null)
+const listRef = ref(null)
 const wrapRef = ref(null)
 const img = ref(null)
 const imgUrl = ref('')
@@ -98,9 +120,12 @@ async function loadDatasets() {
 
 async function loadSamples() {
   if (!datasetId.value) return
-  const res = await trainingApi.annotateSamples(datasetId.value)
+  const id = datasetId.value
+  const res = await trainingApi.annotateSamples(id)
+  if (id !== datasetId.value) return
   classNames.value = res.data.dataset?.classNames || []
-  samples.value = res.data.samples || []
+  allSamples.value = res.data.samples || []
+  if (!samples.value.length) split.value = ''
   stats.value = res.data.stats || { total: 0, annotated: 0, unannotated: 0 }
   if (!classNames.value.length) {
     ElMessage.warning('请先在数据集中配置类别名称（如 Rocket Body、Engine Flames）')
@@ -120,33 +145,31 @@ function revokeImgUrl() {
   }
 }
 
+let imageRequest = 0
 async function loadCurrentImage() {
   if (!datasetId.value || !currentStem.value) return
+  const request = ++imageRequest
+  img.value = null
   revokeImgUrl()
   boxes.value = []
   selectedIdx.value = -1
   draftBox.value = null
-  const blob = await trainingApi.annotateImage(datasetId.value, currentStem.value)
+  const [blob, res] = await Promise.all([
+    trainingApi.annotateImage(datasetId.value, currentStem.value),
+    trainingApi.annotateLabels(datasetId.value, currentStem.value),
+  ])
+  if (request !== imageRequest) return
   imgUrl.value = URL.createObjectURL(blob)
   const image = new Image()
   image.onload = async () => {
+    if (request !== imageRequest) return
     img.value = image
+    boxes.value = res.data.boxes || []
     await nextTick()
     fitCanvas()
-    await loadLabels()
     redraw()
   }
   image.src = imgUrl.value
-}
-
-async function loadLabels() {
-  if (!datasetId.value || !currentStem.value) return
-  try {
-    const res = await trainingApi.annotateLabels(datasetId.value, currentStem.value)
-    boxes.value = (res.data.boxes || []).map((b) => ({ ...b }))
-  } catch {
-    boxes.value = []
-  }
 }
 
 function fitCanvas() {
@@ -304,7 +327,7 @@ function deleteSelected() {
 }
 
 async function saveLabels() {
-  if (!datasetId.value || !currentStem.value) return
+  if (!datasetId.value || !currentStem.value || !img.value) return
   saving.value = true
   try {
     const res = await trainingApi.saveAnnotateLabels(datasetId.value, currentStem.value, { boxes: boxes.value })
@@ -335,8 +358,19 @@ async function clearLabels() {
   ElMessage.success('已清空本图标注')
 }
 
+function findSample() {
+  const query = search.value.trim().toLowerCase()
+  if (!query) return
+  const idx = samples.value.findIndex(s => s.name.toLowerCase().includes(query))
+  if (idx < 0) return ElMessage.info('当前分组没有匹配图片')
+  gotoSample(idx)
+}
+
 async function gotoSample(idx) {
+  if (!samples.value[idx]) return
   currentIdx.value = idx
+  await nextTick()
+  listRef.value?.querySelector('.sample-item.active')?.scrollIntoView({ block: 'nearest' })
   await loadCurrentImage()
 }
 
@@ -356,7 +390,7 @@ function onDatasetChange() {
 }
 
 function onKeydown(e) {
-  if (!samples.value.length) return
+  if (!samples.value.length || !wrapRef.value?.offsetWidth || e.target?.matches?.('input,textarea')) return
   if (e.key === 'ArrowLeft') {
     e.preventDefault()
     prevSample()
@@ -380,6 +414,16 @@ function onResize() {
     redraw()
   }
 }
+
+watch(datasetId, () => {
+  imageRequest++
+  img.value = null
+  split.value = ''
+  search.value = ''
+  currentIdx.value = 0
+  activeClassId.value = 0
+  allSamples.value = []
+}, { flush: 'sync' })
 
 watch(() => props.initialDatasetId, (v) => {
   if (v) {
@@ -429,6 +473,9 @@ defineExpose({ reload: loadSamples, setDatasetId: (id) => { datasetId.value = id
   background: #fafbfd;
 }
 .list-title {
+  display: grid;
+  gap: 6px;
+  z-index: 1;
   padding: 10px 12px;
   font-weight: 600;
   color: #3a4a63;
@@ -437,6 +484,9 @@ defineExpose({ reload: loadSamples, setDatasetId: (id) => { datasetId.value = id
   top: 0;
   background: #f5f8fc;
 }
+.page-buttons { display: flex; align-items: center; justify-content: space-between; font-size: 12px; }
+.page-buttons .el-button { padding: 5px 7px; }
+.sample-item { scroll-margin-top: 110px; }
 .sample-item {
   display: flex;
   align-items: center;

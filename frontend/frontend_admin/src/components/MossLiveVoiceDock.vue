@@ -1,6 +1,7 @@
 <template>
   <el-drawer
     :model-value="modelValue"
+    @close="connecting && stopCall()"
     @update:model-value="emit('update:modelValue', $event)"
     size="430px"
     :with-header="false"
@@ -48,18 +49,19 @@
           </el-col>
         </el-row>
 
+        <el-alert v-if="micIssue" type="warning" :closable="false" show-icon :title="micIssue" />
         <div class="dock-btns">
           <el-button
-            v-if="!connected"
+            v-if="!connected && !connecting"
             type="primary"
-            :loading="connecting"
+            :disabled="!!micIssue"
             @click="startCall"
             style="flex: 1"
           >
-            {{ connecting ? connectStage : '一键开始全双工语音指挥' }}
+            一键开始全双工语音指挥
           </el-button>
           <el-button v-else type="danger" @click="stopCall()" style="flex: 1">
-            挂断并结算（{{ formatDur(callSeconds) }}）
+            {{ connecting ? '取消连接' : '挂断并结算（' + formatDur(callSeconds) + '）' }}
           </el-button>
           <el-button size="default" :loading="testing" @click="runDiagnostic">体检</el-button>
         </div>
@@ -70,10 +72,10 @@
         <div class="hint-title">推荐语音口令（对着麦克风直接说，自动联动左侧大屏）：</div>
         <div class="hint-chips">
           <span class="chip" @click="copyHint('小虎，查一下海上平台部署了哪些烟火检测模型，哪个最准？')">
-            ① 查6模型精度对比
+            ① 查看可用烟火模型
           </span>
-          <span class="chip" @click="copyHint('帮我用 F4 模型在浓海雾下跑一下工厂火灾视频检测，看看有没有火险')">
-            ② 语音跑F4浓海雾检测并刷图表
+          <span class="chip" @click="copyHint('帮我用 F5 模型检测车辆起火视频，看看有没有火险')">
+            ② 用 F5 检测车辆起火视频
           </span>
           <span class="chip" @click="copyHint('等一下先别说了，直接告诉我一加一等于几')">
             ③ 播报中途插话测试语义打断
@@ -115,6 +117,7 @@ import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { mossLiveApi } from '../api/mossLive'
+import { createMossMicrophone, microphoneIssue, microphoneError } from '../utils/mossMicrophone'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -141,9 +144,16 @@ const form = reactive({
 })
 
 let ws = null
-let mediaStream = null
-let captureCtx = null
-let processor = null
+const micIssue = microphoneIssue()
+const microphone = createMossMicrophone(
+  pcm => {
+    if (connected.value && ws?.readyState === WebSocket.OPEN) ws.send(pcm)
+  },
+  () => {
+    stopCall()
+    ElMessage.warning('麦克风已断开，通话已结束。')
+  },
+)
 let playCtx = null
 let nextPlayTime = 0
 let activeSources = []
@@ -239,40 +249,23 @@ function playPcm48k(arrayBuffer, meta) {
   }
 }
 
-function downsampleTo16k(float32, inRate) {
-  const ratio = inRate / 16000
-  const outLen = Math.floor(float32.length / ratio)
-  const out = new Int16Array(outLen)
-  for (let i = 0; i < outLen; i++) {
-    const s = Math.max(-1, Math.min(1, float32[Math.floor(i * ratio)]))
-    out[i] = s < 0 ? s * 0x8000 : s * 0x7fff
-  }
-  return out.buffer
-}
-
-async function startMic() {
-  mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
-  captureCtx = new (window.AudioContext || window.webkitAudioContext)()
-  const source = captureCtx.createMediaStreamSource(mediaStream)
-  processor = captureCtx.createScriptProcessor(4096, 1, 1)
-  processor.onaudioprocess = (e) => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
-    ws.send(downsampleTo16k(e.inputBuffer.getChannelData(0), captureCtx.sampleRate))
-  }
-  source.connect(processor)
-  processor.connect(captureCtx.destination)
-}
-
 async function startCall() {
+  if (connecting.value || connected.value || micIssue) return
   connecting.value = true
-  connectStage.value = '正在连接 WS 代理...'
+  connectStage.value = '请允许使用麦克风…'
   emit('status-change', { connected: false, connecting: true })
-  clearTimeout(connectTimer)
+  try {
+    if (!await microphone.start()) return
+  } catch (error) {
+    stopCall()
+    ElMessage.error(microphoneError(error))
+    return
+  }
+
+  connectStage.value = '正在连接语音服务…'
   connectTimer = setTimeout(() => {
-    if (connecting.value && !connected.value) {
-      ElMessage.error('连接超时（15s），请确认前端 Vite 与后端 5001 端口均已启动')
-      stopCall()
-    }
+    ElMessage.error('语音连接超时，请检查网络后重试。')
+    stopCall()
   }, 15000)
 
   try {
@@ -283,7 +276,7 @@ async function startCall() {
       connectStage.value = '正在握手 MOSS-Live...'
       ws.send(JSON.stringify({ action: 'attach_session', session_id: null }))
     }
-    ws.onmessage = async (evt) => {
+    ws.onmessage = (evt) => {
       if (evt.data instanceof ArrayBuffer) {
         playPcm48k(evt.data, lastAudioCtx)
         return
@@ -300,12 +293,7 @@ async function startCall() {
         callTimer = setInterval(() => { callSeconds.value += 1 }, 1000)
         emit('status-change', { connected: true, connecting: false })
         ws.send(JSON.stringify({ action: 'mic_state', enabled: true }))
-        try {
-          await startMic()
-          ElMessage.success('MOSS-Live 语音指挥官已接通，可以直接下达检测口令！')
-        } catch (err) {
-          ElMessage.warning(`会话已通，但麦克风权限失败：${err?.message || '请检查权限'}`)
-        }
+        ElMessage.success('语音已接通，可以开始说话了。')
       } else if (act === 'input.transcript.updated' || act === 'input.transcript.done') {
         upsertMsg('user', d.text || '', `in-${d.turn_id || d.item_id || 'cur'}`)
       } else if (act === 'output.transcript.updated' || act === 'output.transcript.done') {
@@ -328,22 +316,18 @@ async function startCall() {
         upsertMsg('tool', `已完成 ${d.tool}（${d.elapsedMs}ms），已同步刷新主画面！`, `tool-${d.call_id}`)
         emit('tool-sync', d)
       } else if (act === 'proxy.error' || act === 'error') {
-        clearTimeout(connectTimer)
-        connecting.value = false
-        ElMessage.error(d.message || 'MOSS-Live 错误')
+        stopCall()
+        ElMessage.error(d.message || 'MOSS-Live 会话错误')
       }
     }
-    ws.onclose = () => stopCall(true)
+    ws.onclose = () => stopCall()
     ws.onerror = () => {
-      clearTimeout(connectTimer)
-      connecting.value = false
-      emit('status-change', { connected: false, connecting: false })
-      ElMessage.error('WebSocket 连接失败')
+      stopCall()
+      ElMessage.error('语音服务连接失败，请检查网络后重试。')
     }
   } catch (e) {
-    connecting.value = false
-    emit('status-change', { connected: false, connecting: false })
-    ElMessage.error(e?.message || '连接失败')
+    stopCall()
+    ElMessage.error(e?.message || '启动通话失败')
   }
 }
 
@@ -354,18 +338,20 @@ function onVoiceChange(vid) {
   }
 }
 
-function stopCall(fromClose = false) {
+function stopCall() {
   clearTimeout(connectTimer)
   clearInterval(callTimer)
   connected.value = false
   connecting.value = false
   emit('status-change', { connected: false, connecting: false })
   flushPlayback()
-  if (processor) { try { processor.disconnect() } catch {} processor = null }
-  if (captureCtx) { try { captureCtx.close() } catch {} captureCtx = null }
-  if (mediaStream) { mediaStream.getTracks().forEach((t) => t.stop()); mediaStream = null }
-  if (!fromClose && ws) { try { ws.close() } catch {} }
-  ws = null
+  microphone.stop()
+  lastAudioCtx = null
+  if (ws) {
+    ws.onclose = ws.onopen = ws.onerror = ws.onmessage = null
+    ws.close()
+    ws = null
+  }
 }
 
 onMounted(loadConfig)

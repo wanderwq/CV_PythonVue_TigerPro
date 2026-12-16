@@ -1,4 +1,4 @@
-# Tiger AI · 前端说明
+# AI Platform · 前端说明
 
 本仓库前端拆为两个独立 Vite 应用：
 

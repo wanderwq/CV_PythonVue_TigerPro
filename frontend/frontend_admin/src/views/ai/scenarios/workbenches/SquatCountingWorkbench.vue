@@ -48,8 +48,9 @@
       <header><strong>动作画面</strong><span>{{ sourceLabel }}</span></header>
       <video v-show="source === 'local' && mediaReady && !annotatedImage" ref="localVideo" autoplay muted playsinline></video>
       <img v-if="annotatedImage" :src="annotatedImage" alt="实时蹲起标注画面">
-      <img v-else-if="networkStreamUrl" :src="networkStreamUrl" alt="网络摄像头蹲起标注流">
+      <img v-else-if="networkStreamUrl" :src="networkStreamUrl" alt="网络摄像头蹲起标注流" @error="streamFailed" @load="streamReady">
       <video v-else-if="outputUrl" :src="outputUrl" controls playsinline></video>
+      <div v-else-if="busy && source === 'network'" class="wb-canvas-empty"><strong>正在连接摄像头…</strong></div>
       <div v-else class="wb-canvas-empty"><strong>等待视频输入</strong><p>请在左侧选择来源并开始检测。</p></div>
       <canvas ref="captureCanvas" hidden></canvas>
     </section>
@@ -106,6 +107,8 @@ const metrics = ref({ count: 0, stage: 'waiting_stand', trackingStatus: 'no_pers
 let mediaStream = null
 let pollTimer = null
 let frameTimer = null
+let retryTimer = null
+let streamRetries = 0
 let requestGeneration = 0
 let frameSequence = 0
 
@@ -191,7 +194,10 @@ async function createLiveSession(generation) {
   const response = await squatApi.createSession({
     ...parameters(), sourceType: source.value, ...(source.value === 'network' ? { cameraId: cameraId.value } : {}),
   })
-  if (generation !== requestGeneration) return
+  if (generation !== requestGeneration) {
+    await squatApi.stopSession(response.data.sessionId).catch(() => {})
+    return
+  }
   sessionId.value = response.data.sessionId
   applyState(response.data)
   if (source.value === 'network') {
@@ -202,17 +208,59 @@ async function createLiveSession(generation) {
   }
 }
 
-async function pollSession(generation) {
+function clearNetwork() {
+  window.clearTimeout(retryTimer)
+  networkStreamUrl.value = ''
+  streamRetries = 0
+}
+
+function streamReady() {
+  streamRetries = 0
+}
+
+function streamFailed() {
+  if (!busy.value || !sessionId.value || !networkStreamUrl.value) return
+  networkStreamUrl.value = ''
+  const generation = requestGeneration
+  if (++streamRetries > 3) {
+    error.value = '视频连接失败，已保留最后统计，请检查摄像头后重新开始。'
+    stop()
+    return
+  }
+  retryTimer = window.setTimeout(() => {
+    if (generation === requestGeneration && busy.value && sessionId.value) {
+      networkStreamUrl.value = squatApi.streamUrl(sessionId.value) + '&retry=' + Date.now()
+    }
+  }, 500 * streamRetries)
+}
+
+async function pollSession(generation, failures = 0) {
   if (generation !== requestGeneration || !sessionId.value) return
   try {
     const response = await squatApi.session(sessionId.value)
     if (generation !== requestGeneration) return
     applyState(response.data)
-    if (response.data.status === 'running') pollTimer = window.setTimeout(() => pollSession(generation), 700)
-    else busy.value = false
+    if (response.data.status === 'running') {
+      error.value = response.data.frameAgeMs > 3000 ? '画面已暂停，正在等待摄像头恢复。' : ''
+      pollTimer = window.setTimeout(() => pollSession(generation), 350)
+      return
+    }
+    error.value = response.data.error || '计数会话已结束，请重新开始。'
   } catch (reason) {
-    if (generation === requestGeneration) { error.value = reason?.message || '会话状态读取失败'; busy.value = false }
+    if (generation !== requestGeneration) return
+    const status = reason?.response?.status
+    if ((!status || status >= 500) && failures < 3) {
+      pollTimer = window.setTimeout(() => pollSession(generation, failures + 1), 700 * (failures + 1))
+      return
+    }
+    if (status !== 404) squatApi.stopSession(sessionId.value).catch(() => {})
+    error.value = status === 404
+      ? '计数会话已失效，已保留最后统计，请重新开始。'
+      : '无法读取计数状态，请检查网络后重新开始。'
   }
+  clearNetwork()
+  sessionId.value = ''
+  busy.value = false
 }
 
 async function sendLocalFrame(generation) {
@@ -244,6 +292,7 @@ async function start() {
   if (!canStart.value) return
   error.value = ''
   busy.value = true
+  progress.value = { processed: 0, total: 0 }
   const generation = ++requestGeneration
   try {
     if (source.value === 'video') await startVideoJob(generation)
@@ -257,6 +306,7 @@ async function stop() {
   ++requestGeneration
   window.clearTimeout(pollTimer)
   window.clearTimeout(frameTimer)
+  clearNetwork()
   if (sessionId.value) {
     try {
       const response = await squatApi.stopSession(sessionId.value)
@@ -265,7 +315,6 @@ async function stop() {
     } catch { /* session may already have expired */ }
   }
   sessionId.value = ''
-  networkStreamUrl.value = ''
   busy.value = false
 }
 

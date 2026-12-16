@@ -2,6 +2,9 @@ import request from './request'
 
 export const offshoreFireApi = {
   assets: () => request.get('/ai/offshore-fire/assets'),
+  video: (key) => request.get(`/ai/offshore-fire/video/${encodeURIComponent(key)}`, {
+    responseType: 'blob', timeout: 120000,
+  }),
   previewDegradation: (data) =>
     request.post('/ai/offshore-fire/preview-degradation', data, { timeout: 0 }),
   analyzeJson: (data) =>

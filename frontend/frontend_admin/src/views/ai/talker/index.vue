@@ -3,12 +3,12 @@
     <el-card shadow="never" class="cfg-card">
       <el-form :inline="true">
         <el-form-item label="模型分类">
-          <el-select v-model="category" placeholder="全部分类" clearable style="width: 150px" @change="onCategoryChange">
+          <el-select :disabled="running" v-model="category" placeholder="全部分类" clearable style="width: 150px" @change="onCategoryChange">
             <el-option v-for="c in categories" :key="c" :label="c" :value="c" />
           </el-select>
         </el-form-item>
         <el-form-item label="数字人模型">
-          <el-select v-model="modelId" placeholder="选择模型" style="width: 240px">
+          <el-select :disabled="running" v-model="modelId" placeholder="选择模型" style="width: 240px">
             <el-option
               v-for="m in filteredModels"
               :key="m.id"
@@ -19,17 +19,17 @@
         </el-form-item>
       </el-form>
       <el-alert
-        v-if="!modelOptions.length"
+        v-if="!loadingModels && !modelOptions.length"
         type="warning"
         :closable="false"
-        title="暂无可用数字人模型：请到「模型管理」新增 Linly-Talker 模型并拉取权重。"
+        :title="modelHint"
       />
       <el-alert
-        v-else
+        v-else-if="modelOptions.length"
         type="info"
         :closable="false"
         show-icon
-        title="数字人合成为 GPU 重型任务：需 CUDA 版 torch + SadTalker 运行环境。当前为脚手架，CPU 环境暂未启用生成。"
+        title="请使用已获授权的单人正脸图片和清晰语音。系统会根据音频生成说话头像，首次使用建议选择 5 至 10 秒的录音。"
       />
     </el-card>
 
@@ -37,7 +37,7 @@
       <div class="grid">
         <div class="col">
           <div class="col-title">人像图片</div>
-          <el-upload :show-file-list="false" :auto-upload="false" :on-change="onPickImage" accept="image/*">
+          <el-upload :disabled="running" :show-file-list="false" :auto-upload="false" :on-change="onPickImage" accept=".jpg,.jpeg,.png,.webp,.bmp">
             <div class="drop">
               <el-image v-if="imageSrc" :src="imageSrc" fit="contain" class="thumb" />
               <div v-else class="drop-tip"><el-icon><Picture /></el-icon><span>点击选择人像</span></div>
@@ -46,7 +46,7 @@
         </div>
         <div class="col">
           <div class="col-title">驱动音频</div>
-          <el-upload :show-file-list="false" :auto-upload="false" :on-change="onPickAudio" accept="audio/*">
+          <el-upload :disabled="running" :show-file-list="false" :auto-upload="false" :on-change="onPickAudio" accept=".wav,.mp3,.m4a,.flac,.ogg,.aac">
             <el-button :icon="UploadFilled">选择音频</el-button>
           </el-upload>
           <audio v-if="audioSrc" :src="audioSrc" controls class="player" />
@@ -55,11 +55,11 @@
 
       <div class="bar">
         <el-button type="primary" :icon="VideoCamera" :loading="running" :disabled="!modelId || !imageFile || !audioFile" @click="run">开始合成</el-button>
-        <el-button :icon="Refresh" @click="clearAll">清空</el-button>
+        <el-button :disabled="running" :icon="Refresh" @click="clearAll">清空</el-button>
       </div>
 
       <div v-if="running" class="progress-box">
-        <div class="progress-title">合成中…{{ total ? ` ${processed}/${total} 帧` : '' }}</div>
+        <div class="progress-title">{{ stage }}</div>
         <el-progress :percentage="percent" :stroke-width="18" :text-inside="true" :status="percent >= 100 ? 'success' : ''" />
       </div>
 
@@ -67,7 +67,8 @@
 
       <div v-if="resultUrl" class="out">
         <div class="col-title">合成结果</div>
-        <video :src="resultUrl" controls class="result-video" />
+        <video :src="resultUrl" controls playsinline class="result-video" />
+        <a :href="resultUrl" download="talking-head.mp4">下载 MP4</a>
       </div>
     </el-card>
   </div>
@@ -81,6 +82,9 @@ import { Picture, UploadFilled, VideoCamera, Refresh } from '@element-plus/icons
 import { modelApi } from '../../../api/ai'
 
 const modelOptions = ref([])
+const loadingModels = ref(true)
+const modelHint = ref('未找到 Linly-Talker 模型，请在模型管理中检查配置。')
+const stage = ref('')
 const modelId = ref(null)
 const category = ref('')
 const imageFile = ref(null)
@@ -106,11 +110,21 @@ const onCategoryChange = () => {
 }
 
 const loadModels = async () => {
-  const res = await modelApi.list({ pageNum: 1, pageSize: 100 })
-  modelOptions.value = (res.data.rows || []).filter(
-    (m) => m.library === 'linly' && m.task === 'talking-head' && m.filePath && m.status === '0'
-  )
-  if (modelOptions.value.length && !modelId.value) modelId.value = modelOptions.value[0].id
+  try {
+    const res = await modelApi.list({ pageNum: 1, pageSize: 100, task: 'talking-head' })
+    const models = (res.data.rows || []).filter((m) => m.library === 'linly')
+    modelOptions.value = models.filter((m) => m.filePath && m.status === '0')
+    if (models.length) {
+      modelHint.value = models.some((m) => m.status === '0')
+        ? 'Linly-Talker 权重尚未就绪，请在模型管理中查看下载进度，完成后刷新本页。'
+        : 'Linly-Talker 已停用，请在模型管理中启用。'
+    }
+    modelId.value = modelOptions.value[0]?.id ?? null
+  } catch {
+    modelHint.value = '模型列表加载失败，请刷新后重试。'
+  } finally {
+    loadingModels.value = false
+  }
 }
 
 const onPickImage = (uploadFile) => {
@@ -128,12 +142,13 @@ const onPickAudio = (uploadFile) => {
   audioSrc.value = URL.createObjectURL(raw)
 }
 
-const stopPoll = () => { if (timer) { clearInterval(timer); timer = null } }
+const stopPoll = () => { if (timer) { clearTimeout(timer); timer = null } }
 
 const run = async () => {
   errorMsg.value = ''
   if (resultUrl.value) { URL.revokeObjectURL(resultUrl.value); resultUrl.value = '' }
   running.value = true
+  stage.value = '正在上传素材…'
   processed.value = 0
   total.value = 0
   try {
@@ -142,7 +157,8 @@ const run = async () => {
     fd.append('audio', audioFile.value)
     const res = await modelApi.talkingHead(modelId.value, fd)
     const jobId = res.data.jobId
-    timer = setInterval(() => poll(jobId), 1200)
+    stage.value = '等待合成任务开始…'
+    if (running.value) timer = setTimeout(() => poll(jobId), 1200)
   } catch (e) {
     running.value = false
     errorMsg.value = e?.response?.data?.message || '启动失败'
@@ -152,14 +168,21 @@ const run = async () => {
 const poll = async (jobId) => {
   try {
     const res = await modelApi.talkingProgress(modelId.value, jobId)
+    if (!running.value) return
     const d = res.data
     processed.value = d.processed || 0
     total.value = d.total || 0
     if (d.status === 'done') {
       stopPoll()
-      running.value = false
+      stage.value = '正在加载视频…'
       const blob = await modelApi.outputVideo(d.output)
-      resultUrl.value = URL.createObjectURL(blob.data)
+      if (!running.value) return
+      resultUrl.value = URL.createObjectURL(blob)
+      running.value = false
+    } else {
+      stage.value = d.status === 'queued' ? '任务排队中…'
+        : ['准备素材…', '正在提取人脸特征…', '正在生成面部动作…', '正在渲染视频…', '正在封装音视频…'][processed.value] || '合成中…'
+      timer = setTimeout(() => poll(jobId), 1200)
     }
   } catch (e) {
     stopPoll()

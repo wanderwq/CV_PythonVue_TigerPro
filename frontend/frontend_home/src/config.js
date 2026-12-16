@@ -57,8 +57,6 @@ export function getAdminUrl() {
 
 export const ADMIN_URL = resolveAdminBase()
 
-export const GITHUB_URL =
-  import.meta.env.VITE_GITHUB_URL || 'https://github.com/5758703/CV_PythonVue_TigerPro'
 export const OPENAPI_DOCS_PATH = import.meta.env.VITE_OPENAPI_DOCS_PATH || '/openapi/v1/docs'
 
 function readCookie(name) {

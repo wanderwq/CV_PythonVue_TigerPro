@@ -1,4 +1,4 @@
-# Tiger AI Platform · 门户前端（frontend_home）
+# AI Platform · 门户前端（frontend_home）
 
 对外宣传与入口门户。基于 **Vue 3 + Vite + lucide-vue-next**，无 Element Plus / 无登录表单。
 业务能力在 [`../frontend_admin`](../frontend_admin) 控制台完成。
@@ -44,7 +44,6 @@ npm install && npm run dev   # http://localhost:5173
 | `VITE_DEV_PORT` | 开发端口 | `5174` |
 | `VITE_ADMIN_URL` | 控制台根地址 | `http://localhost:5173` |
 | `VITE_API_PROXY_TARGET` | 后端代理 | `http://127.0.0.1:5001` |
-| `VITE_GITHUB_URL` | 仓库链接 | 本仓库 GitHub |
 | `VITE_OPENAPI_DOCS_PATH` | OpenAPI 文档路径 | `/openapi/v1/docs` |
 
 ## 公开接口

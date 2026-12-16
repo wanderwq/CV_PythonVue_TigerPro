@@ -16,9 +16,10 @@
           </el-select>
         </el-form-item>
         <el-form-item label="来源">
-          <el-select v-model="query.source" placeholder="全部来源" clearable style="width: 150px;" @change="load">
+          <el-select v-model="query.source" placeholder="全部来源" clearable style="width: 150px;" @change="onSourceChange">
             <el-option label="HuggingFace" value="huggingface" />
             <el-option label="ModelScope" value="modelscope" />
+            <el-option label="kyeeai" value="kyeeai" />
             <el-option label="其他" value="other" />
           </el-select>
         </el-form-item>
@@ -61,7 +62,8 @@
         </el-table-column>
         <el-table-column label="来源" width="150">
           <template #default="{ row }">
-            <el-link v-if="row.sourceUrl" :href="row.sourceUrl" target="_blank" :underline="false">
+            <el-tag v-if="row.hub === 'kyeeai'" size="small" effect="dark" color="#0f8077">kyeeai</el-tag>
+            <el-link v-else-if="row.sourceUrl" :href="row.sourceUrl" target="_blank" :underline="false">
               <el-tag size="small" effect="dark" :color="hubMeta(row.hub).color">{{ hubMeta(row.hub).label }}</el-tag>
             </el-link>
             <span v-else>-</span>
@@ -310,8 +312,8 @@
         <el-form-item label="版本">
           <el-input v-model="form.version" placeholder="v1" />
         </el-form-item>
-        <el-form-item label="来源地址">
-          <el-input v-model="form.sourceUrl" placeholder="HuggingFace 等模型来源链接" />
+        <el-form-item label="模型来源">
+          <el-input v-model="form.sourceUrl" placeholder="填写 kyeeai 或 HuggingFace 等模型来源链接" />
         </el-form-item>
         <el-form-item label="权重文件">
           <el-upload :show-file-list="false" :before-upload="beforeUpload" :http-request="doUpload" accept=".pt,.pth,.onnx,.engine,.weights">
@@ -352,19 +354,25 @@
     </el-dialog>
 
     <el-dialog v-model="testDialog" :title="`在线测试 - ${testModel.modelName}`" width="860px" draggable @closed="resetTest">
+      <DetectionSettings v-if="testModel.id" :key="testModel.id" :id="testModel.id" ref="testSettings" />
       <div class="test-bar">
-        <el-upload :show-file-list="false" :before-upload="beforeTestImg" :http-request="runDetect" accept="image/*">
+        <el-upload :show-file-list="false" :before-upload="beforeTestImg" :http-request="runDetect" accept="image/*"
+          :disabled="detecting || !testSettings?.ready">
           <el-button type="primary" :icon="UploadFilled" :loading="detecting">选择图片并检测</el-button>
         </el-upload>
-        <span class="conf-label">置信度阈值</span>
-        <el-slider v-model="testConf" :min="0.05" :max="0.95" :step="0.05" style="width: 180px;" />
+        <el-button v-if="lastTestFile" :disabled="detecting || !testSettings?.ready" @click="runDetect({ file: lastTestFile })">重新检测</el-button>
+        <template v-if="testSettings?.ready && !testSettings.supported">
+          <span class="conf-label">置信度阈值</span>
+          <el-slider v-model="testConf" :min="0.05" :max="0.95" :step="0.05" style="width: 180px;" />
+        </template>
       </div>
+      <DetectionSummary :result="testResult" />
 
       <el-empty v-if="!testResult && !detecting" description="选择一张图片进行检测" />
       <div v-loading="detecting" class="test-body">
         <div v-if="testResult" class="result-grid">
           <div class="result-img stage" ref="tStageEl">
-            <img ref="tImgEl" :src="testImgSrc" class="stage-img" @load="tSync" />
+            <img ref="tImgEl" :src="testResult.suspectCount ? resultImgSrc : testImgSrc" class="stage-img" @load="tSync" />
             <canvas ref="tOverlayEl" class="stage-canvas" @click="tCanvasClick"></canvas>
           </div>
           <div class="result-info">
@@ -414,6 +422,8 @@ import { Search, Refresh, Plus, Edit, Delete, UploadFilled, Download, VideoPlay,
 import { modelApi } from "../../../api/ai";
 import { syncContainCanvas, canvasOffsetToImageXY } from "../../../utils/containCanvas";
 import SelectedModelGuide from "../components/SelectedModelGuide.vue";
+import DetectionSettings from "../DetectionSettings.vue";
+import DetectionSummary from "../DetectionSummary.vue";
 
 const router = useRouter();
 
@@ -458,7 +468,7 @@ const DIR_WEIGHT_LIBS = new Set([
 const isDirWeightLib = (lib) => DIR_WEIGHT_LIBS.has((lib || "").toLowerCase());
 const isRemoteModel = (row) => ['confucius-r2t2', 'confucius-t3po'].includes(row.library);
 const canDownloadWeight = (row) => !isRemoteModel(row) && row.filePath && !isDirWeightLib(row.library);
-const canFetchWeight = (row) => !isRemoteModel(row) && row.sourceUrl && (!row.filePath || isDirWeightLib(row.library));
+const canFetchWeight = (row) => !isRemoteModel(row) && row.sourceUrl && row.hub !== "kyeeai" && (!row.filePath || isDirWeightLib(row.library));
 
 const dialog = ref(false);
 const formRef = ref();
@@ -609,6 +619,11 @@ const load = async () => {
   } finally {
     loading.value = false;
   }
+};
+
+const onSourceChange = () => {
+  query.pageNum = 1;
+  load();
 };
 
 const reset = () => {
@@ -870,6 +885,8 @@ const openDetail = (row) => {
 
 // ---------------- 在线测试
 const testDialog = ref(false);
+const testSettings = ref(null);
+const lastTestFile = ref(null);
 const detecting = ref(false);
 const testConf = ref(0.25);
 const testModel = reactive({ id: null, modelName: "" });
@@ -996,6 +1013,8 @@ const openTest = (row) => {
 };
 
 const resetTest = () => {
+  lastTestFile.value = null;
+  testConf.value = 0.25;
   testResult.value = null;
   testModel.id = null;
   tActive.value = -1;
@@ -1012,14 +1031,19 @@ const beforeTestImg = (file) => {
 };
 
 const runDetect = async (opt) => {
+  const id = testModel.id;
+  const fd = new FormData();
+  if (!testSettings.value?.append(fd)) return;
+  lastTestFile.value = opt.file;
+  testResult.value = null;
   detecting.value = true;
   try {
-    const fd = new FormData();
     fd.append("file", opt.file);
-    fd.append("conf", testConf.value);
+    if (!testSettings.value.supported) fd.append("conf", testConf.value);
     if (testImgSrc.value) URL.revokeObjectURL(testImgSrc.value);
     testImgSrc.value = URL.createObjectURL(opt.file);
-    const res = await modelApi.detect(testModel.id, fd);
+    const res = await modelApi.detect(id, fd);
+    if (testModel.id !== id || !testDialog.value) return;
     testResult.value = res.data;
     tActive.value = -1;
     await nextTick();

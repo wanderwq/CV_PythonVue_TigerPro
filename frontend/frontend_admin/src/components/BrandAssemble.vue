@@ -1,46 +1,45 @@
 <template>
   <button
     type="button"
-    class="ta-stage"
+    class="ai-stage"
     :class="{ assembled, reduced: reducedMotion }"
     :style="{ '--size': `${size}px` }"
-    aria-label="Tiger AI 标识，点击重播聚合动画"
+    aria-label="AI Platform 标识，点击重播聚合动画"
     @click="replay"
   >
-    <span class="ta-floor" aria-hidden="true" />
+    <span class="ai-floor" aria-hidden="true" />
 
-    <span :key="cycle" class="ta-build" aria-hidden="true">
-      <svg class="ta-plate" viewBox="8 8 112 112">
+    <span v-if="!assembled" :key="cycle" class="ai-build" aria-hidden="true">
+      <svg class="ai-plate" viewBox="8 8 112 112">
         <rect x="8" y="8" width="112" height="112" rx="27" fill="#172A40" />
       </svg>
 
-      <!-- 第一阶段：T、A 各 9 块分别由远及近聚合成字母；第二阶段：两字母相向合拢成完整标识 -->
+      <!-- 第一阶段：A、I 各 9 块分别由远及近聚合成字母；第二阶段：两字母相向合拢成完整标识 -->
       <span
         v-for="letter in letters"
         :key="letter.id"
-        class="ta-letter"
-        :class="`ta-letter-${letter.id}`"
+        class="ai-letter"
+        :class="`ai-letter-${letter.id}`"
         @animationend.self="onLetterMerged"
       >
         <span
           v-for="piece in letter.pieces"
           :key="piece.key"
-          class="ta-piece"
+          class="ai-piece"
           :style="piece.style"
         >
-          <svg :viewBox="piece.viewBox" preserveAspectRatio="none" class="ta-svg">
+          <svg :viewBox="piece.viewBox" preserveAspectRatio="none" class="ai-svg">
             <path :d="letter.path" :fill="letter.fill" />
           </svg>
         </span>
       </span>
     </span>
 
-    <svg class="ta-whole" viewBox="8 8 112 112" aria-hidden="true">
+    <svg class="ai-whole" viewBox="8 8 112 112" aria-hidden="true">
       <rect x="8" y="8" width="112" height="112" rx="27" fill="#172A40" />
-      <path :d="T_PATH" fill="#FFFFFF" />
-      <path :d="A_PATH" fill="#34D1CF" />
+      <path v-for="letter in letters" :key="letter.id" :d="letter.path" :fill="letter.fill" />
     </svg>
-    <span class="ta-shine" aria-hidden="true" />
+    <span class="ai-shine" aria-hidden="true" />
   </button>
 </template>
 
@@ -53,28 +52,31 @@ defineProps({
 
 const emit = defineEmits(['assembled'])
 
-const T_PATH = 'M25 38h53v13H58v43H44V51H25V38Z'
-const A_PATH = 'M77 38h15l19 56H96l-4-13H76l-4 13H58l19-56Zm3 31h9l-4.5-16L80 69Z'
+const A_PATH = 'M18 93 38 35H56L76 93H60L56 81H38L34 93ZM41 69H53L47 50Z'
+const I_PATH = 'M81 35H109V47H102V81H109V93H81V81H88V47H81Z'
 const STAGE = 112
 const ORIGIN = 8
 
-/** T 按笔画切 9 块（横 4 + 竖 5），保证每块都有实体；A 按包围盒 3×3 切 9 块 */
-function slicesT() {
-  const bar = Array.from({ length: 4 }, (_, i) => ({ x: 25 + i * 13.25, y: 38, w: 13.25, h: 13 }))
-  const stem = Array.from({ length: 5 }, (_, i) => ({ x: 44, y: 51 + i * 8.6, w: 14, h: 8.6 }))
-  return [...bar, ...stem]
-}
-function slicesA() {
-  const w = 53 / 3
-  const h = 56 / 3
-  return Array.from({ length: 9 }, (_, i) => ({ x: 58 + (i % 3) * w, y: 38 + Math.floor(i / 3) * h, w, h }))
+// Divide each stroke into visible pieces, leaving the A counter and I side gaps open.
+function row(y, bottom, edges) {
+  return edges.slice(1).map((right, i) => ({ x: edges[i], y, w: right - edges[i], h: bottom - y }))
 }
 
-/** T 的碎块从左侧远景飞入，A 从右侧远景飞入；越靠外越远、旋转越大 */
+const aPieces = [
+  ...row(35, 55, [18, 42, 52, 76]),
+  ...row(55, 74, [18, 39, 55, 76]),
+  ...row(74, 93, [18, 39, 55, 76]),
+]
+const iPieces = [
+  ...row(35, 47, [81, 90, 100, 109]),
+  ...[47, 58, 70].map((y, i) => ({ x: 88, y, w: 14, h: [11, 12, 11][i] })),
+  ...row(81, 93, [81, 90, 100, 109]),
+]
+
 function buildPieces(rects, side, delays) {
   return rects.map((r, i) => {
-    const cx = r.x + r.w / 2 - (side < 0 ? 51.5 : 84.5)
-    const cy = r.y + r.h / 2 - 66
+    const cx = r.x + r.w / 2 - (side < 0 ? 47 : 95)
+    const cy = r.y + r.h / 2 - 64
     const spread = 1 + (i % 3) * 0.18
     return {
       key: `${side}-${i}`,
@@ -98,16 +100,16 @@ function buildPieces(rects, side, delays) {
 
 const letters = [
   {
-    id: 't',
-    path: T_PATH,
-    fill: '#FFFFFF',
-    pieces: buildPieces(slicesT(), -1, [0.06, 0, 0.14, 0.2, 0.1, 0.26, 0.18, 0.32, 0.4]),
-  },
-  {
     id: 'a',
     path: A_PATH,
+    fill: '#FFFFFF',
+    pieces: buildPieces(aPieces, -1, [0.06, 0, 0.14, 0.2, 0.1, 0.26, 0.18, 0.32, 0.4]),
+  },
+  {
+    id: 'i',
+    path: I_PATH,
     fill: '#34D1CF',
-    pieces: buildPieces(slicesA(), 1, [0.16, 0.08, 0.2, 0.28, 0.42, 0.12, 0.3, 0.36, 0.24]),
+    pieces: buildPieces(iPieces, 1, [0.16, 0.08, 0.2, 0.28, 0.42, 0.12, 0.3, 0.36, 0.24]),
   },
 ]
 
@@ -141,7 +143,7 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.ta-stage {
+.ai-stage {
   --gather: 1.4s;
   --merge-at: 1.95s;
   --merge: 0.75s;
@@ -156,13 +158,13 @@ onMounted(() => {
   perspective-origin: 50% 40%;
   -webkit-tap-highlight-color: transparent;
 }
-.ta-stage:focus-visible {
+.ai-stage:focus-visible {
   outline: 2px solid #34d1cf;
   outline-offset: 10px;
   border-radius: 28%;
 }
 
-.ta-floor {
+.ai-floor {
   position: absolute;
   left: 50%;
   bottom: -18%;
@@ -176,13 +178,13 @@ onMounted(() => {
   animation: floor-in 1.4s 1.6s ease-out forwards;
 }
 
-.ta-build {
+.ai-build {
   position: absolute;
   inset: 0;
   transform-style: preserve-3d;
 }
 
-.ta-plate {
+.ai-plate {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -192,23 +194,23 @@ onMounted(() => {
   animation: plate-in var(--merge) var(--merge-at) cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-.ta-letter {
+.ai-letter {
   position: absolute;
   inset: 0;
   transform-style: preserve-3d;
   animation: merge var(--merge) var(--merge-at) cubic-bezier(0.65, 0, 0.2, 1.25) both;
 }
-.ta-letter-t { --apart: calc(var(--size) * -0.2); }
-.ta-letter-a { --apart: calc(var(--size) * 0.2); }
+.ai-letter-a { --apart: calc(var(--size) * -0.2); }
+.ai-letter-i { --apart: calc(var(--size) * 0.2); }
 
-.ta-piece {
+.ai-piece {
   position: absolute;
   transform-style: preserve-3d;
   will-change: transform, opacity, filter;
   opacity: 0;
   animation: fly-in var(--gather) var(--delay) cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
-.ta-svg {
+.ai-svg {
   display: block;
   width: 100%;
   height: 100%;
@@ -244,7 +246,7 @@ onMounted(() => {
   to { opacity: 1; transform: scale(1); }
 }
 
-.ta-whole {
+.ai-whole {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -253,14 +255,14 @@ onMounted(() => {
   pointer-events: none;
 }
 
-.ta-shine {
+.ai-shine {
   position: absolute;
   inset: 0;
   border-radius: 24%;
   overflow: hidden;
   pointer-events: none;
 }
-.ta-shine::after {
+.ai-shine::after {
   content: '';
   position: absolute;
   top: -20%;
@@ -273,17 +275,14 @@ onMounted(() => {
 }
 
 /* 聚合完成：切换为整图消除拼缝，并做一次锁定光扫 + 呼吸光晕 */
-.assembled .ta-build {
-  visibility: hidden;
-}
-.assembled .ta-whole {
+.assembled .ai-whole {
   opacity: 1;
   animation: lock-pulse 3.6s 0.2s ease-in-out infinite;
 }
-.assembled .ta-shine::after {
+.assembled .ai-shine::after {
   animation: sweep 1.1s ease-out forwards;
 }
-.assembled:hover .ta-whole {
+.assembled:hover .ai-whole {
   transform: translateY(-3px);
   transition: transform 0.3s ease;
 }
@@ -301,7 +300,7 @@ onMounted(() => {
   to { opacity: 1; }
 }
 
-.reduced .ta-floor { animation: none; opacity: 1; }
-.reduced .ta-shine::after { animation: none; }
-.reduced .ta-whole { animation: none; }
+.reduced .ai-floor { animation: none; opacity: 1; }
+.reduced .ai-shine::after { animation: none; }
+.reduced .ai-whole { animation: none; }
 </style>

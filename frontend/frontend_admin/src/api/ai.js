@@ -379,6 +379,7 @@ export const trainingApi = {
   jobProgress: (id) => request.get(`/ai/training/jobs/${id}/progress`),
   addJob: (data) => request.post('/ai/training/jobs', data),
   startJob: (id) => request.post(`/ai/training/jobs/${id}/start`, null, { timeout: 0 }),
+  resumeJob: (id, workers) => request.post(`/ai/training/jobs/${id}/resume`, { workers }, { timeout: 0 }),
   cancelJob: (id, data) => request.post(`/ai/training/jobs/${id}/cancel`, data || {}),
   removeJob: (id) => request.delete(`/ai/training/jobs/${id}`),
   validateJob: (id) => request.post(`/ai/training/jobs/${id}/validate`, null, { timeout: 0 }),

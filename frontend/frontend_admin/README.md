@@ -1,4 +1,4 @@
-# Tiger AI Platform · 管理控制台（frontend_admin）
+# AI Platform · 管理控制台（frontend_admin）
 
 多任务 / 多模态 AI 模型管理与测试平台的 **Web 控制台**。基于 **Vue 3 + Vite + Element Plus**，
 提供模型全生命周期管理（纳管 / 拉权重 / 在线测试）与覆盖视觉·文本·语音·多模态的任务测试页面，

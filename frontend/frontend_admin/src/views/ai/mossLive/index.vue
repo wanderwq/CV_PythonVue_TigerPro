@@ -3,7 +3,7 @@
     <el-card shadow="never" class="moss-banner">
       <div class="banner-row">
         <div>
-          <h2 class="banner-title">MOSS-Live 全双工实时音视频交互 · Tiger AI 语音指挥官</h2>
+          <h2 class="banner-title">MOSS-Live 全双工实时音视频交互 · AI Platform 语音指挥官</h2>
           <p class="banner-sub">
             服务端代理直连 <code>wss://api.mosi.cn/v1/realtime</code>（API Key 保存在后端），支持 16kHz/48kHz 全双工语音对话、随时语义打断，并把本平台海上烟火三区监测等 4 项能力直接注册为 MOSS-Live 前台与异步工具。
           </p>
@@ -45,19 +45,20 @@
                 <el-option v-for="v in cfg.voices" :key="v.id" :label="v.name" :value="v.id" />
               </el-select>
             </el-form-item>
-            <el-form-item label="注册 Tiger AI 平台工具（sync + async_query + async_effect）">
+            <el-form-item label="注册 AI Platform 工具（sync + async_query + async_effect）">
               <el-switch v-model="form.enableTools" :disabled="connected" active-text="启用 4 项平台工具" inactive-text="纯聊天模式" />
             </el-form-item>
             <el-form-item label="助手人设 Prompt">
               <el-input v-model="form.personaPrompt" type="textarea" :rows="4" :disabled="connected" />
             </el-form-item>
 
+            <el-alert v-if="micIssue" type="warning" :closable="false" show-icon :title="micIssue" />
             <div class="btn-row">
-              <el-button v-if="!connected" type="primary" :loading="connecting" @click="startCall" style="flex: 1">
+              <el-button v-if="!connected && !connecting" type="primary" :disabled="!!micIssue" @click="startCall" style="flex: 1">
                 开始全双工语音通话
               </el-button>
               <el-button v-else type="danger" @click="stopCall" style="flex: 1">
-                挂断并结算会话
+                {{ connecting ? '取消连接' : '挂断并结算会话' }}
               </el-button>
             </div>
           </el-form>
@@ -151,6 +152,7 @@
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { mossLiveApi } from '../../../api/mossLive'
+import { createMossMicrophone, microphoneIssue, microphoneError } from '../../../utils/mossMicrophone'
 
 const activeTab = ref('chat')
 const testing = ref(false)
@@ -188,9 +190,16 @@ const form = reactive({
 })
 
 let ws = null
-let mediaStream = null
-let captureCtx = null
-let processor = null
+const micIssue = microphoneIssue()
+const microphone = createMossMicrophone(
+  pcm => {
+    if (connected.value && ws?.readyState === WebSocket.OPEN) ws.send(pcm)
+  },
+  () => {
+    stopCall()
+    ElMessage.warning('麦克风已断开，通话已结束。')
+  },
+)
 let playCtx = null
 let nextPlayTime = 0
 let activeSources = []
@@ -280,39 +289,14 @@ function playPcm48k(arrayBuffer, meta) {
   }
 }
 
-function downsampleTo16k(float32, inRate) {
-  const ratio = inRate / 16000
-  const outLen = Math.floor(float32.length / ratio)
-  const out = new Int16Array(outLen)
-  for (let i = 0; i < outLen; i++) {
-    const s = Math.max(-1, Math.min(1, float32[Math.floor(i * ratio)]))
-    out[i] = s < 0 ? s * 0x8000 : s * 0x7fff
-  }
-  return out.buffer
-}
-
-async function startMic() {
-  mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
-  captureCtx = new (window.AudioContext || window.webkitAudioContext)()
-  const source = captureCtx.createMediaStreamSource(mediaStream)
-  processor = captureCtx.createScriptProcessor(4096, 1, 1)
-  processor.onaudioprocess = (e) => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
-    const pcm16 = downsampleTo16k(e.inputBuffer.getChannelData(0), captureCtx.sampleRate)
-    ws.send(pcm16)
-  }
-  source.connect(processor)
-  processor.connect(captureCtx.destination)
-}
-
 async function quickTestTool(name) {
   toolRunning.value = name
   try {
     const defaultArgs =
       name === 'run_offshore_fire_check'
-        ? { video_key: 'pos_factory_fire', model_code: 'F4', fog_beta: 0.8, clahe_mode: 'auto' }
+        ? { video_key: 'furg_car2', model_code: 'F5', fog_beta: 0, clahe_mode: 'auto' }
         : name === 'record_offshore_alarm_feedback'
-          ? { verdict: 'confirm_fire', model_code: 'F4', video_name: '前端直测验证', cusum_h: 5.5 }
+          ? { verdict: 'confirm_fire', model_code: 'F5', video_name: '前端直测验证', cusum_h: 5.5 }
           : {}
     const res = await mossLiveApi.toolTest({ name, arguments: defaultArgs })
     const d = res?.data || res
@@ -327,14 +311,21 @@ async function quickTestTool(name) {
 }
 
 async function startCall() {
+  if (connecting.value || connected.value || micIssue) return
   connecting.value = true
-  connectStage.value = '正在连接本地 WS 代理...'
-  clearTimeout(connectTimer)
+  connectStage.value = '请允许使用麦克风…'
+  try {
+    if (!await microphone.start()) return
+  } catch (error) {
+    stopCall()
+    ElMessage.error(microphoneError(error))
+    return
+  }
+
+  connectStage.value = '正在连接语音服务…'
   connectTimer = setTimeout(() => {
-    if (connecting.value && !connected.value) {
-      ElMessage.error('连接超时（15s）：请确认已重启 Vite 开发服务器以生效 ws: true 代理，且后端 5001 端口正在运行')
-      stopCall()
-    }
+    ElMessage.error('语音连接超时，请检查网络后重试。')
+    stopCall()
   }, 15000)
 
   try {
@@ -350,7 +341,7 @@ async function startCall() {
       connectStage.value = '代理已连上，正在握手 MOSS-Live...'
       ws.send(JSON.stringify({ action: 'attach_session', session_id: null }))
     }
-    ws.onmessage = async (evt) => {
+    ws.onmessage = (evt) => {
       if (evt.data instanceof ArrayBuffer) {
         playPcm48k(evt.data, lastAudioCtx)
         return
@@ -368,12 +359,7 @@ async function startCall() {
         clearInterval(callTimer)
         callTimer = setInterval(() => { callSeconds.value += 1 }, 1000)
         ws.send(JSON.stringify({ action: 'mic_state', enabled: true }))
-        try {
-          await startMic()
-          ElMessage.success('MOSS-Live 全双工通话已接通，可以直接说话！')
-        } catch (micErr) {
-          ElMessage.warning(`会话已接通，但麦克风初始化失败（${micErr?.message || '无权限或无设备'}），请检查浏览器麦克风权限`)
-        }
+        ElMessage.success('语音已接通，可以开始说话了。')
       } else if (act === 'input.transcript.updated' || act === 'input.transcript.done') {
         upsertMsg('user', d.text || '', `in-${d.turn_id || d.item_id || 'cur'}`)
       } else if (act === 'output.transcript.updated' || act === 'output.transcript.done') {
@@ -395,23 +381,17 @@ async function startCall() {
       } else if (act === 'proxy.tool.completed') {
         upsertMsg('tool', `完成 ${d.tool}（耗时 ${d.elapsedMs}ms）：${JSON.stringify(d.result).slice(0, 240)}`, `tool-${d.call_id}`)
       } else if (act === 'proxy.error' || act === 'error') {
-        clearTimeout(connectTimer)
-        connecting.value = false
+        stopCall()
         ElMessage.error(d.message || 'MOSS-Live 会话错误')
       }
     }
-    ws.onclose = () => {
-      clearTimeout(connectTimer)
-      stopCall(true)
-    }
+    ws.onclose = () => stopCall()
     ws.onerror = () => {
-      clearTimeout(connectTimer)
-      connecting.value = false
-      ElMessage.error('WebSocket 连接失败：请确认已重启前端 Vite（已补齐 ws: true）及后端 Flask（5001 端口）')
+      stopCall()
+      ElMessage.error('语音服务连接失败，请检查网络后重试。')
     }
   } catch (e) {
-    clearTimeout(connectTimer)
-    connecting.value = false
+    stopCall()
     ElMessage.error(e?.message || '启动通话失败')
   }
 }
@@ -423,17 +403,19 @@ function onVoiceChange(vid) {
   }
 }
 
-function stopCall(fromClose = false) {
+function stopCall() {
   clearTimeout(connectTimer)
   clearInterval(callTimer)
   connected.value = false
   connecting.value = false
   flushPlayback()
-  if (processor) { try { processor.disconnect() } catch {} processor = null }
-  if (captureCtx) { try { captureCtx.close() } catch {} captureCtx = null }
-  if (mediaStream) { mediaStream.getTracks().forEach((t) => t.stop()); mediaStream = null }
-  if (!fromClose && ws) { try { ws.close() } catch {} }
-  ws = null
+  microphone.stop()
+  lastAudioCtx = null
+  if (ws) {
+    ws.onclose = ws.onopen = ws.onerror = ws.onmessage = null
+    ws.close()
+    ws = null
+  }
 }
 
 onMounted(loadConfig)
