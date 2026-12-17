@@ -1,4 +1,4 @@
-"""Small, dependency-free client for the platform's inference-only Open API."""
+"""Small, dependency-free client for the platform's Open API."""
 import base64
 import getpass
 import hashlib
@@ -140,13 +140,18 @@ def read_image(filename):
     return data
 
 
-def multipart(fields, data):
-    kind = image_type(data)
+def multipart(fields, data, file_info=None):
+    if file_info is None:
+        kind = image_type(data)
+        file_info = ("file", "image." + kind, "image/" + kind)
+    key, name, mime = file_info
     boundary = "----platform" + secrets.token_hex(18)
-    parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'
-             for k, v in fields.items()]
-    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="image.{kind}"\r\n'
-                 f'Content-Type: image/{kind}\r\n\r\n')
+    parts = []
+    for k, val in fields.items():
+        for v in (val if isinstance(val, list) else [val]):
+            parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n')
+    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"; filename="{name}"\r\n'
+                 f'Content-Type: {mime}\r\n\r\n')
     return (f"multipart/form-data; boundary={boundary}",
             "".join(parts).encode() + data + f"\r\n--{boundary}--\r\n".encode())
 
@@ -157,12 +162,20 @@ class Client:
         self.keys = keyfile(self.urls, self.pin)
         self.endpoint = None
 
-    def call(self, path, fields=None, image=None, headers=None):
+    def call(self, path, fields=None, image=None, headers=None, *, method=None,
+             payload=None, file_info=None, binary=False, timeout=120):
         auth = {} if path == "/health" else (headers or credentials(self.keys))
         headers = dict(auth, Accept="application/json")
         body = None
         if image is not None:
-            headers["Content-Type"], body = multipart(fields, image)
+            headers["Content-Type"], body = multipart(fields, image, file_info)
+        elif payload is not None:
+            body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
+            headers["Content-Type"] = "application/json"
+        elif fields is not None:
+            from urllib.parse import urlencode
+            body = urlencode(fields, doseq=True).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
         problem = None
         for url in ([self.endpoint] if self.endpoint else self.urls):
             try:
@@ -176,12 +189,15 @@ class Client:
         else:
             raise problem or Error("无法建立 HTTPS 连接，请检查网络和证书")
         try:
-            conn.sock.settimeout(120)
-            conn.request("POST" if body else "GET", "/openapi/v1" + path, body, headers)
+            conn.sock.settimeout(timeout)
+            conn.request(method or ("POST" if body else "GET"), "/openapi/v1" + path, body, headers)
             resp = conn.getresponse()
             raw = resp.read(48 * 1024 * 1024 + 1)
             if len(raw) > 48 * 1024 * 1024:
                 raise Error("响应过大，请关闭画框或缩小图片")
+            if binary and resp.status == 200 and resp.getheader("Content-Type", "").startswith("image/"):
+                image_type(raw)
+                return raw, resp.getheader("X-Request-Id")
             try:
                 envelope = json.loads(raw)
             except (ValueError, UnicodeError):
@@ -194,9 +210,10 @@ class Client:
                     for secret in auth.values():
                         msg = msg.replace(secret, "***")
                 raise Error(f"HTTP {resp.status} · {msg} · 请求号 {envelope.get('requestId', '-')}")
-            return envelope["data"], envelope.get("requestId")
+            return envelope.get("data", {"message": envelope.get("message", "成功")}), (
+                envelope.get("requestId") or resp.getheader("X-Request-Id"))
         except (OSError, http.client.HTTPException):
-            raise Error("请求中断或超时，可能已提交。请先核对调用记录，避免重复推理") from None
+            raise Error("请求中断或超时，可能已提交。请先核对记录，避免重复执行") from None
         finally:
             conn.close()
 

@@ -120,13 +120,76 @@ class Offline(unittest.TestCase):
     @patch.object(client, "connect")
     def test_mcp(self, connect):
         msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
-        self.assertEqual(len(api.dispatch(msg)["result"]["tools"]), 8)
+        self.assertEqual(len(api.dispatch(msg)["result"]["tools"]), 10)
         msg.update(method="tools/call", params={"name": "platform_job", "arguments": {"id": "../"}})
         self.assertTrue(api.dispatch(msg)["result"]["isError"])
         connect.assert_not_called()
         connect.return_value = connection({"status": "failed"})
         msg["params"]["arguments"]["id"] = JOB
         self.assertTrue(api.dispatch(msg)["result"]["isError"])
+
+
+    @patch.object(client, "connect")
+    def test_cli_workflow_subcommand(self, connect):
+        import io
+        connect.return_value = connection({"rows": []})
+        args = ["cli", "workflow", "--action", "datasets", "--params", '{"pageSize":5}']
+        with patch.object(sys, "argv", args), patch.object(sys, "stdout", io.StringIO()) as output:
+            api.main()
+        self.assertEqual(json.loads(output.getvalue())["action"], "datasets")
+        self.assertEqual(connect.return_value.request.call_args.args[1], "/openapi/v1/x/ai/training/datasets?pageSize=5")
+
+    @patch.object(client, "connect")
+    def test_workflow_guards(self, connect):
+        for action, params in [("start", {"jobId": 1}), ("app_create", {"name": "a", "chip": "NVIDIA GPU",
+                                                                           "templateId": "image-detect"})]:
+            with self.assertRaisesRegex(client.Error, "confirm"):
+                api.run("workflow", dict(action=action, params=params))
+        for action, params in [("labels", {"datasetId": 1, "stem": "../a"}),
+                               ("start", {"jobId": True}), ("start", {"jobId": "1/cancel"}),
+                               ("start", {"jobId": 1, "url": "https://example.invalid"}),
+                               ("evaluate", {"projectId": 1, "models": [1], "dataset": 2,
+                                             "split": "train", "device": "0"})]:
+            with self.assertRaises(client.Error):
+                api.run("workflow", dict(action=action, params=params, confirm=True))
+        connect.assert_not_called()
+
+    @patch.object(client, "connect")
+    def test_suggest_and_protect_labels(self, connect):
+        sample = connection({})
+        sample.getresponse.return_value.getheader.return_value = "image/jpeg"
+        sample.getresponse.return_value.read.return_value = IMAGE
+        old = connection({"boxes": [{"className": "货船"}], "classNames": ["货船"]})
+        prediction = connection({"width": 100, "height": 50, "detections": [
+            {"className": "ship", "bbox": [10, 10, 90, 40]}, {"className": "person", "bbox": [1, 1, 5, 5]}]})
+        connect.side_effect = [sample, old, prediction, old]
+        params = dict(datasetId=2, stem="a")
+        result = api.run("workflow", dict(action="suggest", params=dict(params, modelId=5, mapping={"ship": "货船"})))
+        self.assertEqual(result["boxes"], [dict(className="货船", cx=.5, cy=.5, w=.8, h=.6)])
+        self.assertEqual(result["unmapped"], ["person"])
+        self.assertFalse(result["saved"])
+        with self.assertRaisesRegex(client.Error, "覆盖"):
+            api.run("workflow", dict(action="labels_save", params=dict(params, boxes=result["boxes"]), confirm=True))
+
+    @patch.object(client, "connect")
+    def test_bind_version_and_mcp(self, connect):
+        connect.return_value = connection({"currentVersion": 2})
+        result = api.dispatch(dict(jsonrpc="2.0", id=1, method="tools/call",
+                                   params=dict(name="platform_workflow", arguments=dict(
+                                       action="bind", confirm=True, params=dict(appId=3, expectedVersion=1, modelId=10)))))
+        self.assertTrue(result["result"]["isError"])
+        self.assertIn("版本已经变化", result["result"]["content"][0]["text"])
+        connect.assert_called_once()
+
+    @patch.object(client, "connect")
+    def test_app_preview(self, connect):
+        app = connection({"dag": {"nodes": [{"id": "last", "type": "output.image"}]}})
+        output = connection({"image": DETECTION["imageBase64"], "boxes": []})
+        connect.side_effect = [app, output]
+        row = api.run("workflow", dict(action="app_test", params={"appId": 3, "file": self.file}))
+        self.assertEqual(Path(row["imagePath"]).read_bytes(), IMAGE)
+        self.assertEqual(parts(output)["node"], b"last")
+        self.assertEqual(output.request.call_args.args[1], "/openapi/v1/x/ai/pipeline/preview")
 
 
 if __name__ == "__main__":

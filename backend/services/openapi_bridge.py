@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from flask import Response, current_app, request
 from flask_jwt_extended import create_access_token
-from werkzeug.datastructures import FileStorage
 
 from models import User
 from security_open import (
@@ -45,33 +44,6 @@ def _forward_headers(token: str) -> dict:
     return headers
 
 
-def _build_form_data():
-    """重建 form + files 供 test_client 发送。"""
-    data = {}
-    for key in request.form:
-        vals = request.form.getlist(key)
-        data[key] = vals[0] if len(vals) == 1 else vals
-    for key in request.files:
-        files = request.files.getlist(key)
-        packed = []
-        for fs in files:
-            if not isinstance(fs, FileStorage):
-                continue
-            raw = fs.read()
-            fs.stream.seek(0)
-            packed.append((fs.filename, raw, fs.content_type or "application/octet-stream"))
-        if not packed:
-            continue
-        if len(packed) == 1:
-            fn, raw, ctype = packed[0]
-            data[key] = (fn, raw, ctype)
-        else:
-            # werkzeug 多文件：同名多值较麻烦，取第一个并附带其余为 key_i（极少见）
-            fn, raw, ctype = packed[0]
-            data[key] = (fn, raw, ctype)
-    return data
-
-
 def handle_bridge(subpath: str):
     """将 /openapi/v1/x/<subpath> 转到 /api/<subpath>。"""
     api_path = "/api/" + (subpath or "").lstrip("/")
@@ -101,39 +73,17 @@ def handle_bridge(subpath: str):
 
     headers = _forward_headers(token)
     client = current_app.test_client()
+    # Forward the original boundary and bytes together. Rebuilding FileStorage
+    # tuples loses repeated fields and can interpret a client filename as a path.
+    body = request.get_data(cache=False) if method not in ("GET", "HEAD") else None
     try:
-        if method in ("POST", "PUT", "PATCH", "DELETE") and (
-            request.files or (request.form and not request.is_json)
-        ):
-            # multipart / form
-            data = _build_form_data()
-            # DELETE 也可能有 body，少见
-            resp = client.open(
-                api_path,
-                method=method,
-                data=data if data else request.get_data(),
-                headers=headers,
-                query_string=request.query_string,
-                content_type=request.content_type if not data else None,
-            )
-        elif method in ("POST", "PUT", "PATCH") and request.is_json:
-            resp = client.open(
-                api_path,
-                method=method,
-                data=request.get_data(),
-                headers=headers,
-                query_string=request.query_string,
-                content_type="application/json",
-            )
-        else:
-            resp = client.open(
-                api_path,
-                method=method,
-                data=request.get_data() if method not in ("GET", "HEAD") else None,
-                headers=headers,
-                query_string=request.query_string,
-                content_type=request.content_type,
-            )
+        resp = client.open(
+            api_path,
+            method=method,
+            data=body,
+            headers=headers,
+            query_string=request.query_string.decode("latin-1"),
+        )
     except Exception as e:  # noqa: BLE001
         return open_error(502, 502, f"桥接调用失败：{e}", "bad_gateway")
 

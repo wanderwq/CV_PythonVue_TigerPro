@@ -8,6 +8,7 @@ import re
 import sys
 
 sys.dont_write_bytecode = True
+import workflow
 from client import Client, Error, read_image, save_result, setup
 
 FILE = {"type": "string", "description": "用户指定的本地图片绝对路径，图像将上传到大小模型协同平台"}
@@ -16,6 +17,7 @@ CONF = {"type": "number", "minimum": 0, "maximum": 1, "default": 0.25}
 WAIT = {"type": "integer", "minimum": 0, "maximum": 120, "default": 0, "description": "最多等待秒数，0 表示立即返回"}
 OCR = {"file": FILE, "det": dict(MODEL, description="文字检测模型 ID"), "rec": dict(MODEL, description="文字识别模型 ID")}
 TOOLS = {
+    **workflow.TOOLS,
     "health": ("检查平台 Open API 连通性，无需密钥", {}, []),
     "capabilities": ("核验当前应用凭据并查询授权范围", {}, []),
     "models": ("按关键字查已启用的模型及编号，列表包含多种任务", {
@@ -46,13 +48,13 @@ def validate(name, args):
         if key not in args and "default" not in schema:
             continue
         val = args.get(key, schema.get("default"))
-        allowed = {"boolean": (bool,), "number": (int, float), "integer": (int,), "string": (str,)}
+        allowed = {"boolean": (bool,), "number": (int, float), "integer": (int,), "string": (str,), "object": (dict,)}
         if type(val) not in allowed[schema["type"]]:
             raise Error("参数类型错误 " + key)
         if type(val) is str:
             if len(val) > 4096 or "\0" in val or ("pattern" in schema and not re.fullmatch(schema["pattern"], val)):
                 raise Error("参数格式错误 " + key)
-        elif type(val) is not bool and not schema.get("minimum", 0) <= val <= schema.get("maximum", 2147483647):
+        elif type(val) in (int, float) and not schema.get("minimum", 0) <= val <= schema.get("maximum", 2147483647):
             raise Error("参数超出范围 " + key)
         cleaned[key] = val
     if "ratio" in cleaned and not 0 < cleaned["ratio"] < 1:
@@ -75,7 +77,11 @@ def poll(client, job_id, wait):
 
 def run(name, args):
     params = validate(name, args)
+    if name == "actions":
+        return workflow.details()
     client = Client()
+    if name == "workflow":
+        return workflow.execute(client, **params)
     if name == "health":
         data, rid = client.call("/health")
         return {"status": data.get("status"), "version": data.get("version"), "requestId": rid,
@@ -138,7 +144,7 @@ def dispatch(msg):
         versions = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
         v = params.get("protocolVersion")
         result = {"protocolVersion": v if v in versions else versions[0],
-                  "serverInfo": {"name": "ai-platform", "version": "1.0.0"}, "capabilities": {"tools": {}}}
+                  "serverInfo": {"name": "ai-platform", "version": "2.0.0"}, "capabilities": {"tools": {}}}
     elif method == "ping":
         result = {}
     elif method == "tools/list":
@@ -179,7 +185,7 @@ def serve():
 
 def main():
     parser = argparse.ArgumentParser(description="大小模型协同平台 Open API")
-    subs = parser.add_subparsers(dest="action", required=True)
+    subs = parser.add_subparsers(dest="command", required=True)
     for name in ("setup", "mcp", "mcp-config"):
         subs.add_parser(name)
     for name, (desc, props, required) in TOOLS.items():
@@ -189,10 +195,10 @@ def main():
                 sub.add_argument("--" + key, action=argparse.BooleanOptionalAction, default=argparse.SUPPRESS)
             else:
                 sub.add_argument("--" + key, required=key in required, default=argparse.SUPPRESS,
-                                 type={"string": str, "integer": int, "number": float}[schema["type"]],
+                                 type={"string": str, "integer": int, "number": float, "object": json.loads}[schema["type"]],
                                  help=schema.get("description"))
     args = vars(parser.parse_args())
-    action = args.pop("action")
+    action = args.pop("command")
     if action == "mcp":
         return serve()
     if action == "mcp-config":
@@ -214,5 +220,5 @@ if __name__ == "__main__":
         main()
     except Error as exc:
         sys.exit(str(exc))
-    except (OSError, ValueError, KeyError, TypeError, EOFError):
+    except (OSError, ValueError, KeyError, TypeError, EOFError, AttributeError):
         sys.exit("调用失败，请检查本机配置、文件权限或平台响应")

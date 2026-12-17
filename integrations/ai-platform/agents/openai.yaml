@@ -1,4 +1,4 @@
 interface:
   display_name: "大小模型协同平台"
-  short_description: "查找模型，调用目标检测和文字识别，比较版本并保存带框图"
-  default_prompt: "用 $ai-platform 查询船舶检测模型，对比 V1 和 V2 在这张图片上的识别结果，返回两张带框图。"
+  short_description: "上传和标注数据，管理训练、评估及模型版本，创建并测试应用"
+  default_prompt: "使用 $ai-platform 检查授权，上传指定数据集，展示预标注效果供我确认，先不启动训练。"
