@@ -94,7 +94,8 @@ class TrainingJob(db.Model):
         if not self.metrics:
             return {"latest": {}, "history": []}
         try:
-            return json.loads(self.metrics)
+            # Older runs may contain NaN / +/-Infinity. Keep the rest of each epoch.
+            return json.loads(self.metrics, parse_constant=lambda _: None)
         except (json.JSONDecodeError, TypeError):
             return {"latest": {}, "history": []}
 
@@ -102,6 +103,7 @@ class TrainingJob(db.Model):
         self.metrics = json.dumps(m or {"latest": {}, "history": []}, ensure_ascii=False)
 
     def to_dict(self, detail=False):
+        metrics = self.metrics_dict()
         d = {
             "id": self.id,
             "jobName": self.job_name,
@@ -120,8 +122,8 @@ class TrainingJob(db.Model):
             "projectId": self.hyperparams_dict().get("projectId"),
             "currentEpoch": self.current_epoch,
             "totalEpochs": self.total_epochs,
-            "progress": self.progress,
-            "latestMetrics": self.metrics_dict().get("latest", {}),
+            "progress": 100 if self.status == "done" else self.progress,
+            "latestMetrics": metrics.get("latest", {}),
             "outputWeightPath": self.output_weight_path,
             "outputModelId": self.output_model_id,
             "logDir": self.log_dir,
@@ -132,5 +134,5 @@ class TrainingJob(db.Model):
         }
         if detail:
             d["hyperparams"] = self.hyperparams_dict()
-            d["metricsHistory"] = self.metrics_dict().get("history", [])
+            d["metricsHistory"] = metrics.get("history", [])
         return d

@@ -1,6 +1,7 @@
 """Offline checks only. No server, weights, cameras or real inference required."""
 
 import importlib.util
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -73,6 +74,31 @@ def workspace(tmp_path, monkeypatch):
             (folder / f"labels/{split}/{i}.txt").write_text("0 .5 .5 .5 .5")
         yield client, folder, user
         db.session.remove()
+
+
+def test_monitor_reads_legacy_nonfinite_metrics_and_box_charts(workspace):
+    client, folder, _ = workspace
+    run = folder.parents[2] / "training/runs/4/train_4"
+    run.mkdir(parents=True)
+    for name in ("results.png", "BoxPR_curve.png", "BoxF1_curve.png"):
+        (run / name).write_bytes(b"chart")
+    job = TrainingJob(
+        job_name="monitor", dataset_id=1, status="done", progress=99,
+        log_dir="training/runs/4", run_name="train_4", current_epoch=35, total_epochs=35,
+        metrics='{"latest":{"loss":0.25},"history":[{"epoch":4,"val/loss":NaN},{"epoch":35,"loss":0.25}]}',
+    )
+    db.session.add(job)
+    db.session.commit()
+    response = client.get(f"/api/ai/training/jobs/{job.id}/progress")
+    assert response.status_code == 200
+    data = response.get_json()["data"]
+    json.dumps(data, allow_nan=False)
+    assert data["progress"] == 100
+    assert data["metricsHistory"][0] == {"epoch": 4, "val/loss": None}
+    assert data["latestMetrics"]["loss"] == 0.25
+    assert set(data["charts"]) == {"results.png", "BoxPR_curve.png", "BoxF1_curve.png"}
+    assert client.get(data["charts"]["BoxPR_curve.png"]).data == b"chart"
+    assert "NaN" in job.metrics
 
 
 def test_freeze_fork_train(workspace):

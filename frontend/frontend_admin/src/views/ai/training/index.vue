@@ -1380,6 +1380,7 @@ const detailJob = ref(null)
 const monitorTab = ref('charts')
 const chartUrls = ref([])
 const metricsRows = ref([])
+let monitorSession = 0
 let pollTimer = null
 const chartBlobUrls = []
 const trainLogText = ref('')
@@ -1392,7 +1393,9 @@ const CHART_LABELS = {
   'results.png': '训练曲线',
   'confusion_matrix.png': '混淆矩阵',
   'F1_curve.png': 'F1 曲线',
-  'PR_curve.png': 'PR 曲线'
+  'PR_curve.png': 'PR 曲线',
+  'BoxF1_curve.png': '检测框 F1 曲线',
+  'BoxPR_curve.png': '检测框 PR 曲线'
 }
 
 const detailDevice = computed(() => {
@@ -1412,38 +1415,50 @@ const detailMap5095 = computed(() =>
   fmtMetric(detailJob.value?.latestMetrics, 'metrics/mAP50-95(B)')
 )
 
-async function refreshDetail() {
-  if (!detailJob.value) return
-  const res = await trainingApi.jobProgress(detailJob.value.id)
-  detailJob.value = res.data
+async function refreshDetail(initial) {
+  const session = monitorSession
+  const id = detailJob.value.id
+  const data = initial || (await trainingApi.jobProgress(id)).data
+  if (session !== monitorSession) return
+  if (!data?.id) throw new Error('训练监控数据格式异常')
+  detailJob.value = data
+  metricsRows.value = (data.metricsHistory || []).map((r, i) => ({
+    ...r, epoch: r.epoch ?? i + 1
+  }))
   chartBlobUrls.forEach(u => URL.revokeObjectURL(u))
   chartBlobUrls.length = 0
   const charts = []
-  for (const [name, _path] of Object.entries(res.data.charts || {})) {
+  for (const name of Object.keys(data.charts || {})) {
     try {
-      const blob = await trainingApi.getArtifact(detailJob.value.id, name)
+      const blob = await trainingApi.getArtifact(id, name)
+      if (session !== monitorSession) return
       const url = URL.createObjectURL(blob)
       chartBlobUrls.push(url)
       charts.push({ name, label: CHART_LABELS[name] || name, url })
     } catch { /* 图表尚未生成 */ }
   }
+  if (session !== monitorSession) return
   chartUrls.value = charts
-  metricsRows.value = (res.data.metricsHistory || []).map((r, i) => ({
-    epoch: r.epoch ?? i + 1, ...r
-  }))
+  if (!charts.length && data.status === 'done' && monitorTab.value === 'charts') {
+    monitorTab.value = metricsRows.value.length ? 'metrics' : 'logs'
+  }
 }
 
 async function refreshLogs() {
   if (!detailJob.value) return
+  const session = monitorSession
+  const id = detailJob.value.id
   try {
-    const r1 = await trainingApi.jobLogs(detailJob.value.id, { type: 'train', offset: trainLogOffset, limit: 8000 })
+    const r1 = await trainingApi.jobLogs(id, { type: 'train', offset: trainLogOffset, limit: 8000 })
+    if (session !== monitorSession) return
     if (r1.data?.text) {
       trainLogText.value += r1.data.text
       trainLogOffset = r1.data.nextOffset ?? trainLogOffset
     }
   } catch {}
   try {
-    const r2 = await trainingApi.jobLogs(detailJob.value.id, { type: 'val', offset: valLogOffset, limit: 8000 })
+    const r2 = await trainingApi.jobLogs(id, { type: 'val', offset: valLogOffset, limit: 8000 })
+    if (session !== monitorSession) return
     if (r2.data?.text) {
       valLogText.value += r2.data.text
       valLogOffset = r2.data.nextOffset ?? valLogOffset
@@ -1451,10 +1466,14 @@ async function refreshLogs() {
   } catch {}
 }
 
-async function openJobDetail(row) {
+async function openJobDetail(row, initial) {
+  stopPoll()
+  const session = ++monitorSession
   detailJob.value = { ...row }
   detailOpen.value = true
-  monitorTab.value = row.status === 'done' ? 'workflow' : 'charts'
+  monitorTab.value = 'charts'
+  chartUrls.value = []
+  metricsRows.value = []
   valResult.value = null
   testResult.value = null
   testFile.value = null
@@ -1464,9 +1483,15 @@ async function openJobDetail(row) {
   trainLogOffset = 0
   valLogOffset = 0
   valProgress.value = { status: 'idle', progress: 0 }
-  await refreshDetail()
-  await refreshLogs()
-  startPoll()
+  try {
+    await Promise.all([refreshDetail(initial), refreshLogs()])
+  } catch {
+    if (session === monitorSession) {
+      monitorTab.value = 'logs'
+      ElMessage.warning('训练指标加载失败，可先查看训练日志')
+    }
+  }
+  if (session === monitorSession) startPoll()
 }
 
 function startPoll() {
@@ -1489,6 +1514,7 @@ function stopPoll() {
 
 watch(detailOpen, (v) => {
   if (!v) {
+    monitorSession++
     if (route.query.jobId) router.replace({ path:route.path, query:{ ...route.query, jobId:undefined } })
     stopPoll()
     chartBlobUrls.forEach(u => URL.revokeObjectURL(u))
@@ -1500,6 +1526,7 @@ watch(detailOpen, (v) => {
   }
 })
 onBeforeUnmount(() => {
+  monitorSession++
   stopPoll()
   chartBlobUrls.forEach(u => URL.revokeObjectURL(u))
 })
@@ -1646,8 +1673,6 @@ watch(detailOpen, (v) => {
   }
 })
 
-// The dashboard only links to records in the first page. Resolve them using
-// this user's current lists before opening either tool.
 watch(() => route.query.tab, tab => {
   if (['guide', 'dataset', 'annotate', 'job', 'formats'].includes(tab)) activeTab.value = tab
   else if (!tab) activeTab.value = 'dataset'
@@ -1661,18 +1686,36 @@ watch(activeTab, tab => {
   }
 })
 
+// A direct link may refer to a different page, or change while this view is mounted.
+watch(() => route.query.tab === 'job' ? route.query.jobId : undefined, async (id, oldId, onCleanup) => {
+  if (!id) {
+    if (oldId) detailOpen.value = false
+    return
+  }
+  if (typeof id !== 'string' || !/^[1-9]\d*$/.test(id)) return
+  let stale = false
+  onCleanup(() => { stale = true })
+  const session = monitorSession
+  try {
+    const { data } = await trainingApi.jobProgress(id)
+    if (stale || session !== monitorSession) return
+    if (String(data?.id) !== id) throw new Error('训练监控数据格式异常')
+    await openJobDetail(data, data)
+  } catch {
+    if (!stale && session === monitorSession) {
+      detailOpen.value = false
+      ElMessage.warning('无法打开训练监控，请检查任务编号和访问权限')
+    }
+  }
+}, { immediate: true })
+
 onMounted(async () => {
   loadFormats()
   loadBaseModels()
   const datasetLoad = loadDatasets()
-  const jobLoad = loadJobs()
-  const { tab, jobId, datasetId } = route.query
-  if (tab === 'job' && jobId) {
-    await jobLoad
-    const row = jobs.value.find(item => String(item.id) === jobId)
-    if (row) await openJobDetail(row)
-    else ElMessage.warning('该任务已不在最近列表中，请在训练任务中查找')
-  } else if (tab === 'annotate' && datasetId) {
+  loadJobs()
+  const { tab, datasetId } = route.query
+  if (tab === 'annotate' && datasetId) {
     await datasetLoad
     const row = datasets.value.find(item => String(item.id) === datasetId)
     if (row) openAnnotate(row)

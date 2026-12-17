@@ -958,7 +958,8 @@ def job_progress(jid):
     charts = {}
     if job.log_dir:
         log_abs = _run_dir(job)
-        for name in ("results.png", "confusion_matrix.png", "F1_curve.png", "PR_curve.png"):
+        for name in ("results.png", "confusion_matrix.png", "F1_curve.png", "PR_curve.png",
+                     "BoxF1_curve.png", "BoxPR_curve.png"):
             p = log_abs / name
             if p.exists():
                 charts[name] = f"/api/ai/training/jobs/{jid}/artifact/{name}"

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 
 from services.training import (
+    _update_job_metrics,
     normalize_train_hyperparams,
     resume_checkpoint,
     validate_resume_state,
@@ -26,6 +27,17 @@ class TrainingResumeTest(TestCase):
         self.yaml = self.root / "data.yaml"
         self.ckpt = dict(epoch=69, optimizer={"state": {1: {}}}, ema=object(),
                          train_args=dict(data=str(self.yaml), save_dir=str(self.run), epochs=100))
+
+    def test_missing_losses_preserve_other_columns_and_completed_progress(self):
+        self.csv.write_text("epoch,val/box_loss,val/cls_loss,val/dfl_loss,mAP50\n"
+                            "4,nan,inf,-inf,0.62\n")
+        self.job.progress = 100
+        self.job.set_metrics = lambda metrics: setattr(self.job, "metrics", metrics)
+        _update_job_metrics(self.job, self.run)
+        self.assertEqual(self.job.progress, 100)
+        expected = {"epoch": 4, "val/box_loss": None, "val/cls_loss": None,
+                    "val/dfl_loss": None, "mAP50": 0.62}
+        self.assertEqual(self.job.metrics, {"latest": expected, "history": [expected]})
 
     def test_only_last_for_this_job_is_accepted(self):
         self.assertEqual(resume_checkpoint(self.job, self.root), (self.last, 70))

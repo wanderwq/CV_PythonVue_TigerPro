@@ -1,6 +1,7 @@
 """YOLOv8 模型训练服务（参照 train_water_gauge.py）。"""
 import csv
 import json
+import math
 import os
 import random
 import shutil
@@ -1708,6 +1709,14 @@ def scan_dataset_structure(source_dir: Path):
         summary["yamlNames"] = yaml_data.get("names", [])
     return summary
 
+def _metric_value(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return value
+    return round(number, 6) if math.isfinite(number) else None
+
+
 def parse_results_csv(results_csv: Path):
     """解析 Ultralytics results.csv 最后一行指标。"""
     if not results_csv.exists():
@@ -1717,15 +1726,7 @@ def parse_results_csv(results_csv: Path):
             rows = list(csv.DictReader(f))
         if not rows:
             return {}
-        last = rows[-1]
-        out = {}
-        for k, v in last.items():
-            key = k.strip()
-            try:
-                out[key] = round(float(v), 6)
-            except (ValueError, TypeError):
-                out[key] = v
-        return out
+        return {k.strip(): _metric_value(v) for k, v in rows[-1].items()}
     except OSError:
         return {}
 
@@ -1736,17 +1737,7 @@ def read_metrics_history(results_csv: Path, max_rows=200):
     try:
         with open(results_csv, newline="", encoding="utf-8") as f:
             rows = list(csv.DictReader(f))
-        history = []
-        for row in rows[-max_rows:]:
-            item = {}
-            for k, v in row.items():
-                key = k.strip()
-                try:
-                    item[key] = round(float(v), 6)
-                except (ValueError, TypeError):
-                    item[key] = v
-            history.append(item)
-        return history
+        return [{k.strip(): _metric_value(v) for k, v in row.items()} for row in rows[-max_rows:]]
     except OSError:
         return []
 
@@ -1756,11 +1747,6 @@ def _update_job_metrics(job, save_dir):
     latest = parse_results_csv(results_csv)
     history = read_metrics_history(results_csv)
     job.set_metrics({"latest": latest, "history": history})
-    if latest:
-        for key in ("metrics/mAP50(B)", "metrics/mAP50-95(B)", "mAP50", "mAP50-95"):
-            if key in latest:
-                job.progress = min(99, job.progress)
-                break
 
 
 def resume_checkpoint(job, upload_root):
