@@ -46,7 +46,7 @@ _RATE_LIMIT_RESPONSE = {
 OPENAPI_SPEC = {
     "openapi": "3.0.3",
     "info": {
-        "title": "TigerPro Open API",
+        "title": "Open API",
         "version": "1.0.0",
         "description": (
             "对外能力网关。鉴权：`X-App-Id` + `X-Api-Key`（或 `Authorization: Bearer <key>`）。"
@@ -327,7 +327,7 @@ DOCS_HTML = """<!DOCTYPE html>
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <title>TigerPro Open API Docs</title>
+  <title>Open API</title>
   <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui.css"/>
   <style>body{margin:0} .topbar{display:none}</style>
 </head>
