@@ -84,7 +84,7 @@
         </el-table-column>
         <el-table-column label="操作" width="480" fixed="right">
           <template #default="{ row }">
-            <el-button v-if="row.revision || (row.task === 'object-detection' && /[.](pt|onnx)$/i.test(row.filePath))" v-permission="'ai:training:query'" link type="primary" @click="versions.open(row.id)">版本管理</el-button>
+            <el-button v-if="row.revision || (row.task === 'object-detection' && /[.](pt|onnx)$/i.test(row.filePath))" v-permission="'ai:training:query'" link type="primary" @click="versions.open(row.id)">{{ row.hub === 'kyeeai' && row.modelKey?.startsWith('bm-') ? '版本与训练' : '版本管理' }}</el-button>
             <el-button v-permission="'ai:model:query'" link type="primary" :icon="InfoFilled" @click="openDetail(row)">详情</el-button>
             <el-button v-permission="'ai:model:query'" link type="success" :icon="VideoPlay" :disabled="!row.filePath && !isRemoteModel(row)" @click="openTest(row)">测试</el-button>
             <el-button v-if="canDownloadWeight(row)" v-permission="'ai:model:download'" link type="primary" :icon="Download" @click="downloadWeight(row)">下载</el-button>

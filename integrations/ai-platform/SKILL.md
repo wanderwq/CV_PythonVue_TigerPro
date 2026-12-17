@@ -52,7 +52,7 @@ python3 "$CLI" workflow --action labels_save --params '{"datasetId":8,"stem":"sa
 
 ### 3. 训练、微调和评估
 
-- 查 `bases`。项目任务用 `project_job` 传 projectId、snapshotId、jobName、device，可选 parentModelId 指向项目模型版本。普通任务用 `job_create` 传 datasetId、jobName、device。普通模型可用 `family_create` 建立系列，`families` 与 `history` 查可用版次，微调填写 revisionFamily、nextNumber、parentNumber 和 revisionNote。只用可训练的 PT 基座。
+- 查 `bases`。项目任务用 `project_job` 传 projectId、snapshotId、jobName、device，可选 parentModelId 指向项目模型版本。普通任务用 `job_create` 传 datasetId、jobName、device。普通模型可用 `family_create` 建立系列，`families` 与 `history` 查可用版次，微调填写 revisionFamily、nextNumber、parentNumber 和 revisionNote。常规微调使用 PT。对 bases 返回的 kyeeai 检测头，可在独立 job_create 传入对应的 baseModel（如 kyeeai:121）及 channelMap，不改动公用模型。按数据集类别顺序逐项提供原通道编号，从 0 开始。先让用户核实对应关系，未知通道用 -1 新建分类输出，不要猜测。类别数不超过 headProfile.count，尺寸固定，训练结果为 ONNX。
 - 明确选择 GPU 编号字符串或 cpu。查 `job` 核对参数。获准后用 `start` 启动。用 `progress` 和 `logs` 跟进，按 nextOffset 增量读。已有断点用 `resume`，不要从头启动。`cancel` 会中断训练。以上操作均使用数字 jobId，和异步推理任务号不同。
 - 完成后用 `validate` 提交验证，`validation` 查结果，`job_test` 上传单图。普通任务通过 `register` 登记新模型。项目先读 `project` 中的 assets，按 info.job 找到自动登记的模型版本，缺失时才用 `project_model` 补登记。`evaluate` 对同一个数据版本测一至两个模型版本，split 为 val 或 test。只有明确选择结论后才用 `review` 记录评估或 `recommend` 推荐普通模型版本。
 

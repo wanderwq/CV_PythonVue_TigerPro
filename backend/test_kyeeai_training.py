@@ -1,0 +1,103 @@
+"""Regression tests for independent and versioned detection head jobs."""
+import os
+import shutil
+from io import BytesIO
+from pathlib import Path
+
+import pytest
+
+from extensions import db
+from models import AiModel
+from models.training import TrainingJob
+from services import kyeeai_profiles, model_versions, training
+from test_project_workspace import workspace  # noqa: F401
+
+JOBS = "/api/ai/training/jobs"
+
+
+def original(workspace, path=None):
+    client, folder, _ = workspace
+    root = folder.parents[2]
+    client.application.config["MODEL_FOLDER"] = str(root / "models")
+    target = root / "models/bm-fire/bm-fire.onnx"
+    target.parent.mkdir(parents=True)
+    if path:
+        shutil.copyfile(path, target)
+    else:
+        target.write_bytes(b"fixture")
+    model = AiModel(model_name="明烟明火", model_key="bm-fire", source_url="kyeeai",
+                    file_path="models/bm-fire/bm-fire.onnx")
+    db.session.add(model)
+    db.session.commit()
+    return model, target
+
+
+def test_candidate_and_standalone_guards(workspace, monkeypatch):
+    client, folder, _ = workspace
+    model, path = original(workspace)
+    base = f"kyeeai:{model.id}"
+    data = dict(jobName="独立训练", datasetId=1, baseModel=base, channelMap=[1])
+    assert client.post(JOBS, json=data).status_code == 400
+    monkeypatch.setattr(kyeeai_profiles, "GRAPHS", {model_versions.digest(path): ("bm-fire", 768, 448, 2)})
+    options = client.get("/api/ai/training/base-models").json["data"]
+    assert any(x["value"] == base and x["headProfile"]["count"] == 2 for x in options)
+    for wrong in (None, [], [False], [-2], [2], [0, 1]):
+        assert client.post(JOBS, json=dict(data, channelMap=wrong)).status_code == 400
+    assert not TrainingJob.query.count()
+    assert client.post(JOBS, json=data).status_code == 200
+    assert not model_versions.tracked([model.id])
+    job = TrainingJob.query.one()
+    assert model_versions.check_inputs(job) == path
+    assert job.framework == "kyeeai-head"
+    assert job.hyperparams_dict()["height"] == 448
+    url = f"/api/ai/model/{model.id}/versions"
+    assert client.post(url, json={"name": "火焰"}).status_code == 200
+    assert client.get(url).json["data"]["versions"][0]["trainable"]
+    version = dict(data, revisionFamily=model.id, nextNumber=2, parentNumber=1)
+    assert client.post(JOBS, json=version).status_code == 400
+    version.pop("baseModel")
+    assert client.post(JOBS, json=dict(version, channelMap=[-1])).status_code == 200
+    other = TrainingJob.query.filter_by(base_model=model.file_path).one()
+    assert model_versions.check_inputs(other) == path
+    path.write_bytes(b"changed")
+    for item in (job, other):
+        with pytest.raises(ValueError):
+            model_versions.check_inputs(item)
+
+
+@pytest.mark.skipif(not os.getenv("KYEEAI_FIRE_TEST_ONNX"), reason="optional original model and Torch required")
+@pytest.mark.parametrize("standalone", [False, True])
+def test_real_head_worker(workspace, monkeypatch, standalone):
+    client, data, _ = workspace
+    model, path = original(workspace, os.environ["KYEEAI_FIRE_TEST_ONNX"])
+    before = model_versions.digest(path)
+    training.write_data_yaml(data, ["ship"])
+    monkeypatch.setattr("services.admin_jobs.enqueue", lambda *a, **kw: "fixture")
+    url = f"/api/ai/model/{model.id}/versions"
+    payload = dict(jobName="测试任务", datasetId=1, channelMap=[-1], device="0", epochs=1)
+    if standalone:
+        payload.update(baseModel=f"kyeeai:{model.id}")
+    else:
+        assert client.post(url, json={"name": "测试"}).status_code == 200
+        payload.update(revisionFamily=model.id, parentNumber=1, nextNumber=2)
+    job = client.post(JOBS, json=payload).json["data"]
+    jid = job["id"]
+    api = JOBS + "/" + str(jid)
+    assert client.post(api + "/start").status_code == 200
+    training.run_training_worker(client.application, jid)
+    db.session.expire_all()
+    job = db.session.get(TrainingJob, jid)
+    assert job.status == "done", job.error_message
+    assert job.current_epoch == 1 and job.output_weight_path.endswith("best.onnx")
+    assert training.run_validate_worker(client.application, jid) is not None
+    image = (data / "images/val/1.jpg").read_bytes()
+    assert client.post(api + "/test", data={"image": (BytesIO(image), "a.jpg")}).status_code == 200
+    assert client.post(api + "/export", json={"format": "onnx"}).status_code == 200
+    assert client.post(api + "/deploy", json={"modelKey": "fire-next"}).status_code == 200
+    if standalone:
+        assert not model_versions.tracked([model.id])
+        url = f"/api/ai/model/{job.output_model_id}/versions"
+        assert client.post(url, json={"name": "独立版本"}).status_code == 200
+    version = client.get(url).json["data"]["versions"][0]
+    assert version["trainable"] and version["headProfile"]["names"] == ["ship"]
+    assert model_versions.digest(path) == before

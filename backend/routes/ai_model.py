@@ -16,7 +16,7 @@ from extensions import db
 from models import AiModel
 from security import permission_required
 from services.model_paths import resolve_managed_model_path
-from services import admin_jobs, model_versions, asset_access as access
+from services import admin_jobs, model_versions, kyeeai_profiles, asset_access as access
 from werkzeug.exceptions import Forbidden
 from models.training import ModelRevision, RevisionDecision
 from security import current_user
@@ -107,8 +107,9 @@ def version_options():
         if number == 1:
             groups[family] = dict(family=family, name=meta["name"], bases=[])
         groups[family]["nextNumber"] = number + 1
-        if model_versions.trainable(model):
-            groups[family]["bases"].insert(0, dict(number=number, name=model.model_name))
+        if model_versions.trainable(model, meta):
+            groups[family]["bases"].insert(0, dict(number=number, name=model.model_name,
+                headProfile=kyeeai_profiles.profile(meta)))
     return jsonify(code=0, data=list(groups.values()))
 
 

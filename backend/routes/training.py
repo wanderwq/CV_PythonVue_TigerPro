@@ -13,6 +13,7 @@ from models.training import TrainingDataset, TrainingJob
 from services import image_detection, asset_access as access
 from security import permission_required, login_required
 from services.releases import job_inputs
+from services.kyeeai_profiles import FRAMEWORK as HEAD_TRAINING
 from services.training import (
     build_yolo_dataset,
     build_dataset_unified,
@@ -895,6 +896,8 @@ def convert_dataset(did):
 def get_base_models():
     """训练基座模型列表（含 YOLO11 / 本地羽毛球微调权重）。"""
     opts = list_base_models(Path(current_app.config["UPLOAD_FOLDER"]))
+    if security.has_perm(security.current_user(), "ai:model:query"):
+        opts.extend(model_versions.detection_bases())
     return jsonify(code=0, data=opts)
 
 
@@ -1025,12 +1028,18 @@ def create_job():
         if not all(security.has_perm(security.current_user(), perm) for perm in ("ai:model:query", "ai:training:query")):
             return jsonify(code=403, message="没有模型版本访问权限"), 403
 
+    base = data.get("baseModel") or "yolo11n.pt"
+    if not isinstance(base, str):
+        return jsonify(code=400, message="基座标识无效"), 400
+    if base.startswith("kyeeai:") and not all(
+            security.has_perm(security.current_user(), perm) for perm in ("ai:model:query", "ai:training:query")):
+        return jsonify(code=403, message="没有模型或训练查询权限"), 403
     hp = normalize_train_hyperparams(data)
     job = TrainingJob(
         owner_ref=access.actor(),
         job_name=name,
         dataset_id=dataset_id,
-        base_model=data.get("baseModel") or "yolo11n.pt",
+        base_model=base,
         framework="ultralytics",
         status="pending",
         total_epochs=hp["epochs"],
@@ -1039,12 +1048,13 @@ def create_job():
     db.session.add(job)
     db.session.flush()
     job.run_name = f"train_{job.id}"
-    if "revisionFamily" in data:
-        try:
+    try:
+        model_versions.standalone_head(job, data)
+        if "revisionFamily" in data:
             model_versions.add_candidate(job, data)
-        except ValueError as exc:
-            db.session.rollback()
-            return jsonify(code=400, message=str(exc)), 400
+    except (ValueError, OSError) as exc:
+        db.session.rollback()
+        return jsonify(code=400, message=str(exc)), 400
     db.session.commit()
     return jsonify(code=0, message="创建成功", data=job.to_dict())
 
@@ -1074,7 +1084,8 @@ def resume_job(jid):
         return jsonify(code=400, message="原数据集已重新构建或不存在，不能直接续训"), 400
     data = request.get_json(silent=True) or {}
     hp = job.hyperparams_dict()
-    hp["workers"] = training_workers(data.get("workers", 8), hp.get("device", "cpu"))
+    hp["workers"] = (0 if job.framework == HEAD_TRAINING else
+                     training_workers(data.get("workers", 8), hp.get("device", "cpu")))
     hp["resumeEpoch"] = epoch
     job.set_hyperparams(hp)
     job.current_epoch = epoch
@@ -1257,7 +1268,7 @@ def test_job(jid):
     weight_abs = _upload_root() / job.output_weight_path
     try:
         options = image_detection.for_request(_upload_root(), job, request.form)
-        if options["mode"] == "smart":
+        if options["mode"] == "smart" and job.framework != HEAD_TRAINING:
             data = image_detection.smart_predict(weight_abs, file.read(), options)
         else:
             data = test_predict(weight_abs, file.read(), conf=options["confidence"])

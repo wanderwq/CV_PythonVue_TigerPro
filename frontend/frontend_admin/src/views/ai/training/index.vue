@@ -312,7 +312,7 @@
           </el-select>
         </el-form-item>
         <el-form-item label="基座模型">
-          <span v-if="series?.parentNumber">{{ series.baseName }} · PT</span>
+          <span v-if="series?.parentNumber">{{ series.baseName }} · {{ head ? 'ONNX' : 'PT' }}</span>
           <el-select v-else v-model="jobForm.baseModel" style="width:100%" filterable>
             <el-option-group v-for="g in baseModelGroups" :key="g.label" :label="g.label">
               <el-option v-for="o in g.options" :key="o.value" :label="o.label" :value="o.value">
@@ -322,13 +322,30 @@
             </el-option-group>
           </el-select>
         </el-form-item>
+        <template v-if="head">
+          <el-form-item label="检测头微调">
+            <el-alert type="info" :closable="false" title="保留原始权重，训练分类和定位输出层，另存 ONNX。"
+              :description="`固定输入 ${head.width} × ${head.height}，最多 ${head.count} 类。CPU 提取特征，所选设备训练检测头，随机水平翻转。请核对原始通道，不确定时选新建。`" />
+          </el-form-item>
+          <el-form-item v-if="headError" label="类别映射">
+            <el-alert type="warning" :closable="false" :title="headError" />
+          </el-form-item>
+          <el-form-item v-else v-for="(name,i) in headNames" :key="i" :label="name" required>
+            <el-select v-model="channels[i]" placeholder="选择对应通道">
+              <el-option label="新建分类输出（不继承该类权重）" :value="-1" />
+              <el-option v-for="n in head.count" :key="n" :value="n-1"
+                :disabled="channels.includes(n-1) && channels[i] !== n-1"
+                :label="`原通道 ${n-1} ${head.names[n-1] || ''}`" />
+            </el-select>
+          </el-form-item>
+        </template>
         <el-form-item label="训练轮数">
           <el-input-number v-model="jobForm.epochs" :min="1" :max="500" />
         </el-form-item>
         <el-form-item label="Batch">
           <el-input-number v-model="jobForm.batch" :min="1" :max="64" />
         </el-form-item>
-        <el-form-item label="图像尺寸">
+        <el-form-item v-if="!head" label="图像尺寸">
           <el-input-number v-model="jobForm.imgsz" :min="320" :max="1280" :step="32" />
         </el-form-item>
         <el-form-item label="早停 patience">
@@ -342,6 +359,7 @@
           </el-radio-group>
         </el-form-item>
 
+        <template v-if="!head">
         <el-form-item v-if="jobForm.device !== 'cpu'" label="加载进程数">
           <el-input-number v-model="jobForm.workers" :min="0" :max="16" :precision="0" />
           <span class="field-hint-inline">workers，设为 0 时由训练进程读取数据</span>
@@ -433,10 +451,11 @@
             鼠标悬停参数旁「?」可查看详细说明。数值多为概率或幅度：0 表示关闭该增强；过大可能导致过拟合/难收敛。
           </template>
         </el-alert>
+        </template>
       </el-form>
       <template #footer>
         <el-button @click="jobDialog = false">取消</el-button>
-        <el-button type="primary" :loading="jobSaving" @click="saveJob">创建</el-button>
+        <el-button type="primary" :loading="jobSaving" :disabled="!!headError" @click="saveJob">创建</el-button>
       </template>
     </el-dialog>
 
@@ -587,13 +606,14 @@
                   </div>
                 </div>
                 <div class="wf-body">
-                  <DetectionSettings v-if="detailOpen && detailJob.status === 'done'" ref="testSettings" job
+                  <span v-if="headJob" class="wf-desc">按模型固定输入尺寸测试，置信度 0.25</span>
+                  <DetectionSettings v-else-if="detailOpen && detailJob.status === 'done'" ref="testSettings" job
                     :id="detailJob.id" :key="detailJob.id" />
                   <div class="wf-actions">
                     <el-upload :show-file-list="false" :auto-upload="false" accept="image/*" :on-change="onTestPick" :disabled="testing">
                       <el-button :icon="Upload" :disabled="detailJob.status !== 'done'">选择图片</el-button>
                     </el-upload>
-                    <el-button type="primary" :loading="testing" :disabled="!testFile || !testSettings?.ready || detailJob.status !== 'done'" @click="runTest">
+                    <el-button type="primary" :loading="testing" :disabled="!testFile || (!headJob && !testSettings?.ready) || detailJob.status !== 'done'" @click="runTest">
                       运行推理
                     </el-button>
                   </div>
@@ -614,12 +634,12 @@
                   <span class="wf-step">03</span>
                   <div>
                     <div class="wf-title">模型导出</div>
-                    <div class="wf-desc">导出为 ONNX 或 TorchScript</div>
+                    <div class="wf-desc">{{ headJob ? '下载已验证的 ONNX 权重' : '导出为 ONNX 或 TorchScript' }}</div>
                   </div>
                 </div>
                 <div class="wf-body">
                   <div class="wf-actions">
-                    <el-radio-group v-model="exportFmt" size="small">
+                    <el-radio-group v-if="!headJob" v-model="exportFmt" size="small">
                       <el-radio-button value="onnx">ONNX</el-radio-button>
                       <el-radio-button value="torchscript">TorchScript</el-radio-button>
                     </el-radio-group>
@@ -1046,7 +1066,7 @@ async function loadSeries() {
   const { data } = await modelApi.versionOptions()
   seriesOptions.value = data.flatMap(({ family, name, nextNumber, bases }) =>
     [...bases, null].map(base => ({
-      family, name, nextNumber, parentNumber:base?.number, baseName:base?.name,
+      family, name, nextNumber, parentNumber:base?.number, baseName:base?.name, headProfile:base?.headProfile,
       key:family + '-' + (base?.number || 0),
       label:name + ' (#' + family + ') · ' + (base ? '基于 V' + base.number + ' 微调' : '更换基座训练')
     }))
@@ -1060,7 +1080,7 @@ function chooseSeries(key) {
     jobForm.jobName = option ? option.name + ' V' + option.nextNumber : ''
   }
   series.value = option ? { ...option, note:'' } : null
-  if (option && jobForm.baseModel.startsWith('local:')) jobForm.baseModel = 'yolo11s.pt'
+  if (option && /^(local|kyeeai):/.test(jobForm.baseModel)) jobForm.baseModel = 'yolo11s.pt'
 }
 
 /** 标准数据增强：简要说明 + 悬停详细说明 */
@@ -1161,9 +1181,26 @@ const enhancedAugParams = [
   },
 ]
 const baseModelOptions = ref([])
+const head = computed(() => series.value ? series.value.headProfile
+  : baseModelOptions.value.find(o => o.value === jobForm.baseModel)?.headProfile)
+const headNames = computed(() => readyDatasets.value.find(d => d.id === jobForm.datasetId)?.classNames || [])
+const channels = ref([])
+const headError = computed(() => {
+  if (!head.value || !jobForm.datasetId) return ''
+  if (!headNames.value.length) return '请先为数据集配置类别并完成构建'
+  if (headNames.value.length > head.value.count) return '数据集类别超出检测头容量，请选择其他基座'
+  return ''
+})
+watch(head, (base, previous) => {
+  if (base && !previous) jobForm.device = '0'
+})
+watch([head, headNames], ([base, names]) => {
+  channels.value = base ? names.map(name => base.count === 1 && !base.names.length ? 0 : base.names.indexOf(name)) : []
+})
 const baseModelGroups = computed(() => {
   const groups = [
     { key: 'yolo11', label: 'YOLO11', options: [] },
+    { key: 'kyeeai', label: 'kyeeai · 检测头微调', options: [] },
     { key: 'finetune', label: '本地微调起点', options: [] },
     { key: 'yolov8', label: 'YOLOv8', options: [] },
   ]
@@ -1302,6 +1339,7 @@ async function saveJob() {
   jobSaving.value = true
   try {
     const payload = { ...jobForm }
+    if (head.value) payload.channelMap = [...channels.value]
     if (series.value) {
       const { family, nextNumber, parentNumber, note } = series.value
       Object.assign(payload, { revisionFamily:family, nextNumber, parentNumber, revisionNote:note })
@@ -1328,7 +1366,7 @@ async function resumeJob(row) {
   resumingId.value = row.id
   try {
     const { data } = await trainingApi.jobProgress(row.id)
-    const cpu = data.hyperparams?.device === 'cpu'
+    const cpu = data.hyperparams?.device === 'cpu' || data.framework === 'kyeeai-head'
     let workers = 0
     const text = '从最后完整断点继续，保留模型、优化器和训练历史。'
     if (cpu) {
@@ -1575,6 +1613,7 @@ const validating = ref(false)
 const valResult = ref(null)
 const testing = ref(false)
 const testSettings = ref(null)
+const headJob = computed(() => detailJob.value?.framework === 'kyeeai-head')
 const testFile = ref(null)
 const testResult = ref(null)
 const exporting = ref(false)
@@ -1614,7 +1653,8 @@ async function runTest() {
   const id = detailJob.value.id
   const file = testFile.value
   const fd = new FormData()
-  if (!testSettings.value?.append(fd)) return
+  if (headJob.value) fd.append('conf', '0.25')
+  else if (!testSettings.value?.append(fd)) return
   testing.value = true
   testResult.value = null
   try {
@@ -1627,7 +1667,7 @@ async function runTest() {
 async function runExport() {
   exporting.value = true
   try {
-    const res = await trainingApi.exportJob(detailJob.value.id, { format: exportFmt.value })
+    const res = await trainingApi.exportJob(detailJob.value.id, { format: headJob.value ? 'onnx' : exportFmt.value })
     exportInfo.value = res.data
     ElMessage.success('导出成功')
   } finally { exporting.value = false }

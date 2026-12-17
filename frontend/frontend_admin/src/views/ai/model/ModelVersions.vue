@@ -3,7 +3,8 @@
     <div v-loading="loading" class="version-body">
       <template v-if="history && !rows.length">
         <h2>{{ history.name }}</h2>
-        <p>尚未建立调优历史。以当前权重作为 V1，后续可以从任一已登记的 PT 版微调，也可以更换训练基座。</p>
+        <p v-if="history.headProfile">支持微调检测头。建立 V1 后可基于原权重训练新版本。只想独立训练时，可在训练中心直接选择该基座。</p>
+        <p v-else>尚未建立调优历史。以当前权重作为 V1，后续可以从任一已登记的 PT 版微调，也可以更换训练基座。</p>
         <p>纳入管理后，原权重和关联任务将受到保护，不能直接覆盖或删除。项目内的训练请在项目中心管理。</p>
         <el-form label-position="top" @submit.prevent>
           <el-form-item label="模型系列名称"><el-input v-model="name" maxlength="100" placeholder="如 安全帽检测" /></el-form-item>
@@ -47,12 +48,16 @@
             </div>
             <p v-if="current.note">{{ current.note }}</p>
             <p v-if="current.status === 'done' && !current.modelId">候选权重已保留。进入训练监控，可以测试并登记到模型库。</p>
-            <p v-if="current.format === 'ONNX'">ONNX 为推理权重。常规微调请选择已登记的 Ultralytics PT 版，或更换训练基座。</p>
+            <p v-if="current.headProfile">kyeeai 检测头微调 · {{ current.headProfile.width }} × {{ current.headProfile.height }} · 最多 {{ current.headProfile.count }} 类 · 输出 ONNX</p>
+            <p v-else-if="current.format === 'ONNX'">ONNX 为推理权重。常规微调请选择已登记的 Ultralytics PT 版，或更换训练基座。</p>
             <dl>
               <dt>训练来源</dt><dd>{{ source(current) }} · {{ current.framework || '外部导入' }} · {{ current.format || '尚未产出' }}</dd>
               <template v-if="current.dataset">
                 <dt>数据集</dt><dd>#{{ current.dataset.id }} {{ current.dataset.name }} · 训练 {{ current.dataset.train }} 张 / 验证 {{ current.dataset.val }} 张</dd>
                 <dt>类别</dt><dd>{{ current.dataset.classes.join('、') || '未记录' }}</dd>
+                <template v-if="current.channelMap">
+                  <dt>分类通道</dt><dd>{{ current.channelMap.map((c,i) => current.dataset.classes[i] + ' ← ' + (c === -1 ? '新建' : '通道 ' + c)).join('、') }}</dd>
+                </template>
                 <dt>训练参数</dt><dd>{{ params(current.parameters) }}</dd>
                 <dt>训练结果</dt><dd>{{ status[current.status] || current.status }} · {{ current.epoch }} / {{ current.epochs }} 轮
                   <span v-if="current.bestEpoch"> · 最佳第 {{ current.bestEpoch }} 轮</span> · 末轮验证 mAP50 {{ pct(current.validation) }}</dd>

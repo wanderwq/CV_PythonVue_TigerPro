@@ -12,6 +12,8 @@ from datetime import datetime
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from services.kyeeai_profiles import FRAMEWORK as HEAD_TRAINING
+
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
 IMG_EXTENSIONS = (".jpg", ".jpeg", ".png", ".bmp", ".webp")
@@ -1828,7 +1830,7 @@ def run_training_worker(app, job_id):
         workers = training_workers(hp.get("workers"), device)
         resume_epoch = int(hp.get("resumeEpoch") or 0)
         patience = int(hp.get("patience", 20))
-        aug_kwargs = train_aug_kwargs_from_hp(hp)
+        aug_kwargs = {} if job.framework == HEAD_TRAINING else train_aug_kwargs_from_hp(hp)
 
         runs_root = upload_root / "training" / "runs" / str(job_id)
         runs_root.mkdir(parents=True, exist_ok=True)
@@ -1918,6 +1920,30 @@ def run_training_worker(app, job_id):
             _check_stop(trainer, "fit_epoch")
 
         try:
+            if job.framework == HEAD_TRAINING:
+                from services.kyeeai_training import fit
+
+                def check():
+                    if is_cancelled(job_id, upload_root):
+                        raise InterruptedError("用户取消训练")
+
+                run = runs_root / run_name
+
+                def progress(epoch, best_epoch):
+                    job.current_epoch = epoch
+                    job.progress = min(99, int(epoch * 100 / epochs))
+                    _update_job_metrics(job, run)
+                    job.set_metrics(dict(job.metrics_dict(), bestEpoch=best_epoch))
+                    db.session.commit()
+
+                dest = upload_root / "training" / "weights" / str(job_id) / "best.onnx"
+                fit(parent_weight, yaml_abs.parent, run, dest, hp, check, progress, _log)
+                check()
+                model_versions.record_output(job, dest)
+                job.output_weight_path = dest.relative_to(upload_root).as_posix()
+                job.status, job.progress = "done", 100
+                return
+
             from ultralytics import YOLO
 
             if is_cancelled(job_id, upload_root):
@@ -2071,7 +2097,15 @@ def run_validate_worker(app, job_id):
         yaml_abs = upload_root / ds.yaml_path
         _log(f"验证开始: job={job_id} weight={job.output_weight_path} device={device}")
         try:
-            metrics = validate_model(weight_abs, yaml_abs, device=device)
+            if job.framework == HEAD_TRAINING:
+                from services.kyeeai_training import Detector, device_for, evaluate, samples
+                from services import model_versions
+                model_versions.check_inputs(job)
+                names = hp["classes"]
+                model = Detector(weight_abs, list(range(len(names))), device_for(device))
+                metrics = evaluate(model, samples(yaml_abs.parent, "val"), names)
+            else:
+                metrics = validate_model(weight_abs, yaml_abs, device=device)
             _log(f"验证完成: metrics_keys={list(metrics.keys())}")
             return metrics
         except Exception as e:  # noqa: BLE001
@@ -2109,8 +2143,18 @@ def test_predict(weight_abs: Path, image_bytes, conf=0.25):
     if img is None:
         raise ValueError("无法解析图片")
 
-    model = YOLO(str(weight_abs))
-    results = model(img, conf=conf, verbose=False)
+    options = {}
+    if weight_abs.suffix.lower() == ".onnx":
+        import onnx
+        graph = onnx.load(str(weight_abs), load_external_data=False)
+        shape = [d.dim_value for d in graph.graph.input[0].type.tensor_type.shape.dim]
+        options["device"] = "cpu"
+        if len(shape) == 4 and min(shape[2:]) > 0:
+            options["imgsz"] = shape[2:]
+        model = YOLO(str(weight_abs), task="detect")
+    else:
+        model = YOLO(str(weight_abs))
+    results = model(img, conf=conf, verbose=False, **options)
     annotated = results[0].plot()
     ok, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 92])
     img_b64 = base64.b64encode(buf.tobytes()).decode() if ok else None
@@ -2132,6 +2176,10 @@ def export_model(weight_abs: Path, out_dir: Path, fmt="onnx"):
     from ultralytics import YOLO
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    if weight_abs.suffix.lower() == ".onnx":
+        if fmt != "onnx":
+            raise ValueError("ONNX 检测头微调仅支持导出 ONNX")
+        return Path(shutil.copy2(weight_abs, out_dir / "best.onnx"))
     model = YOLO(str(weight_abs))
     export_kw = {"format": fmt}
     if str(fmt).lower() == "openvino":
@@ -2208,6 +2256,7 @@ def deploy_to_ai_model(app, job, model_name, model_key, category, description=""
         library=library or "ultralytics",
         version=version or "v11",
         file_path=rel,
+        source_url="kyeeai" if job.framework == HEAD_TRAINING else None,
         file_size=dest.stat().st_size,
         description=description or f"训练任务 #{job.id} 产出",
         status="0",

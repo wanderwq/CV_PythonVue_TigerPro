@@ -6,6 +6,7 @@ from pathlib import Path
 from flask import current_app
 
 from extensions import db
+from services import kyeeai_profiles
 from models import AiModel
 from models.training import ModelRevision, RevisionDecision, TrainingJob
 from services.model_paths import resolve_managed_model_path
@@ -72,6 +73,37 @@ def snapshot(job):
                              classes=ds.class_list(), updated=ds.update_time.isoformat()))
 
 
+def detection_bases():
+    """Offer verified originals without putting shared resources under version management."""
+    graphs = {v[0]: sha for sha, v in kyeeai_profiles.GRAPHS.items()}
+    rows = AiModel.query.filter(AiModel.model_key.in_(graphs), AiModel.status == "0",
+                                AiModel.task == "object-detection", AiModel.library == "ultralytics")
+    for model in rows.order_by(AiModel.id):
+        if (model.file_path or "").lower().endswith(".onnx"):
+            profile = kyeeai_profiles.profile(dict(sha256=graphs[model.model_key]))
+            yield dict(value=f"kyeeai:{model.id}", label=model.model_name, group="kyeeai", headProfile=profile,
+                       hint=f"{profile['width']}×{profile['height']} · 最多 {profile['count']} 类")
+
+
+def standalone_head(job, data):
+    value = job.base_model
+    if not value.startswith("kyeeai:"):
+        return
+    if "revisionFamily" in data or not value[7:].isdigit():
+        raise ValueError("独立基座与调优系列不能同时指定")
+    model = db.session.get(AiModel, int(value[7:]))
+    if not model or model.status != "0" or model.library != "ultralytics":
+        raise ValueError("请选择已启用的 kyeeai 检测模型")
+    sha = digest(weight(model))
+    base = kyeeai_profiles.profile(dict(sha256=sha))
+    if not base or base["key"] != model.model_key:
+        raise ValueError("权重与已验证的 kyeeai 模型不一致，无法训练")
+    meta = snapshot(job)
+    kyeeai_profiles.configure(job, data, base, meta)
+    job.set_hyperparams(dict(job.hyperparams_dict(), baseId=model.id, parentDigest=sha,
+                             trainingData=meta["dataset"], headProfile=meta["headProfile"]))
+
+
 def initialize(model, name):
     if not name or len(name) > 100:
         raise ValueError("请输入 1 至 100 字的系列名称")
@@ -87,6 +119,10 @@ def initialize(model, name):
         if not output.is_file() or digest(output) != sha:
             raise ValueError("当前权重与原任务产物不一致，无法建立版本")
         details.update(output_info(output))
+        if job.framework == kyeeai_profiles.FRAMEWORK:
+            hp = job.hyperparams_dict()
+            details.update(headProfile=hp["headProfile"], channelMap=hp["channelMap"], baseId=hp["baseId"],
+                           parentDigest=hp["parentDigest"], dataset=hp["trainingData"])
     db.session.add(ModelRevision(family=model.id, number=1, model_id=model.id,
                                  job_id=job.id if job else None, details=details))
 
@@ -107,8 +143,11 @@ def add_candidate(job, data):
         if type(parent) is not int or not rev or not rev.model or rev.model.status != "0":
             raise ValueError("请选择本系列已登记、启用的基座版本")
         path = verify(rev)
-        if path.suffix.lower() != ".pt" or rev.model.library != "ultralytics":
-            raise ValueError("常规微调需要 Ultralytics PT 权重，请选择其他基座")
+        base = kyeeai_profiles.profile(rev.details)
+        if not trainable(rev.model, rev.details):
+            raise ValueError("请选择 Ultralytics PT 或已验证的 kyeeai 检测模型")
+        if path.suffix.lower() == ".onnx":
+            kyeeai_profiles.configure(job, data, base, meta)
         job.base_model = rev.model.file_path
         if len(job.base_model) > 128:
             raise ValueError("基座文件路径过长")
@@ -122,7 +161,15 @@ def add_candidate(job, data):
 def check_inputs(job):
     rev = ModelRevision.query.filter_by(job_id=job.id).first()
     if not rev:
-        return
+        if job.framework != kyeeai_profiles.FRAMEWORK:
+            return
+        hp = job.hyperparams_dict()
+        model = db.session.get(AiModel, hp["baseId"])
+        if not model or model.status != "0" or digest(weight(model)) != hp["parentDigest"]:
+            raise ValueError("原始检测模型缺失、已停用或权重已变化")
+        if snapshot(job)["dataset"] != hp["trainingData"]:
+            raise ValueError("数据集已变化，请重新创建任务")
+        return weight(model)
     if rev.details["dataset"] != snapshot(job)["dataset"]:
         raise ValueError("建任务后数据集信息已变化，请核对并新建版本")
     if rev.parent_number:
@@ -141,18 +188,29 @@ def output_info(path):
 def record_output(job, path):
     rev = ModelRevision.query.filter_by(job_id=job.id).first()
     if rev:
-        rev.details = dict(rev.details, **output_info(path))
+        details = dict(rev.details, **output_info(path))
+        if job.framework == kyeeai_profiles.FRAMEWORK:
+            details["bestEpoch"] = job.metrics_dict().get("bestEpoch")
+        rev.details = details
 
 
-def trainable(model):
-    return bool(model and model.status == "0" and model.library == "ultralytics"
-                and (model.file_path or "").lower().endswith(".pt"))
+def trainable(model, details=None):
+    if not model or model.status != "0" or model.library != "ultralytics":
+        return False
+    ext = Path(model.file_path or "").suffix.lower()
+    return ext == ".pt" or (ext == ".onnx" and bool(kyeeai_profiles.profile(details or {})))
 
 
 def history(model):
     ref = ModelRevision.query.filter_by(model_id=model.id).first()
     if not ref:
-        return dict(name=model.model_name, versions=[], decisions=[])
+        base = None
+        if model.status == "0" and model.model_key in {g[0] for g in kyeeai_profiles.GRAPHS.values()}:
+            try:
+                base = kyeeai_profiles.profile(dict(sha256=digest(weight(model))))
+            except (OSError, ValueError):
+                pass
+        return dict(name=model.model_name, versions=[], decisions=[], headProfile=base)
     rows = ModelRevision.query.filter_by(family=ref.family).order_by(ModelRevision.number.desc()).all()
     versions = []
     for rev in rows:
@@ -162,7 +220,7 @@ def history(model):
                     registered=m.create_time.isoformat() if m else None,
                     enabled=bool(m and m.status == "0"), original=m.version if m else None,
                     format=Path((m.file_path if m else job.output_weight_path) or "").suffix[1:].upper(),
-                    trainable=trainable(m))
+                    trainable=trainable(m, rev.details), headProfile=kyeeai_profiles.profile(rev.details))
         if job:
             hp = job.hyperparams_dict()
             latest = job.metrics_dict().get("latest") or {}

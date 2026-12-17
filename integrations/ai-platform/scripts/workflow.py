@@ -60,7 +60,7 @@ op("jobs", "training/jobs", optional="status pageNum pageSize")
 op("job", JOB)
 op("progress", JOB + "/progress")
 op("logs", JOB + "/logs", optional="offset limit type")
-write("job_create", "training/jobs", "datasetId jobName device", HP + " revisionFamily nextNumber parentNumber revisionNote")
+write("job_create", "training/jobs", "datasetId jobName device", HP + " revisionFamily nextNumber parentNumber revisionNote channelMap")
 write("project_job", PROJECT + "/jobs", "snapshotId jobName device", HP + " parentModelId")
 write("start", JOB + "/start")
 write("resume", JOB + "/resume", optional="workers")
@@ -142,6 +142,10 @@ def validate(action, params, confirm):
         raise Error("设备须为 cpu 或一个 GPU 编号")
     if "templateId" in params and not isinstance(params["templateId"], str):
         raise Error("templateId 须为模板目录返回的字符串")
+    if "channelMap" in params:
+        channels = params["channelMap"]
+        if not isinstance(channels, list) or not channels or any(type(i) is not int or i < -1 for i in channels):
+            raise Error("请按数据集类别顺序提供通道编号，未知用 -1")
     if "parentNumber" in params and not all(k in params for k in ("revisionFamily", "nextNumber")):
         raise Error("微调需要 revisionFamily 和 nextNumber")
     if "revisionFamily" in params and "nextNumber" not in params:
