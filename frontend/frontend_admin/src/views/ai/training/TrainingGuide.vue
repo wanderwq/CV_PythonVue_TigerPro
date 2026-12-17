@@ -108,11 +108,9 @@
         <el-result v-if="job.outputModelId" icon="success" :title="'模型已注册 · #'+job.outputModelId" sub-title="可在算法工坊中上传图片测试。">
           <template #extra><el-button type="primary" @click="router.push({path:'/ai/workshop',query:{modelId:job.outputModelId}})">去算法工坊测试</el-button></template>
         </el-result>
-        <el-form v-else label-position="top" class="deploy">
+        <el-form v-else label-position="top" class="deploy" :disabled="busy" @submit.prevent>
           <p>将当前任务的最佳权重注册为新模型，原模型保留。</p>
-          <el-form-item label="模型名称"><el-input v-model="form.modelName" maxlength="100" /></el-form-item>
-          <el-form-item label="模型标识"><el-input v-model="form.modelKey" placeholder="唯一英文标识" maxlength="64" /></el-form-item>
-          <el-form-item label="分类"><el-input v-model="form.category" /></el-form-item>
+          <DeploymentFields v-model="form" :job-id="job.id" />
           <el-button v-permission="'ai:training:edit'" type="primary" :disabled="checking" :loading="busy" @click="deploy">确认部署到模型库</el-button>
         </el-form>
       </template>
@@ -134,6 +132,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { UploadFilled, ArrowRight } from '@element-plus/icons-vue'
 import { trainingApi } from '../../../api/ai'
 import { useUserStore } from '../../../store/user'
+import DeploymentFields from './DeploymentFields.vue'
+import { deploymentForm, registrationPayload, registrationError } from './deployment.js'
 import Annotate from './annotate.vue'
 import { steps, statusLabel, maxStep, scores } from './flow.js'
 
@@ -235,7 +235,7 @@ function selectJob(id) {
   job.value = choices.value.find(j => j.id === id) || null
   approved.value = false
   validation.value = null
-  form.value = id ? {modelName:job.value?.jobName, modelKey:'custom-'+id, category:'目标检测'} : {}
+  form.value = job.value ? deploymentForm(job.value) : {}
 }
 function acceptJob(data) {
   if (data.datasetId !== dataset.value?.id) return
@@ -338,12 +338,14 @@ function evaluate() {
 }
 function deploy() {
   if (limit.value < 4 || job.value.outputModelId) return
-  if (!form.value.modelName?.trim() || !form.value.modelKey?.trim()) return ElMessage.warning('请填写模型名称和标识')
+  const payload = registrationPayload(form.value)
+  const error = registrationError(payload)
+  if (error) return ElMessage.warning(error)
   perform(async () => {
-    const {data,message} = await trainingApi.deployJob(job.value.id,{...form.value})
+    const {data,message} = await trainingApi.deployJob(job.value.id, payload)
     job.value.outputModelId = data.modelId
     ElMessage.success(message)
-  },'将「'+job.value.jobName+'」注册为新模型「'+form.value.modelName+'」，确认部署？')
+  },'将「'+job.value.jobName+'」注册为「'+payload.category+'」下的新模型「'+payload.modelName+'」，确认部署？')
 }
 </script>
 

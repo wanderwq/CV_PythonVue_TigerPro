@@ -4,6 +4,7 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import threading
 import zipfile
@@ -2156,17 +2157,27 @@ def deploy_to_ai_model(app, job, model_name, model_key, category, description=""
     if not job.output_weight_path:
         raise ValueError("训练任务尚无可用权重")
 
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", model_key):
+        raise ValueError("模型标识须以英文字母或数字开头，仅支持字母、数字、点、横线和下划线，最多 64 位")
+    if len(category or "") > 64 or len(model_name) > 128:
+        raise ValueError("应用场景最多 64 字，模型名称最多 128 字")
     upload_root = Path(app.config["UPLOAD_FOLDER"])
     src = upload_root / job.output_weight_path
-    if not src.exists():
+    if not src.is_file():
         raise ValueError("权重文件不存在")
+    suffix = src.suffix.lower()
+    if suffix not in {".pt", ".onnx"}:
+        raise ValueError("仅支持注册 PT 或 ONNX 训练权重")
 
     if AiModel.query.filter_by(model_key=model_key).first():
         raise ValueError(f"模型标识 {model_key} 已存在")
 
     dest_dir = Path(app.config["MODEL_FOLDER"]) / model_key
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / "best.pt"
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=False)
+    except FileExistsError as exc:
+        raise ValueError("模型目录已被占用，请更换模型标识") from exc
+    dest = dest_dir / ("best" + suffix)
     shutil.copy2(src, dest)
 
     rel = str(dest.relative_to(upload_root)).replace("\\", "/")

@@ -288,7 +288,7 @@ function scrollToResultVideo() {
 function isCustomBallModel(m) {
   const k = (m.modelKey || '').toLowerCase()
   const n = (m.modelName || '').toLowerCase()
-  return k.startsWith('badminton-yolo')
+  return m.category === '羽毛球检测' || k.startsWith('badminton-yolo')
     || (k.startsWith('custom-') && (n.includes('羽毛球') || n.includes('badminton') || n.includes('shuttle')))
     || (n.includes('自训') && (n.includes('羽毛') || n.includes('ball')))
 }

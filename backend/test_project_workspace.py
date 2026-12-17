@@ -693,3 +693,32 @@ def test_preview_limits_and_idle_expiry(template_test, monkeypatch):
     assert frame(ids[1]).status_code == 404
     assert frame(ids[0]).status_code == 200
     assert client.delete(f"{url}/{ids[0]}").status_code == 200
+
+
+@pytest.mark.parametrize("category,suffix", [
+    ("安全帽检测", ".pt"), ("安全帽检测", ".onnx"), ("船舶检测", ".pt"),
+    ("烟火检测", ".pt"), ("码头巡检", ".pt"), ("羽毛球检测", ".pt"),
+])
+def test_training_scene_registration(workspace, category, suffix):
+    from flask import current_app
+    from models import AiModel
+
+    client, folder, _ = workspace
+    root = folder.parents[2]
+    current_app.config["MODEL_FOLDER"] = str(root / "models")
+    weight = root / ("fixture" + suffix)
+    weight.write_bytes(b"fixture weights")
+    job = TrainingJob(job_name="训练", dataset_id=1, status="done", output_weight_path=weight.name)
+    db.session.add(job)
+    db.session.commit()
+    url = f"/api/ai/training/jobs/{job.id}/deploy"
+    payload = dict(category=category, modelName="现场检测", modelKey="field-4")
+    assert client.post(url, json={**payload, "modelKey": "../invalid"}).get_json()["code"] == 400
+    result = client.post(url, json=payload).get_json()
+    assert result["code"] == 0, result
+    model = db.session.get(AiModel, result["data"]["modelId"])
+    assert model.category == category and model.task == "object-detection"
+    assert model.id == job.output_model_id
+    assert model.file_path == "models/field-4/best" + suffix
+    assert (root / model.file_path).read_bytes() == weight.read_bytes()
+    assert client.post(url, json=payload).get_json()["code"] == 400

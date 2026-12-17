@@ -14,7 +14,7 @@
       <!-- ── 数据集管理 ── -->
       <el-tab-pane label="数据集管理" name="dataset">
         <el-alert class="workflow-alert" type="success" :closable="false"
-          title="平台闭环：Roboflow YOLO zip / 自有抽帧标注 → 构建 → YOLO11n/s 训练 → 部署到模型管理 → 羽毛球分析选用" />
+          title="上传与标注 → 构建数据集 → 训练与评估 → 选择应用场景 → 注册到模型管理" />
         <div class="toolbar">
           <el-input v-model="dsQuery.name" placeholder="数据集名称" clearable style="width:200px" @keyup.enter="loadDatasets" />
           <el-button type="primary" :icon="Plus" @click="openDsDialog()">新建数据集</el-button>
@@ -623,32 +623,14 @@
                   <span class="wf-step">04</span>
                   <div>
                     <div class="wf-title">部署到模型管理</div>
-                    <div class="wf-desc">注册后可在羽毛球分析等页面选用（library=ultralytics）</div>
+                    <div class="wf-desc">选择应用场景，注册当前任务的最佳权重</div>
                   </div>
                 </div>
                 <div class="wf-body wf-deploy">
-                  <el-form :model="deployForm" label-width="88px" size="default" class="deploy-form">
-                    <el-row :gutter="16">
-                      <el-col :span="8">
-                        <el-form-item label="模型名称">
-                          <el-input v-model="deployForm.modelName" placeholder="显示名称" />
-                        </el-form-item>
-                      </el-col>
-                      <el-col :span="8">
-                        <el-form-item label="模型标识">
-                          <el-input v-model="deployForm.modelKey" placeholder="唯一 key" />
-                        </el-form-item>
-                      </el-col>
-                      <el-col :span="8">
-                        <el-form-item label="分类">
-                          <el-input v-model="deployForm.category" />
-                        </el-form-item>
-                      </el-col>
-                    </el-row>
-                    <el-checkbox v-model="deployForm.forBadminton">部署为羽毛球检测模型（目标检测 / 分析页优先选用）</el-checkbox>
+                  <el-form :model="deployForm" label-position="top" :disabled="deploying" class="deploy-form" @submit.prevent>
+                    <DeploymentFields v-model="deployForm" :job-id="detailJob.id" />
                   </el-form>
                   <div class="wf-actions">
-                    <el-button @click="fillBadmintonDeploy" :disabled="detailJob.status !== 'done'">填入羽毛球预设</el-button>
                     <el-button type="primary" :loading="deploying" :disabled="detailJob.status !== 'done'" @click="runDeploy">
                       注册到模型管理
                     </el-button>
@@ -713,6 +695,8 @@ import DetectionSummary from '../DetectionSummary.vue'
 import TrainingGuide from './TrainingGuide.vue'
 import AnnotateToolsPanel from './annotateTools.vue'
 import QualityPanel from './quality.vue'
+import DeploymentFields from './DeploymentFields.vue'
+import { deploymentForm, registrationPayload, registrationError } from './deployment.js'
 import ConvertPanel from './convert.vue'
 
 const route = useRoute()
@@ -1469,6 +1453,7 @@ async function refreshLogs() {
 async function openJobDetail(row, initial) {
   stopPoll()
   const session = ++monitorSession
+  deployForm.value = deploymentForm(row)
   detailJob.value = { ...row }
   detailOpen.value = true
   monitorTab.value = 'charts'
@@ -1542,33 +1527,7 @@ const exporting = ref(false)
 const exportFmt = ref('onnx')
 const exportInfo = ref(null)
 const deploying = ref(false)
-const deployForm = reactive({
-  modelName: '', modelKey: '', category: '目标检测', forBadminton: false, description: '',
-})
-
-async function fillBadmintonDeploy() {
-  if (!detailJob.value) return
-  try {
-    const res = await trainingApi.badmintonPreset()
-    const d = { ...(res.data?.deploy || {}) }
-    // 用当前 job id 生成唯一 key
-    const jid = detailJob.value.id
-    deployForm.modelName = d.modelName || `自训羽毛球 YOLO11n`
-    deployForm.modelKey = (d.modelKey || `badminton-yolo11n-${jid}`).replace(/-0$/, `-${jid}`)
-    if (!deployForm.modelKey.includes(String(jid))) {
-      deployForm.modelKey = `badminton-yolo11n-${jid}`
-    }
-    deployForm.category = d.category || '目标检测'
-    deployForm.description = d.description || ''
-    deployForm.forBadminton = true
-    ElMessage.success('已填入羽毛球部署字段')
-  } catch {
-    deployForm.modelName = `自训羽毛球检测`
-    deployForm.modelKey = `badminton-yolo11n-${detailJob.value.id}`
-    deployForm.category = '目标检测'
-    deployForm.forBadminton = true
-  }
-}
+const deployForm = ref({})
 
 async function runValidate() {
   validating.value = true
@@ -1632,45 +1591,21 @@ async function downloadExport() {
 }
 
 async function runDeploy() {
-  if (!deployForm.modelName || !deployForm.modelKey) {
-    ElMessage.warning('请填写模型名称和标识')
-    return
-  }
+  const payload = registrationPayload(deployForm.value)
+  const error = registrationError(payload)
+  if (error) return ElMessage.warning(error)
+  const id = detailJob.value.id
   deploying.value = true
   try {
-    const payload = {
-      modelName: deployForm.modelName,
-      modelKey: deployForm.modelKey,
-      category: deployForm.category,
-      description: deployForm.description,
-      forBadminton: !!deployForm.forBadminton,
-    }
-    const res = await trainingApi.deployJob(detailJob.value.id, payload)
-    ElMessage.success(
-      deployForm.forBadminton
-        ? `${res.message}，可到「羽毛球分析」选用`
-        : res.message,
-    )
-    detailJob.value.outputModelId = res.data.modelId
+    const res = await trainingApi.deployJob(id, payload)
+    ElMessage.success('模型已注册到「' + payload.category + '」')
+    if (detailJob.value?.id === id) detailJob.value.outputModelId = res.data.modelId
     loadJobs()
   } finally { deploying.value = false }
 }
 
 watch(detailOpen, (v) => {
   if (!v) guide.value?.refreshJob()
-  if (v && detailJob.value) {
-    const name = detailJob.value.jobName || ''
-    const isBdm = /羽毛球|badminton|shuttle/i.test(name) || route.query.preset === 'badminton'
-    deployForm.forBadminton = isBdm
-    if (isBdm) {
-      fillBadmintonDeploy()
-    } else {
-      deployForm.modelName = name
-      deployForm.modelKey = `custom-${detailJob.value.id}`
-      deployForm.category = '目标检测'
-      deployForm.description = ''
-    }
-  }
 })
 
 watch(() => route.query.tab, tab => {
