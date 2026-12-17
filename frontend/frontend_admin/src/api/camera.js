@@ -10,6 +10,11 @@ function streamOrigin() {
 }
 
 export const cameraApi = {
+  wall: () => request.get('/camera/wall'),
+  savePlan: (data) => request.post('/camera/wall/plans', data),
+  removePlan: (id, revision) => request.delete('/camera/wall/plans/' + id, { data: { revision } }),
+  group: (ids, path) => request.put('/camera/wall/groups', { ids, path }),
+  probe: (id, signal) => request.post('/camera/wall/probe/' + id, {}, { signal, timeout: 12000 }),
   list: (params) => request.get('/camera', { params }),
   get: (id) => request.get(`/camera/${id}`),
   add: (data) => request.post('/camera', data),

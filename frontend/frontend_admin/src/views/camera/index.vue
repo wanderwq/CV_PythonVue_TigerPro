@@ -1,6 +1,15 @@
 <template>
   <div>
+    <StreamDiagnostics ref="diagnostics" />
     <el-card shadow="never" class="search-card">
+      <div class="toolbar">
+        <el-select v-model="query.group" placeholder="所有分组" style="width:220px" filterable clearable @change="query.pageNum=1;load()">
+          <el-option label="未分组" value="/" />
+          <el-option v-for="g in groups" :key="g" :label="g" :value="g" />
+        </el-select>
+        <el-button v-permission="'camera:edit'" :disabled="!selectedIds.length" @click="groupSelected">移动到分组</el-button>
+        <el-button v-permission="'camera:query'" @click="diagnostics.open(selectedIds)">流媒体诊断</el-button>
+      </div>
       <el-form :inline="true" :model="query">
         <el-form-item label="名称">
           <el-input v-model="query.name" placeholder="摄像头名称" clearable @keyup.enter="load" />
@@ -29,6 +38,9 @@
         <el-table-column type="selection" width="48" />
         <el-table-column prop="id" label="ID" width="64" />
         <el-table-column prop="name" label="名称" min-width="140" show-overflow-tooltip />
+        <el-table-column label="分组" width="128" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.group || '未分组' }}</template>
+        </el-table-column>
         <el-table-column label="来源类型" width="100">
           <template #default="{ row }">
             <el-tag size="small" :type="srcTagType(row.sourceType)">{{ srcTagLabel(row.sourceType) }}</el-tag>
@@ -300,6 +312,8 @@ import { ref, reactive, computed, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, Refresh, Plus, Edit, Delete, UploadFilled, VideoPlay, Loading, Monitor, DocumentCopy } from '@element-plus/icons-vue'
 
+import StreamDiagnostics from './wall/StreamDiagnostics.vue'
+import { moveGroup, groupPaths } from './wall/groups'
 import { cameraApi } from '../../api/camera'
 
 const loading = ref(false)
@@ -315,19 +329,28 @@ const sourceCompareRows = [
 ]
 const rows = ref([])
 const total = ref(0)
-const query = reactive({ pageNum: 1, pageSize: 10, name: '', status: '' })
+const groups = ref([]), diagnostics = ref()
+async function groupSelected() {
+  if (await moveGroup(selectedIds.value)) {
+    query.group = ''
+    query.pageNum = 1
+    await load()
+  }
+}
+const query = reactive({ group: '', pageNum: 1, pageSize: 10, name: '', status: '' })
 
 const load = async () => {
   loading.value = true
   try {
     const res = await cameraApi.list(query)
+    groups.value = groupPaths(res.data.groups || [])
     rows.value = res.data.rows
     total.value = res.data.total
   } finally {
     loading.value = false
   }
 }
-const reset = () => { query.name = ''; query.status = ''; query.pageNum = 1; load() }
+const reset = () => { query.group = ''; query.name = ''; query.status = ''; query.pageNum = 1; load() }
 
 const selectedIds = ref([])
 const onSelect = (sel) => { selectedIds.value = sel.map((r) => r.id) }

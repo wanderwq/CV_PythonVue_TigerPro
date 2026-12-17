@@ -10,11 +10,16 @@ from werkzeug.utils import secure_filename
 
 from extensions import db
 from models import Camera
+from models.camera import CameraGrouping
+from services.camera_wall import wall_bp
 from security import permission_required, current_user, has_perm
 from services.camera_stream import list_dshow_devices, check_source_ready
 from services import screen_rtsp_push
 
 camera_bp = Blueprint("camera", __name__, url_prefix="/api/camera")
+
+
+camera_bp.register_blueprint(wall_bp)
 
 
 def _camera_dict(cam):
@@ -37,10 +42,20 @@ def list_cameras():
         query = query.filter(Camera.name.like(f"%{name}%"))
     if status:
         query = query.filter(Camera.status == status)
+    path = request.args.get("group")
+    if path:
+        assigned = db.session.query(CameraGrouping.camera_id)
+        if path == "/":
+            query = query.filter(~Camera.id.in_(assigned))
+        else:
+            query = query.filter(Camera.id.in_(assigned.filter(db.or_(
+                CameraGrouping.path == path, CameraGrouping.path.startswith(path + "/", autoescape=True)))))
     total = query.count()
     rows = (query.order_by(Camera.id.desc())
             .offset((page - 1) * size).limit(size).all())
-    return jsonify(code=0, data={"rows": [_camera_dict(c) for c in rows], "total": total})
+    groups = dict(db.session.query(CameraGrouping.camera_id, CameraGrouping.path).all())
+    return jsonify(code=0, data={"rows": [dict(_camera_dict(c), group=groups.get(c.id, "")) for c in rows],
+                                 "groups": sorted(set(groups.values())), "total": total})
 
 
 @camera_bp.get("/screen-push")
@@ -169,6 +184,7 @@ def get_camera(cid):
 @permission_required("camera:remove")
 def delete_camera(cid):
     cam = Camera.query.get_or_404(cid)
+    CameraGrouping.query.filter_by(camera_id=cid).delete()
     db.session.delete(cam)
     db.session.commit()
     return jsonify(code=0, message="删除成功")
@@ -179,6 +195,7 @@ def delete_camera(cid):
 def batch_delete_cameras():
     ids = (request.get_json(silent=True) or {}).get("ids", [])
     if ids:
+        CameraGrouping.query.filter(CameraGrouping.camera_id.in_(ids)).delete(synchronize_session=False)
         Camera.query.filter(Camera.id.in_(ids)).delete(synchronize_session=False)
         db.session.commit()
     return jsonify(code=0, message="批量删除成功")

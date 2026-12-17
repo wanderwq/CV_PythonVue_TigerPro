@@ -1,8 +1,12 @@
 """Intent extraction is advisory. Only validated fields enter the local, output-only recipe."""
+
+import itertools
 import re
 
+
 def _extract(text):
-    from deepseek import chat_json, Config
+    from deepseek import Config, chat_json
+
     if not Config.DEEPSEEK_API_KEY:
         return None
     return chat_json(PROMPT, text, timeout=10)
@@ -10,8 +14,18 @@ def _extract(text):
 
 RULES = {"appear": "出现", "enter": "进区", "dwell": "区域停留"}
 SHIPS = ("散货船", "集装箱船", "渔船", "普通货船", "矿石船", "客船")
-LABELS = {**{k: k for k in SHIPS}, "人": "person", "行人": "person", "人员": "person",
-          "汽车": "car", "轿车": "car", "卡车": "truck", "自行车": "bicycle", "船": "boat", "船舶": "boat"}
+LABELS = {
+    **{k: k for k in SHIPS},
+    "人": "person",
+    "行人": "person",
+    "人员": "person",
+    "汽车": "car",
+    "轿车": "car",
+    "卡车": "truck",
+    "自行车": "bicycle",
+    "船": "boat",
+    "船舶": "boat",
+}
 PROMPT = """只提取用户明说的单一视觉条件，输出 JSON，缺失为 null。
 rule 为 appear(全画面出现)、enter(从外进入)、dwell(区内连续出现)、unsupported(组合、排除、方向、静止等)。
 target 为原文目标词，不要猜测。seconds 为明确的停留秒数。不得生成代码、节点、设备或模型 ID。"""
@@ -26,7 +40,7 @@ def parse(text, cloud=False):
             data = _extract(text)
             if isinstance(data, dict):
                 raw, source = data, "DeepSeek"
-        except Exception:
+        except Exception:  # noqa: BLE001 - any provider failure falls back to local parsing
             source = "云端暂不可用，已用本地规则"
     words = re.findall("|".join(sorted(LABELS, key=len, reverse=True)), text)
     target = raw.get("target")
@@ -52,9 +66,16 @@ def parse(text, cloud=False):
     elif re.search("出现|看到|检测到|发现|识别到|有人", text):
         rule = "appear"
     questions = []
-    if (len(labels) > 1 or len(durations) > 1 or raw.get("rule") == "unsupported"
-            or re.search("烟火|静止|逆行|离开|离区|没有|禁止出现以外|不是|不要|同时|越线|数量|超过.*[艘辆人]|或者|并且", text)
-            or (rule == "appear" and re.search("区域内|区内|区域里", text))):
+    if (
+        len(labels) > 1
+        or len(durations) > 1
+        or raw.get("rule") == "unsupported"
+        or re.search(
+            r"烟火|静止|逆行|离开|离区|没有|未出现|消失|不是|不要|同时|越线|数量|超过.*[艘辆人]|或者|并且|[2-9两三四五六七八九十]\s*[艘辆人]|\d+\s*个[人目标]|先.*再",
+            text,
+        )
+        or (rule == "appear" and re.search("区域内|区内|区域里", text))
+    ):
         rule = None
         questions.append("该需求可能涉及组合或其他条件，请拆成一条规则，或改用手工编排。")
     if not rule:
@@ -65,19 +86,25 @@ def parse(text, cloud=False):
         questions.append("同一目标需要连续在区内多长时间？")
     if rule in ("enter", "dwell"):
         questions.append("请选定机位后绘制区域。")
-    return dict(rule=rule, label=labels[0] if len(labels) == 1 else "", seconds=seconds,
-                questions=questions, source=source)
+    return {
+        "rule": rule,
+        "label": labels[0] if len(labels) == 1 else "",
+        "seconds": seconds,
+        "questions": questions,
+        "source": source,
+    }
 
 
 def build(name, pid, c):
+    from flask import current_app
+    from werkzeug.exceptions import Forbidden
+
     from extensions import db
     from models.ai_model import AiModel
-    from flask import current_app
-    from services.pipeline_runtime import _resolve_model_path
     from security import current_user, has_perm
     from services.pipeline_preview import _camera
+    from services.pipeline_runtime import _resolve_model_path
     from services.releases import require, verify
-    from werkzeug.exceptions import Forbidden
 
     if not isinstance(c, dict) or c.get("rule") not in tuple(RULES):
         raise ValueError("请选择一个支持的条件")
@@ -111,15 +138,25 @@ def build(name, pid, c):
     cfg = {"releaseId" if pid else "modelId": mid, "conf": conf, "sampleFps": 4}
     if not pid:
         cfg["modelKey"] = key
-    steps = [("source.rtsp", {"cameraId": cid}), ("detect.yolo", cfg),
-             ("logic.classes", {"classes": [label]})]
+    steps = [
+        ("source.rtsp", {"cameraId": cid}),
+        ("detect.yolo", cfg),
+        ("logic.classes", {"classes": [label]}),
+    ]
     if rule != "appear":
         points = c.get("region")
-        if (not isinstance(points, list) or not 3 <= len(points) <= 64 or
-                any(not isinstance(p, list) or len(p) != 2 or
-                    any(type(x) not in (float, int) or not 0 <= x <= 1 for x in p) for p in points)):
+        if (
+            not isinstance(points, list)
+            or not 3 <= len(points) <= 64
+            or any(
+                not isinstance(p, list)
+                or len(p) != 2
+                or any(type(x) not in (float, int) or not 0 <= x <= 1 for x in p)
+                for p in points
+            )
+        ):
             raise ValueError("请绘制 3 至 64 个点的区域")
-        area = sum(x*v-y*u for (x, y), (u, v) in zip(points, points[1:] + points[:1]))
+        area = sum(x * v - y * u for (x, y), (u, v) in zip(points, points[1:] + points[:1]))
         if abs(area) < 1e-6:
             raise ValueError("区域面积过小，请重画")
         region = {"region": points}
@@ -130,6 +167,13 @@ def build(name, pid, c):
             region["seconds"] = duration
         steps.extend([("track.bytetrack", {"activation": conf}), ("logic.zone_" + rule, region)])
     steps.extend([("logic.result", {"full": True}), ("output.image", {"render": True, "roi": True})])
-    nodes = [dict(id=f"n{i+1}", type=kind, config=config, position=dict(x=i*320, y=210))
-             for i, (kind, config) in enumerate(steps)]
-    return dict(name=name, projectId=pid, nodes=nodes, edges=[[a["id"], b["id"]] for a, b in zip(nodes, nodes[1:])])
+    nodes = [
+        {"id": f"n{i + 1}", "type": kind, "config": config, "position": {"x": i * 320, "y": 210}}
+        for i, (kind, config) in enumerate(steps)
+    ]
+    return {
+        "name": name,
+        "projectId": pid,
+        "nodes": nodes,
+        "edges": [[a["id"], b["id"]] for a, b in itertools.pairwise(nodes)],
+    }

@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+from collections import deque
+from contextlib import contextmanager
 import hashlib
 import logging
 import os
@@ -73,10 +75,10 @@ def build_ffmpeg_cmd(ffmpeg_exe, source_type, source, width, fps):
     elif source_type == "device":
         src = ["-f", "dshow", "-i", f"video={source}"]
     elif source_type == "image":
-        src = ["-loop", "1", "-framerate", "2", "-i", source]
+        src = ["-re", "-loop", "1", "-framerate", "2", "-i", source]
     else:
         src = [
-            "-stream_loop", "-1",
+            "-re", "-stream_loop", "-1",
             "-fflags", "+genpts",
             "-i", source,
         ]
@@ -118,7 +120,6 @@ def ensure_ffmpeg_readable_path(path: str) -> str:
         pass
     if not os.path.isfile(path):
         return path
-    import hashlib
     import tempfile
 
     ext = os.path.splitext(path)[1] or ".mp4"
@@ -377,6 +378,9 @@ class SharedMjpegHub:
         self._last_warn_at = 0.0
         # 拉流失败世代号：增长后结束当前 HTTP，便于切页后不再空挂订阅
         self._epoch = 0
+        self.received = deque(maxlen=120)
+        self.failures = 0
+        self.fault = None
         self._thread = threading.Thread(target=self._run, name=f"cam-hub-{key}", daemon=True)
         self._idle_timer: threading.Timer | None = None
         self._thread.start()
@@ -430,6 +434,9 @@ class SharedMjpegHub:
             try:
                 proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
             except Exception as e:  # noqa: BLE001
+                with self._cond:
+                    self.fault = "启动转流失败"
+                    self.failures += 1
                 self._warn_throttled("camera hub spawn failed %s: %s", self.key, e)
                 self._bump_epoch()
                 time.sleep(min(backoff, 15))
@@ -458,6 +465,8 @@ class SharedMjpegHub:
                             break
                     got = True
                     with self._cond:
+                        self.received.append(time.time())
+                        self.fault = None
                         self.latest = frame
                         self.frame_seq += 1
                         self._cond.notify_all()
@@ -472,6 +481,11 @@ class SharedMjpegHub:
             if idle:
                 continue
             err = b"".join(err_bucket).decode("utf-8", errors="ignore").strip()
+            with self._cond:
+                self.failures += 1
+                self.fault = ("认证失败" if "401" in err or "Unauthorized" in err else
+                              "连接超时" if "timed out" in err.lower() else
+                              "视频中断" if got else "未收到有效视频帧")
             if err:
                 self._warn_throttled("camera hub ffmpeg exit %s: %s", self.key, err.replace(self.source, "[camera]")[-300:])
             elif not got:
@@ -487,8 +501,9 @@ class SharedMjpegHub:
         with self._cond:
             return self.latest, self.frame_seq
 
-    def subscribe_raw(self, cancelled=None) -> Generator[tuple[bytes, int], None, None]:
-        """原始 JPEG 帧订阅（不打包 multipart），供跨镜 AI 引擎复用同一拉流。"""
+    @contextmanager
+    def lease(self):
+        """Hold a shared source for a subscription or a multiplexed wall."""
         with self._cond:
             self.clients += 1
             start_epoch = self._epoch
@@ -496,8 +511,27 @@ class SharedMjpegHub:
             if self._idle_timer:
                 self._idle_timer.cancel()
                 self._idle_timer = None
-        last_seq = -1
         try:
+            yield start_epoch
+        finally:
+            with self._cond:
+                self.clients = max(0, self.clients - 1)
+                if not self.clients:
+                    self.latest = None
+                    self.received.clear()
+                    # Only signal the process here. The producer owns wait() and cleanup.
+                    if self._proc is not None:
+                        try:
+                            self._proc.kill()
+                        except OSError:
+                            pass
+                    self._schedule_idle_stop()
+                self._cond.notify_all()
+
+    def subscribe_raw(self, cancelled=None) -> Generator[tuple[bytes, int], None, None]:
+        """原始 JPEG 帧订阅（不打包 multipart），供跨镜 AI 引擎复用同一拉流。"""
+        last_seq = -1
+        with self.lease() as start_epoch:
             while not self._stop.is_set():
                 if cancelled is not None and cancelled():
                     break
@@ -510,19 +544,6 @@ class SharedMjpegHub:
                     # A slow consumer jumps straight to the latest completed frame.
                     frame, last_seq = self.latest, self.frame_seq
                 yield frame, last_seq
-        finally:
-            with self._cond:
-                self.clients = max(0, self.clients - 1)
-                if not self.clients:
-                    self.latest = None
-                    # Only signal the process here. The producer owns wait() and cleanup.
-                    if self._proc is not None:
-                        try:
-                            self._proc.kill()
-                        except OSError:
-                            pass
-                    self._schedule_idle_stop()
-                self._cond.notify_all()
 
     def subscribe(self) -> Generator[bytes, None, None]:
         frames = self.subscribe_raw(cancelled=_request_disconnected)

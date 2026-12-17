@@ -26,6 +26,8 @@ class StreamTests(unittest.TestCase):
         file_cmd = stream.build_ffmpeg_cmd("ffmpeg", "file", "a.mp4", 640, 10)
         self.assertNotIn("-rtsp_transport", file_cmd)
         self.assertIn("-stream_loop", file_cmd)
+        self.assertIn("-re", file_cmd)
+        self.assertNotIn("-re", cmd)
         self.assertIn("-r", file_cmd)
 
     def test_browser_receives_frame_delimiter_without_waiting_for_another_image(self):

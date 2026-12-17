@@ -1,528 +1,639 @@
 <template>
-  <div ref="wallRef" class="wall">
-    <div class="bar">
-      <div class="bar-title">
-        <span class="title">监控墙</span>
-        <el-tag size="small" type="success" effect="dark">RTSP 7×24</el-tag>
-        <el-tag v-if="aiOverlay && aiMode === 'mtmc'" size="small" type="warning" effect="dark">MTMC AI</el-tag>
-        <el-tag v-else-if="aiOverlay && aiMode === 'pipeline'" size="small" type="danger" effect="dark">流水线 AI</el-tag>
-        <span class="sub">多路共享拉流 · 断线自动重连{{ aiOverlayHint }}</span>
-      </div>
-      <el-radio-group v-model="layout" size="small" @change="onLayoutChange">
-        <el-radio-button :value="1">1 屏</el-radio-button>
-        <el-radio-button :value="4">4 屏</el-radio-button>
-        <el-radio-button :value="6">6 屏</el-radio-button>
-        <el-radio-button :value="9">9 屏</el-radio-button>
-        <el-radio-button :value="16">16 屏</el-radio-button>
+  <main class="wall" ref="wall">
+    <header class="tools">
+      <h2>实时监控</h2>
+      <el-select :model-value="planId" placeholder="选择监控方案" style="width: 192px" @change="loadPlan">
+        <el-option label="临时布局" :value="0" />
+        <el-option
+          v-for="p in plans"
+          :key="p.id"
+          :value="p.id"
+          :label="(p.project ? projectName(p.project) : '个人') + ' · ' + p.name"
+        />
+      </el-select>
+      <el-button v-if="plan?.mine" @click="editPlan(false)">保存</el-button>
+      <el-button type="primary" plain @click="editPlan(true)">{{ planId ? '另存为' : '保存方案' }}</el-button>
+      <el-button v-if="plan?.mine" text type="danger" @click="remove">删除</el-button>
+      <el-button v-if="legacy" text @click="restoreLegacy">导入旧布局</el-button>
+      <span class="spacer"></span>
+      <el-radio-group :model-value="config.layout" size="small" @change="resize">
+        <el-radio-button v-for="n in [1, 4, 6, 9, 16]" :key="n" :value="n">{{ n }} 屏</el-radio-button>
       </el-radio-group>
-      <div class="bar-right">
-        <el-switch v-model="aiOverlay" active-text="AI 叠加" @change="onAiToggle" />
-        <el-select
-          v-if="aiOverlay"
-          v-model="aiMode"
-          size="small"
-          style="width: 120px"
-          @change="onAiModeChange"
+      <el-button @click="openDiagnostics([])">流媒体诊断</el-button>
+      <el-button @click="fullscreen">{{ full ? '退出全屏' : '全屏' }}</el-button>
+    </header>
+    <div class="tools sub">
+      <el-button text @click="fold = !fold">{{ fold ? '展开机位' : '收起机位' }}</el-button>
+      <el-button size="small" :disabled="page === 0" @click="jump(page - 1)">上一页</el-button>
+      <span>{{ page + 1 }} / {{ config.pages.length }}</span>
+      <el-button size="small" :disabled="page + 1 === config.pages.length" @click="jump(page + 1)"
+        >下一页</el-button
+      >
+      <el-button link type="primary" :disabled="config.pages.length >= 16" @click="addPage"
+        >＋ 添加一页</el-button
+      >
+      <el-button link :disabled="config.pages.length === 1" @click="removePage">移除本页</el-button>
+      <el-switch v-model="rotate" active-text="轮巡" :disabled="config.pages.length < 2" />
+      <el-input-number
+        v-model="config.interval"
+        :min="5"
+        :max="3600"
+        :precision="0"
+        size="small"
+        controls-position="right"
+        style="width: 92px"
+      />
+      <span>秒</span><span v-if="rotate && paused">已暂停</span>
+      <span class="spacer"></span>
+      <el-switch v-model="config.reconnect" active-text="断线重连" />
+      <el-button link type="primary" @click="refresh()">刷新状态</el-button>
+    </div>
+    <el-alert v-if="notice" :title="notice" type="warning" @close="notice = ''" />
+    <div class="workspace">
+      <aside v-show="!fold">
+        <el-input v-model="search" clearable placeholder="搜索机位或分组" />
+        <el-tree
+          :data="tree"
+          node-key="key"
+          default-expand-all
+          :expand-on-click-node="true"
+          empty-text="没有匹配机位"
         >
-          <el-option label="MTMC" value="mtmc" />
-          <el-option label="流水线" value="pipeline" />
-        </el-select>
-        <el-input
-          v-if="aiOverlay && aiMode === 'mtmc'"
-          v-model="mtmcSessionId"
-          size="small"
-          placeholder="MTMC 会话 ID"
-          style="width: 160px"
-          @change="reloadAll"
-        />
-        <el-input
-          v-if="aiOverlay && aiMode === 'pipeline'"
-          v-model="pipelineRunKey"
-          size="small"
-          placeholder="可选 runKey（空则按摄像头）"
-          style="width: 180px"
-          @change="reloadAll"
-        />
-        <el-switch v-model="autoReconnect" active-text="自动重连" inactive-text="" />
-        <el-button size="small" :icon="Refresh" @click="reloadAll">刷新列表</el-button>
-        <el-button size="small" type="primary" :icon="FullScreen" @click="toggleFull">
-          {{ isFull ? '退出全屏' : '全屏大屏' }}
-        </el-button>
-      </div>
-    </div>
-
-    <div v-if="singleIdx !== null" class="single">
-      <div class="cell-head">
-        <span class="cam-name">{{ cameraName(cells[singleIdx].cameraId) }}</span>
-        <el-tag size="small" :type="statusType(cells[singleIdx])">{{ statusLabel(cells[singleIdx]) }}</el-tag>
-        <el-button size="small" link type="primary" @click="singleIdx = null">返回分屏</el-button>
-      </div>
-      <div class="cell-body">
-        <img
-          v-if="cells[singleIdx].src"
-          :src="cells[singleIdx].src"
-          class="cell-video"
-          @load="onLoad(singleIdx)"
-          @error="onError(singleIdx)"
-        />
-        <div v-if="cells[singleIdx].status === 'error'" class="cell-err">流不可用，正在重连…</div>
-      </div>
-    </div>
-
-    <div v-else class="grid" :style="gridStyle">
-      <div v-for="i in layout" :key="i - 1" class="cell" @dblclick="toggleSingle(i - 1)">
-        <div class="cell-head">
-          <el-select
-            v-model="cells[i - 1].cameraId"
-            size="small"
-            placeholder="选择摄像头"
-            clearable
-            filterable
-            style="width: 100%"
-            @change="onBind(i - 1)"
+          <template #default="{ data: d }">
+            <b v-if="!d.camera">{{ d.label }} · {{ d.count }}</b>
+            <div
+              v-else
+              class="camera"
+              draggable="true"
+              @dragstart="$event.dataTransfer.setData('text/plain', String(d.camera.id))"
+              @click="assign(selected, d.camera.id)"
+              :title="d.label + ' · ' + d.camera.state"
+            >
+              <span
+                class="light"
+                :class="{
+                  on: d.camera.state === '有画面',
+                  off: ['停用', '中断', '源不可用', '停滞'].includes(d.camera.state),
+                }"
+              ></span>
+              <span class="name">{{ d.label }}</span>
+              <button v-if="canEdit" title="移动到分组" @click.stop="group(d.camera)">分组</button>
+            </div>
+          </template>
+        </el-tree>
+        <small>选中格位后点击机位，或拖入画面。灰点表示尚未确认有画面。</small>
+      </aside>
+      <div class="view">
+        <div class="tiles" :style="style">
+          <template v-for="(cell, i) in cells" :key="i">
+            <WallTile
+              v-if="zoom === null || zoom === i"
+              :cell="cell"
+              :index="i"
+              :selected="selected === i"
+              :camera="camera(cell)"
+              :task="task(cell)"
+              :reconnect="config.reconnect"
+              :grid="!!signature && solo !== i"
+              :frame="frames[i]"
+              :failure="failure"
+              :now="now"
+              @pick="selected = i"
+              @assign="(id) => assign(i, id)"
+              @zoom="enlarge(i)"
+              @retry="retry(i)"
+            />
+          </template>
+        </div>
+        <div class="tools bottom">
+          <b>格位 {{ selected + 1 }}</b>
+          <template v-if="current?.id && camera(current)">
+            <span>{{ camera(current).name }}</span>
+            <el-select
+              style="width: 214px"
+              :model-value="current.overlay || 'raw'"
+              @change="(v) => setOverlay(v)"
+            >
+              <el-option label="原画面" value="raw" />
+              <el-option
+                v-if="current.overlay && !task(current)"
+                :value="current.overlay"
+                label="叠加不可用"
+                disabled
+              />
+              <el-option
+                v-for="t in tasks.filter((t) => t.cameraId === current.id)"
+                :key="t.key"
+                :value="t.key"
+                :label="t.name + ' ' + (t.models || '')"
+              />
+            </el-select>
+            <span
+              >{{ camera(current).state }} · {{ camera(current).fps ?? '—' }} fps · 帧龄
+              {{ camera(current).ageMs ?? '—' }} ms</span
+            >
+            <el-button link type="primary" @click="openDiagnostics([current.id])">诊断此路</el-button>
+          </template>
+          <span v-else>从左侧选择机位</span>
+          <span class="spacer"></span>
+          <span v-if="signature">多路预览 · 最高 5 fps</span>
+          <el-button v-if="zoom !== null || focus" type="primary" plain @click="unfocus"
+            >返回轮巡视图</el-button
           >
+          <span v-else>双击放大</span>
+        </div>
+      </div>
+    </div>
+    <StreamDiagnostics ref="diagnostics" @closed="diagnosing = false" />
+    <el-dialog v-model="saving" title="保存监控方案" width="min(450px,94vw)" append-to-body>
+      <el-form label-position="top">
+        <el-form-item label="方案名称"><el-input v-model="draft.name" maxlength="64" /></el-form-item>
+        <el-form-item label="可见范围">
+          <el-select v-model="draft.project">
+            <el-option label="仅自己" :value="0" />
             <el-option
-              v-for="c in cameras"
-              :key="c.id"
-              :label="`${c.name}${c.sourceType === 'rtsp' ? ' [RTSP]' : ''}`"
-              :value="c.id"
+              v-for="p in canEdit ? projects : []"
+              :key="p.id"
+              :value="p.id"
+              :label="'共享给项目 · ' + p.name"
             />
           </el-select>
-          <el-tag size="small" :type="statusType(cells[i - 1])" class="st">{{ statusLabel(cells[i - 1]) }}</el-tag>
-        </div>
-        <div class="cell-body">
-          <img
-            v-if="cells[i - 1].src"
-            :src="cells[i - 1].src"
-            class="cell-video"
-            @load="onLoad(i - 1)"
-            @error="onError(i - 1)"
-          />
-          <div v-else class="cell-empty">
-            <el-icon :size="28"><VideoCamera /></el-icon>
-            <span>未绑定（双击放大）</span>
-          </div>
-          <div v-if="cells[i - 1].status === 'error'" class="cell-err">流不可用</div>
-          <div v-else-if="cells[i - 1].status === 'reconnect'" class="cell-warn">重连中…</div>
-        </div>
-      </div>
-    </div>
-  </div>
+        </el-form-item>
+      </el-form>
+      <p>
+        {{ config.pages.length }} 页 · 每页 {{ config.layout }} 屏 · 每
+        {{ config.interval }} 秒切换。打开方案时轮巡默认关闭。
+      </p>
+      <template #footer>
+        <el-button @click="saving = false">取消</el-button>
+        <el-button type="primary" :loading="pending" :disabled="!draft.name.trim()" @click="save"
+          >确认保存</el-button
+        >
+      </template>
+    </el-dialog>
+  </main>
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
-import { onBeforeRouteLeave, useRoute } from 'vue-router'
-import { ElMessage } from 'element-plus'
-import { Refresh, FullScreen, VideoCamera } from '@element-plus/icons-vue'
-
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { useUserStore } from '../../../store/user'
 import { cameraApi } from '../../../api/camera'
-import { mtmcApi } from '../../../api/mtmc'
-import { pipelineApi } from '../../../api/pipeline'
+import { moveGroup, treeOf } from './groups'
+import { useGrid } from './useGrid'
+import WallTile from './WallTile.vue'
+import StreamDiagnostics from './StreamDiagnostics.vue'
 
-const MAX = 16
-const COLS = { 1: 1, 4: 2, 6: 3, 9: 3, 16: 4 }
-const LS_KEY = 'camera-wall'
-const MAX_BACKOFF_MS = 30000
-
-const route = useRoute()
-const wallRef = ref(null)
-const layout = ref(4)
-const isFull = ref(false)
-const singleIdx = ref(null)
-const autoReconnect = ref(true)
-const aiOverlay = ref(false)
-const aiMode = ref('mtmc') // mtmc | pipeline
-const mtmcSessionId = ref('')
-const pipelineRunKey = ref('')
-/** null=未校验, true/false=会话是否可用 */
-const overlaySessionActive = ref(null)
-let overlayFallbackOnce = false
-const pageAlive = ref(true)
-const cameras = ref([])
-const cells = reactive(Array.from({ length: MAX }, () => ({
-  cameraId: null,
-  src: '',
-  status: 'idle',
-  retries: 0,
-  timer: null,
-})))
-
-const gridStyle = computed(() => ({ gridTemplateColumns: `repeat(${COLS[layout.value]}, 1fr)` }))
-const aiOverlayHint = computed(() => {
-  if (!aiOverlay.value) return ''
-  return aiMode.value === 'pipeline' ? ' · 视频分析流水线叠加' : ' · 跨镜重识别叠加'
-})
-
-const cameraName = (id) => cameras.value.find((c) => c.id === id)?.name || '未绑定'
-const statusLabel = (cell) => ({
-  idle: '未绑定',
-  live: '直播中',
-  reconnect: '重连中',
-  error: '异常',
-}[cell.status] || '')
-const statusType = (cell) => ({
-  idle: 'info',
-  live: 'success',
-  reconnect: 'warning',
-  error: 'danger',
-}[cell.status] || 'info')
-
-const clearTimer = (i) => {
-  if (cells[i].timer) {
-    clearTimeout(cells[i].timer)
-    cells[i].timer = null
+const route = useRoute(),
+  user = useUserStore()
+const canEdit = computed(() => user.hasPerm('camera:edit'))
+const blank = (n = 4) => Array(n).fill(null)
+const fresh = () => ({ layout: 4, interval: 30, reconnect: true, pages: [blank()] })
+const config = ref(fresh()),
+  page = ref(0),
+  selected = ref(0),
+  zoom = ref(null),
+  focus = ref(false)
+const solo = ref(-1)
+const wall = ref(),
+  diagnostics = ref(),
+  full = ref(false),
+  fold = ref(false),
+  search = ref('')
+const cameras = ref([]),
+  tasks = ref([]),
+  plans = ref([]),
+  projects = ref([]),
+  planId = ref(0),
+  revision = ref()
+const legacy = ref(),
+  notice = ref(''),
+  saving = ref(false),
+  pending = ref(false),
+  draft = ref({})
+const rotate = ref(false),
+  hidden = ref(document.hidden),
+  now = ref(Date.now()),
+  diagnosing = ref(false)
+const tree = computed(() => treeOf(cameras.value, search.value))
+const cells = computed(() => config.value.pages[page.value] || [])
+const current = computed(() => cells.value[selected.value])
+const plan = computed(() => plans.value.find((p) => p.id === planId.value))
+const camera = (cell) => cameras.value.find((c) => c.id === cell?.id)
+const task = (cell) => tasks.value.find((t) => t.cameraId === cell?.id && t.key === cell?.overlay)
+const projectName = (id) => projects.value.find((p) => p.id === id)?.name || '项目'
+const style = computed(() => {
+  const n = zoom.value === null ? config.value.layout : 1
+  const cols = { 1: 1, 4: 2, 6: 3, 9: 3, 16: 4 }[n]
+  return {
+    gridTemplateColumns: 'repeat(' + cols + ',minmax(0,1fr))',
+    gridTemplateRows: 'repeat(' + n / cols + ',minmax(0,1fr))',
   }
-}
-
-const useOverlayStream = () => (
-  aiOverlay.value && overlaySessionActive.value === true && (
-    (aiMode.value === 'mtmc' && !!mtmcSessionId.value)
-    || aiMode.value === 'pipeline'
-  )
+})
+const paused = computed(
+  () => zoom.value !== null || focus.value || saving.value || hidden.value || diagnosing.value,
 )
-
-const refreshOverlaySession = async () => {
-  if (aiMode.value === 'pipeline') {
-    // 按摄像头探测：只要有任一 cell 绑定摄像头即可；真正是否有流在 setSrc 时按 cam 取
-    overlaySessionActive.value = true
-    return true
-  }
-  if (!mtmcSessionId.value) {
-    overlaySessionActive.value = false
-    return false
-  }
-  try {
-    const res = await mtmcApi.sessionAlive(mtmcSessionId.value)
-    overlaySessionActive.value = !!res.data?.active
-  } catch (_) {
-    overlaySessionActive.value = false
-  }
-  return overlaySessionActive.value
-}
-
-const onAiModeChange = async () => {
-  overlayFallbackOnce = false
-  await refreshOverlaySession()
-  reloadAll()
-  persist()
-}
-
-const disableOverlayFallback = (msg) => {
-  if (overlayFallbackOnce || !aiOverlay.value) return
-  overlayFallbackOnce = true
-  aiOverlay.value = false
-  overlaySessionActive.value = false
-  ElMessage.warning(msg)
-  persist()
-  for (let i = 0; i < layout.value; i++) {
-    if (!cells[i].cameraId) continue
-    clearTimer(i)
-    cells[i].retries = 0
-    setSrc(i, { force: true })
-  }
-}
-
-const setSrc = (i, { force = false } = {}) => {
-  if (!pageAlive.value) return
-  const cell = cells[i]
-  clearTimer(i)
-  if (!cell.cameraId) {
-    cell.src = ''
-    cell.status = 'idle'
-    cell.retries = 0
-    return
-  }
-  const bust = force || cell.retries > 0 ? String(Date.now()) : ''
-  if (useOverlayStream()) {
-    if (aiMode.value === 'pipeline') {
-      if (pipelineRunKey.value) {
-        cell.src = pipelineApi.overlayUrl(pipelineRunKey.value, bust)
-      } else {
-        cell.src = pipelineApi.overlayByCameraUrl(cell.cameraId, bust)
-      }
-    } else {
-      cell.src = mtmcApi.overlayUrl(mtmcSessionId.value, cell.cameraId, bust)
-    }
-  } else {
-    cell.src = cameraApi.streamUrl(cell.cameraId, bust)
-  }
-  cell.status = cell.retries > 0 ? 'reconnect' : 'live'
-}
-
-const scheduleReconnect = (i) => {
-  if (!pageAlive.value || !autoReconnect.value || !cells[i].cameraId) return
-  clearTimer(i)
-  const delay = Math.min(1000 * (2 ** Math.min(cells[i].retries, 4)), MAX_BACKOFF_MS)
-  cells[i].status = 'reconnect'
-  cells[i].timer = setTimeout(() => {
-    if (!pageAlive.value) return
-    cells[i].retries += 1
-    setSrc(i, { force: true })
-  }, delay)
-}
-
-const onLoad = (i) => {
-  if (!pageAlive.value) return
-  cells[i].status = 'live'
-  cells[i].retries = 0
-  clearTimer(i)
-}
-
-const onError = async (i) => {
-  if (!pageAlive.value) return
-  if (aiOverlay.value && mtmcSessionId.value) {
-    await refreshOverlaySession()
-    if (!overlaySessionActive.value) {
-      disableOverlayFallback('跨镜会话未运行（可能后端已重启），已切换为普通监控流')
-      return
-    }
-  }
-  cells[i].status = 'error'
-  if (autoReconnect.value) scheduleReconnect(i)
-}
-
-const onBind = (i) => {
-  cells[i].retries = 0
-  setSrc(i, { force: true })
-  persist()
-}
-
-const onAiToggle = async () => {
-  if (aiOverlay.value) {
-    overlayFallbackOnce = false
-    if (aiMode.value === 'pipeline') {
-      if (!pipelineRunKey.value) {
-        pipelineRunKey.value = localStorage.getItem('pipeline-run-key') || ''
-      }
-      await refreshOverlaySession()
-      // 按摄像头叠加：允许无 runKey
-    } else {
-      if (!mtmcSessionId.value) {
-        mtmcSessionId.value = localStorage.getItem('mtmc-session-id') || ''
-      }
-      if (!mtmcSessionId.value) {
-        ElMessage.warning('请先在「跨镜重识别」页启动会话，或填写会话 ID')
-        aiOverlay.value = false
-        persist()
-        return
-      }
-      await refreshOverlaySession()
-      if (!overlaySessionActive.value) {
-        ElMessage.warning('跨镜会话未运行，请先在「跨镜重识别」页启动会话')
-        aiOverlay.value = false
-        persist()
-        return
-      }
-    }
-  } else {
-    overlaySessionActive.value = null
-  }
-  for (let i = 0; i < layout.value; i++) {
-    if (cells[i].cameraId) setSrc(i, { force: true })
-  }
-  persist()
-}
-
-const onLayoutChange = () => {
-  for (let i = layout.value; i < MAX; i++) {
-    clearTimer(i)
-    cells[i].src = ''
-    if (!cells[i].cameraId) cells[i].status = 'idle'
-  }
-  for (let i = 0; i < layout.value; i++) {
-    if (cells[i].cameraId && !cells[i].src) setSrc(i, { force: true })
-  }
-  persist()
-}
-
-const toggleSingle = (i) => {
-  if (!cells[i].cameraId) {
-    ElMessage.info('请先为该格选择摄像头')
-    return
-  }
-  singleIdx.value = singleIdx.value === i ? null : i
-}
-
-const toggleFull = async () => {
-  try {
-    if (!isFull.value) await wallRef.value.requestFullscreen()
-    else await document.exitFullscreen()
-  } catch (_) {
-    ElMessage.warning('浏览器不支持全屏或被拒绝')
-  }
-}
-const onFsChange = () => { isFull.value = !!document.fullscreenElement }
-
-const persist = () => {
-  localStorage.setItem(LS_KEY, JSON.stringify({
-    layout: layout.value,
-    binds: cells.map((c) => c.cameraId),
-    autoReconnect: autoReconnect.value,
-    aiOverlay: aiOverlay.value,
-    aiMode: aiMode.value,
-    mtmcSessionId: mtmcSessionId.value,
-    pipelineRunKey: pipelineRunKey.value,
-  }))
-}
-const restore = () => {
-  try {
-    const data = JSON.parse(localStorage.getItem(LS_KEY) || '{}')
-    if (data.layout && COLS[data.layout]) layout.value = data.layout
-    if (typeof data.autoReconnect === 'boolean') autoReconnect.value = data.autoReconnect
-    if (typeof data.aiOverlay === 'boolean') aiOverlay.value = data.aiOverlay
-    if (data.aiMode === 'pipeline' || data.aiMode === 'mtmc') aiMode.value = data.aiMode
-    if (data.mtmcSessionId) mtmcSessionId.value = data.mtmcSessionId
-    if (data.pipelineRunKey) pipelineRunKey.value = data.pipelineRunKey
-    if (Array.isArray(data.binds)) {
-      data.binds.forEach((id, i) => { if (i < MAX) cells[i].cameraId = id || null })
-    }
-  } catch (_) { /* ignore */ }
-}
-
-const loadCameras = async () => {
-  const res = await cameraApi.list({ pageNum: 1, pageSize: 100, status: '0' })
-  cameras.value = res.data.rows || []
-}
-
-const reloadAll = async () => {
-  await loadCameras()
-  if (aiOverlay.value) {
-    overlayFallbackOnce = false
-    await refreshOverlaySession()
-    if (aiMode.value === 'mtmc' && !overlaySessionActive.value) {
-      disableOverlayFallback('跨镜会话未运行，已切换为普通监控流')
-      return
-    }
-  }
-  for (let i = 0; i < layout.value; i++) {
-    if (cells[i].cameraId) setSrc(i, { force: true })
-  }
-  ElMessage.success('已刷新')
-}
-
-const stopAll = () => {
-  pageAlive.value = false
-  for (let i = 0; i < MAX; i++) {
-    clearTimer(i)
-    cells[i].src = ''
-    cells[i].retries = 0
-    cells[i].status = 'idle'
-  }
-}
-
-onMounted(async () => {
-  pageAlive.value = true
-  overlayFallbackOnce = false
-  restore()
-  if (route.query.ai === 'pipeline') {
-    aiMode.value = 'pipeline'
-    aiOverlay.value = true
-    if (route.query.runKey) pipelineRunKey.value = String(route.query.runKey)
-    else if (!pipelineRunKey.value) pipelineRunKey.value = localStorage.getItem('pipeline-run-key') || ''
-    if (route.query.cameraId && !cells[0].cameraId) {
-      cells[0].cameraId = Number(route.query.cameraId) || null
-    }
-  } else if (route.query.mtmc) {
-    mtmcSessionId.value = String(route.query.mtmc)
-    aiMode.value = 'mtmc'
-    aiOverlay.value = true
-  } else if (route.query.ai === '1') {
-    aiOverlay.value = true
-    if (!mtmcSessionId.value) mtmcSessionId.value = localStorage.getItem('mtmc-session-id') || ''
-  }
-  if (aiOverlay.value) {
-    await refreshOverlaySession()
-    if (aiMode.value === 'mtmc' && !overlaySessionActive.value) {
-      disableOverlayFallback('跨镜会话未运行（可能后端已重启），已切换为普通监控流')
-    }
-  }
-  await loadCameras()
-  for (let i = 0; i < layout.value; i++) {
-    if (cells[i].cameraId) setSrc(i, { force: true })
-  }
-  document.addEventListener('fullscreenchange', onFsChange)
+const signature = computed(() => {
+  if (zoom.value !== null) return ''
+  const valid = cells.value.map((c) => (camera(c)?.status === '0' && (!c.overlay || task(c)) ? c : null))
+  if (
+    valid.filter(Boolean).length <= 4 &&
+    !(user.contextOrgId && valid.some((c) => c?.overlay?.startsWith('eva:')))
+  )
+    return ''
+  if (solo.value >= 0 && !valid[solo.value]?.overlay) valid[solo.value] = null
+  return JSON.stringify({ cells: valid, reconnect: config.value.reconnect })
 })
-onBeforeRouteLeave(() => {
-  stopAll()
-  persist()
+const { frames, failure } = useGrid(signature)
+let polling,
+  clock,
+  epoch = 0
+const storage = () => 'camera-wall-v2:' + user.userInfo?.id + ':' + (user.contextOrgId || 0)
+function jump(i) {
+  solo.value = -1
+  page.value = i
+  selected.value = 0
+  unfocus()
+}
+function unfocus() {
+  zoom.value = null
+  focus.value = false
+}
+function enlarge(i) {
+  if (cells.value[i]) {
+    selected.value = i
+    zoom.value = zoom.value === null ? i : null
+  }
+}
+function assign(i, id) {
+  if (id && !camera({ id })) return
+  solo.value = -1
+  selected.value = i
+  cells.value[i] = id ? { id, overlay: '' } : null
+  if (!id) unfocus()
+}
+function setOverlay(v) {
+  solo.value = -1
+  current.value.overlay = v === 'raw' ? '' : v
+}
+function addPage() {
+  config.value.pages.push(blank(config.value.layout))
+  jump(config.value.pages.length - 1)
+}
+function removePage() {
+  config.value.pages.splice(page.value, 1)
+  if (config.value.pages.length === 1) rotate.value = false
+  jump(Math.min(page.value, config.value.pages.length - 1))
+}
+function resize(n) {
+  const next = []
+  for (const group of config.value.pages) {
+    for (let i = 0; i < group.length; i += n) {
+      const part = group.slice(i, i + n)
+      if (!i || part.some(Boolean)) next.push([...part, ...blank(n - part.length)])
+    }
+  }
+  if (next.length > 16) return ElMessage.warning('调整后超过 16 页，请先减少机位')
+  config.value = { ...config.value, layout: n, pages: next }
+  jump(0)
+}
+watch(
+  [rotate, paused, page, () => config.value.interval, () => config.value.pages.length],
+  (_, __, clean) => {
+    if (!rotate.value || paused.value || !config.value.interval || config.value.pages.length < 2) return
+    const timer = setTimeout(
+      () => jump((page.value + 1) % config.value.pages.length),
+      config.value.interval * 1000,
+    )
+    clean(() => clearTimeout(timer))
+  },
+)
+function loadPlan(id) {
+  const p = plans.value.find((v) => v.id === id)
+  rotate.value = false
+  planId.value = p?.id || 0
+  revision.value = p?.revision
+  config.value = p ? JSON.parse(JSON.stringify(p.config)) : fresh()
+  jump(0)
+  try {
+    localStorage.setItem(storage(), String(planId.value))
+  } catch {}
+}
+function editPlan(copy) {
+  if (document.fullscreenElement) document.exitFullscreen()
+  draft.value = copy
+    ? { name: plan.value ? plan.value.name + ' 副本' : '', project: 0 }
+    : { name: plan.value.name, id: planId.value, revision: revision.value, project: plan.value.project || 0 }
+  saving.value = true
+}
+async function save() {
+  if (pending.value) return
+  pending.value = true
+  try {
+    const { data } = await cameraApi.savePlan({
+      ...draft.value,
+      project: draft.value.project || null,
+      config: config.value,
+    })
+    saving.value = false
+    await refresh()
+    loadPlan(data.id)
+    ElMessage.success('方案已保存')
+  } finally {
+    pending.value = false
+  }
+}
+async function remove() {
+  if (document.fullscreenElement) await document.exitFullscreen()
+  const id = planId.value,
+    version = revision.value
+  if (!(await ElMessageBox.confirm('删除此方案？机位与运行任务会保留。', '删除方案').catch(() => false)))
+    return
+  await cameraApi.removePlan(id, version)
+  loadPlan(0)
+  await refresh()
+}
+async function group(c) {
+  if (document.fullscreenElement) await document.exitFullscreen()
+  if (await moveGroup([c.id], c.group)) await refresh()
+}
+async function retry(i) {
+  const cell = cells.value[i]
+  if (!cell?.id) return
+  if (!cell.overlay) solo.value = i
+  await refresh()
+}
+async function openDiagnostics(ids) {
+  if (document.fullscreenElement) await document.exitFullscreen()
+  diagnosing.value = true
+  diagnostics.value.open(ids)
+}
+function restoreLegacy() {
+  const old = legacy.value
+  if (!old || !Array.isArray(old.binds)) return
+  loadPlan(0)
+  const n = [1, 4, 6, 9, 16].includes(old.layout) ? old.layout : 4
+  const page = blank(n).map((_, i) => {
+    const id = Number(old.binds[i])
+    if (!id) return null
+    const key = old.aiMode === 'pipeline' ? 'eva:' + old.pipelineRunKey : 'mtmc:' + old.mtmcSessionId
+    return {
+      id,
+      overlay: old.aiOverlay
+        ? tasks.value.find((t) => t.cameraId === id && t.key === key)?.key || 'unavailable'
+        : '',
+    }
+  })
+  config.value = { layout: n, pages: [page], interval: 30, reconnect: old.autoReconnect !== false }
+  editPlan(true)
+  draft.value.name = '我的旧布局'
+}
+function openLink() {
+  const q = route.query
+  if (!(q.ai || q.cameraId || q.mtmc || q.alertId || q.runKey)) return
+  const prefix = q.mtmc
+    ? 'mtmc:' + q.mtmc
+    : q.runKey
+      ? 'eva:' + q.runKey
+      : q.ai === 'pipeline'
+        ? 'eva:'
+        : q.ai
+          ? 'mtmc:'
+          : ''
+  const matches = tasks.value.filter(
+    (t) => prefix && (q.runKey || q.mtmc ? t.key === prefix : t.key.startsWith(prefix)),
+  )
+  const ids = q.cameraId ? [Number(q.cameraId)] : [...new Set(matches.map((t) => t.cameraId))]
+  if (!ids.length) {
+    notice.value = '没有可见的运行任务'
+    return
+  }
+  planId.value = 0
+  rotate.value = false
+  jump(0)
+  focus.value = true
+  const n = [1, 4, 6, 9, 16].find((x) => x >= ids.length) || 16
+  config.value = {
+    ...fresh(),
+    layout: n,
+    pages: [
+      blank(n).map((_, i) =>
+        ids[i]
+          ? {
+              id: ids[i],
+              overlay: prefix ? matches.find((t) => t.cameraId === ids[i])?.key || 'unavailable' : '',
+            }
+          : null,
+      ),
+    ],
+  }
+}
+async function refresh(initial = false) {
+  const requestId = ++epoch
+  try {
+    const { data } = await cameraApi.wall()
+    if (requestId !== epoch) return
+    cameras.value = data.cameras
+    tasks.value = data.tasks
+    projects.value = data.projects
+    plans.value = data.plans
+    if (initial) {
+      let id = 0
+      try {
+        id = Number(localStorage.getItem(storage()))
+        legacy.value = JSON.parse(localStorage.getItem('camera-wall'))
+      } catch {}
+      loadPlan(id)
+      openLink()
+    } else if (planId.value && (!plan.value || plan.value.revision !== revision.value)) {
+      loadPlan(0)
+      notice.value = '方案已变更或访问权限已收回，请重新选择。'
+    }
+  } catch (e) {
+    if (requestId !== epoch) return
+    notice.value = '状态获取失败，请检查网络和访问权限。'
+    if ([401, 403].includes(e.response?.status)) {
+      cameras.value = []
+      tasks.value = []
+      plans.value = []
+      projects.value = []
+      loadPlan(0)
+    }
+  }
+}
+function fullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen()
+  else wall.value.requestFullscreen()
+}
+function changed() {
+  full.value = !!document.fullscreenElement
+  hidden.value = document.hidden
+}
+watch(() => route.fullPath, openLink)
+watch(
+  () => user.contextRevision,
+  () => {
+    loadPlan(0)
+    cameras.value = []
+    tasks.value = []
+    plans.value = []
+    refresh(true)
+  },
+)
+onMounted(async () => {
+  const schedule = async () => {
+    if (!document.hidden) await refresh()
+    if (wall.value) polling = setTimeout(schedule, 5000)
+  }
+  document.addEventListener('visibilitychange', changed)
+  document.addEventListener('fullscreenchange', changed)
+  clock = setInterval(() => (now.value = Date.now()), 1000)
+  await refresh(true)
+  if (wall.value) polling = setTimeout(schedule, 5000)
 })
 onBeforeUnmount(() => {
-  stopAll()
-  document.removeEventListener('fullscreenchange', onFsChange)
-  persist()
+  epoch++
+  clearTimeout(polling)
+  clearInterval(clock)
+  document.removeEventListener('visibilitychange', changed)
+  document.removeEventListener('fullscreenchange', changed)
 })
 </script>
 
 <style scoped>
 .wall {
+  height: calc(100dvh - 110px);
+  min-height: 600px;
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 120px);
-  background: #0a1020;
-  border-radius: 8px;
-  padding: 10px;
+  gap: 12px;
+  background: #fff;
+  border: 1px solid #dce6f2;
+  padding: 18px;
+  border-radius: 14px;
+  color: #203751;
+  box-sizing: border-box;
 }
-.wall:fullscreen { height: 100vh; border-radius: 0; }
-.bar {
+.wall:fullscreen {
+  height: 100dvh;
+  border-radius: 0;
+}
+.tools {
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 4px 8px 10px;
-  color: #eaf2ff;
+  gap: 10px;
   flex-wrap: wrap;
+  font-size: 13px;
 }
-.bar-title { display: flex; align-items: center; gap: 8px; }
-.title { font-weight: 700; font-size: 16px; letter-spacing: 1px; }
-.sub { font-size: 12px; color: #8aa0c8; }
-.bar-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
-.grid { flex: 1; display: grid; gap: 8px; min-height: 0; }
-.single { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-.cell, .single {
-  background: #111c34;
-  border: 1px solid rgba(120, 170, 255, 0.15);
-  border-radius: 6px;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
+.tools h2 {
+  font-size: 19px;
+  margin: 0 10px 0 0;
 }
-.cell { min-height: 0; }
-.cell-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 8px;
-  background: rgba(20, 40, 80, 0.5);
+.tools :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
-.cam-name { color: #cfe0ff; font-size: 13px; font-weight: 600; }
-.st { flex-shrink: 0; }
-.cell-body {
-  position: relative;
+.spacer {
   flex: 1;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: #060c18;
 }
-.cell-video { max-width: 100%; max-height: 100%; object-fit: contain; }
-.cell-empty {
+.sub,
+.bottom {
+  color: #526881;
+}
+.sub {
+  padding: 8px 0;
+  border-block: 1px solid #e7edf5;
+}
+.workspace,
+.view,
+.tiles {
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+}
+.workspace,
+.view {
   display: flex;
+  gap: 14px;
+}
+.view {
   flex-direction: column;
+}
+.tiles {
+  display: grid;
+  gap: 9px;
+}
+aside {
+  flex: 0 0 210px;
+  overflow: auto;
+  border-right: 1px solid #e4ecf5;
+  padding-right: 12px;
+}
+aside :deep(.el-tree) {
+  margin: 12px 0;
+  color: #294769;
+}
+aside :deep(.el-tree-node__content) {
+  height: 35px;
+  border-radius: 6px;
+}
+.camera {
+  display: flex;
   align-items: center;
   gap: 6px;
-  color: #5a6f9c;
+  flex: 1;
+  min-width: 0;
+}
+.camera .name {
+  flex: 1;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.camera button {
+  background: none;
+  border: 0;
+  color: #2e65b1;
+  cursor: pointer;
   font-size: 12px;
 }
-.cell-err, .cell-warn {
-  position: absolute;
-  bottom: 6px;
-  left: 6px;
-  font-size: 12px;
-  background: rgba(0, 0, 0, 0.55);
-  padding: 2px 6px;
-  border-radius: 4px;
+.light {
+  height: 8px;
+  width: 8px;
+  border-radius: 50%;
+  background: #a0adc0;
+  flex-shrink: 0;
 }
-.cell-err { color: #f56c6c; }
-.cell-warn { color: #e6a23c; }
+.light.on {
+  background: #10a581;
+}
+.light.off {
+  background: #d85555;
+}
+aside small {
+  line-height: 1.8;
+  color: #627894;
+  display: block;
+  padding: 6px;
+}
+@media (max-width: 900px) {
+  .wall {
+    min-height: 860px;
+    height: auto;
+    padding: 12px;
+  }
+  .workspace {
+    flex-direction: column;
+  }
+  .tiles {
+    min-height: 460px;
+  }
+  aside {
+    flex-basis: 150px;
+    border-right: 0;
+  }
+  .tools {
+    gap: 6px;
+  }
+}
 </style>

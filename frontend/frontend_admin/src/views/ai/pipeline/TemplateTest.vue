@@ -184,7 +184,7 @@
         </div>
         <section v-for="n in conditions" :key="n.id" class="condition-check">
           <strong>{{ label(n.id) }} · 模拟判断</strong>
-          <div v-if="mode === 'image' && n.type !== 'logic.classes'">单图只能检查位置，请用视频或摄像头验证时序。</div>
+          <div v-if="mode === 'image' && n.type !== 'logic.classes'">{{ result?.candidateView ? "画面仅展示候选框，未触发。" : "" }}单图只能检查位置，请用视频或摄像头验证时序。</div>
           <template v-if="result">
             <div v-if="!stats(n.id)?.ready">当前帧未采样或上游未输出</div>
             <div v-else-if="n.type === 'logic.classes'">

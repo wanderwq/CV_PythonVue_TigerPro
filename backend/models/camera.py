@@ -34,3 +34,21 @@ class Camera(db.Model):
             "createTime": self.create_time.isoformat() if self.create_time else None,
             "updateTime": self.update_time.isoformat() if self.update_time else None,
         }
+
+
+class CameraGrouping(db.Model):
+    __tablename__ = "camera_grouping"
+    camera_id = db.Column(db.Integer, primary_key=True)
+    path = db.Column(db.String(128), nullable=False)
+
+
+class CameraWallPlan(db.Model):
+    __tablename__ = "camera_wall_plan"
+    id = db.Column(db.Integer, primary_key=True)
+    owner = db.Column(db.Integer, nullable=False, index=True)
+    org = db.Column(db.Integer, index=True)
+    project = db.Column(db.Integer, index=True)
+    name = db.Column(db.String(64), nullable=False)
+    config = db.Column(db.JSON, nullable=False)
+    revision = db.Column(db.Integer, nullable=False, default=1)
+    __mapper_args__ = {"version_id_col": revision}

@@ -170,7 +170,26 @@ class Preview:
                 draw_region=cfg.get("show", True),
             )
             jpg = cv2.imencode(".jpg", out)[1].tobytes()
+        # A single still cannot cross a boundary or establish a duration. Show
+        # the candidates for inspection without turning them into event hits.
+        candidate_view = False
+        if self.mode == "image" and norm["nodes"][key]["type"] == "output.image":
+            parents = norm["parents"]
+            step = key
+            while len(parents[step]) == 1:
+                step = parents[step][0]
+                node = norm["nodes"][step]
+                if node["type"] in ("logic.zone_enter", "logic.zone_dwell") and len(parents[step]) == 1:
+                    upstream = graph.outputs[parents[step][0]]
+                    overlay = rt._draw_overlay(upstream.frame if upstream.frame is not None else img,
+                                               upstream.boxes, region=node["config"]["region"], draw_region=True)
+                    jpg = cv2.imencode(".jpg", overlay)[1].tobytes()
+                    candidate_view = True
+                    break
+                if node["type"] != "logic.result":
+                    break
         return {
+            "candidateView": candidate_view,
             "image": b64encode(jpg).decode(),
             "mime": "image/png" if jpg.startswith(b"\x89PNG") else "image/jpeg",
             "nodes": graph.metrics,
