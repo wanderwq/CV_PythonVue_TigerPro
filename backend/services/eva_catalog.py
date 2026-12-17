@@ -267,6 +267,7 @@ add(
     sort=option("排序基准", "置信度", "置信度", "面积"),
     limit=num("数量", 5, 1000, 1),
 )
+add("logic.zone_enter", "进入区域", "同一目标中心从区域外到区域内时触发一次")
 add("logic.zone_dwell", "区域停留", "在多边形内连续出现指定时间", seconds=seconds("最少停留秒数"))
 add(
     "logic.extract",

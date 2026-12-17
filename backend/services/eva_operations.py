@@ -10,11 +10,12 @@ from functools import lru_cache
 import cv2
 import numpy as np
 
-REGION_OPS = {"logic.zone_dwell", "logic.cross_time", "logic.gray", "logic.pixels"}
+REGION_OPS = {"logic.zone_enter", "logic.zone_dwell", "logic.cross_time", "logic.gray", "logic.pixels"}
 LINE_OPS = {"logic.facing", "logic.direction"}
 TRACK_OPS = {
     "logic.dwell",
     "logic.zone_dwell",
+    "logic.zone_enter",
     "logic.speed",
     "logic.cross_time",
     "logic.stationary",
@@ -246,7 +247,11 @@ def match(b, name):
     return str(b.get("classId")) == name or b.get("className") == name
 
 
-def track_filter(op, c, boxes, state, now, img, pts):
+def track_filter(op, c, boxes, state, now, img, pts, info=None):
+    zone = op in ("zone_dwell", "zone_enter")
+    observations = []
+    if zone and info is not None:
+        info["observations"] = observations
     records = state.setdefault("records", {})
     output = []
     shift = (0, 0)
@@ -265,8 +270,10 @@ def track_filter(op, c, boxes, state, now, img, pts):
         rec = records.setdefault(tid, dict(start=now))
         old = rec.get("pos")
         dt = now - rec.get("at", now)
+        if zone and (dt >= 3 or dt < 0):
+            rec.clear()
         rec.update(pos=pos, at=now)
-        if op in ("zone_dwell", "cross_time", "dwell"):
+        if zone or op in ("cross_time", "dwell"):
             inside = op == "dwell" or cv2.pointPolygonTest(pts, pos, False) >= 0
             if inside:
                 rec.setdefault("entry", now)
@@ -277,6 +284,21 @@ def track_filter(op, c, boxes, state, now, img, pts):
                 if op != "cross_time"
                 else (not inside and "entry" in rec)
             )
+            if zone:
+                previous = rec.get("inside")
+                rec["inside"] = inside
+                if op == "zone_enter":
+                    keep = inside and previous is False
+                if len(observations) < 32:
+                    reason = "条件已满足" if keep else "等待从区外进入" if op == "zone_enter" else "累计时间不足"
+                    if not inside:
+                        reason = "离区，累计清零" if previous else "中心在区外"
+                    elif previous is None:
+                        reason = "新轨迹，尚未观察到区外位置" if op == "zone_enter" else "新轨迹，开始计时"
+                    if dt >= 3 or dt < 0:
+                        reason = "采样中断，重置轨迹"
+                    observations.append(dict(trackId=tid, label=b.get("className"), inside=bool(inside),
+                                             seconds=duration, hit=bool(keep), reason=reason))
             if not inside:
                 rec.pop("entry", None)
         elif op == "pass":
@@ -344,7 +366,7 @@ def transform(kind, c, p, img, state, now, info):
         else None
     )
     if kind in TRACK_OPS:
-        p.boxes = track_filter(op, c, boxes, state, now, img, pts)
+        p.boxes = track_filter(op, c, boxes, state, now, img, pts, info)
     elif op == "control":
         state["frame"] = state.get("frame", -1) + 1
         p.ready = c["enabled"] and state["frame"] % c["every"] == 0

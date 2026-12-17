@@ -17,6 +17,7 @@
       </div>
       <div class="actions">
         <el-button :icon="DataLine" @click="router.push('/ai/pipeline/metrics')">运行指标</el-button>
+        <el-button v-if="edit" @click="smart.open()">智能创建</el-button>
         <el-button v-if="edit" type="primary" :icon="Plus" @click="creator.open()">创建应用</el-button>
       </div>
     </header>
@@ -212,6 +213,7 @@
     </section>
 
     <TemplateTest ref="tester" />
+    <SmartApplication ref="smart" :project-id="scope" :projects="projects" />
     <CreateApplication ref="creator" :project-id="scope" :projects="projects" />
 
     <el-drawer
@@ -353,6 +355,7 @@ import { pipelineApi } from '../../../api/pipeline'
 import request from '../../../api/request'
 import { useUserStore } from '../../../store/user'
 import TemplateTest from './TemplateTest.vue'
+import SmartApplication from './SmartApplication.vue'
 import CreateApplication from './CreateApplication.vue'
 import ApplicationCover from './ApplicationCover.vue'
 import Deployments from '../projects/Deployments.vue'
@@ -369,6 +372,7 @@ const text = ref(''),
   phase = ref(''),
   scope = ref(Number(route.query.project) || -1),
   page = ref(1)
+const smart = ref()
 const creator = ref(),
   chip = ref(''),
   service = ref('')

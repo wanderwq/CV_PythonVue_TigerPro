@@ -305,6 +305,20 @@ def application_templates():
                                      rows=list(presets.catalog(examples))))
 
 
+@pipeline_bp.post("/applications/intent")
+@permission_required("ai:pipeline:edit")
+def application_intent():
+    from services.smart_application import parse
+
+    data = request.get_json(silent=True)
+    try:
+        if not isinstance(data, dict):
+            raise ValueError("缺少需求描述")
+        return jsonify(code=0, data=parse(data.get("text"), data.get("cloud") is True))
+    except ValueError as exc:
+        return jsonify(code=400, message=str(exc)), 400
+
+
 @pipeline_bp.post("/applications")
 @permission_required("ai:pipeline:edit")
 def create_application():
@@ -324,8 +338,14 @@ def create_application():
             return jsonify(code=400, message="项目编号无效"), 400
         project_for(project_id)
     try:
-        dag = presets.build_draft(tid, name.strip(), project_id)
+        if tid == "smart":
+            from services.smart_application import build
+            dag = build(name.strip(), project_id, data.get("condition"))
+        else:
+            dag = presets.build_draft(tid, name.strip(), project_id)
         validate_dag(dag, phase=3)
+        if data.get("previewOnly") is True:
+            return jsonify(code=0, data=dag)
         cover = presets.decode_cover(data.get("cover"))
     except ValueError as exc:
         return jsonify(code=400, message=str(exc)), 400
@@ -387,7 +407,7 @@ def application_catalog():
         tid = app.application.template_id if app.application else None
         recipe = presets.TEMPLATES.get(tid)
         rows[app.id] = dict(
-            templateName=presets.RECIPES[recipe[0]]["name"] if recipe else None,
+            templateName=presets.RECIPES[recipe[0]]["name"] if recipe else ("智能创建" if tid == "smart" else None),
             **app.to_dict(),
             projectId=pid,
             versionId=vid,

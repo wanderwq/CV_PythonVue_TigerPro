@@ -182,6 +182,22 @@
             <span>推理耗时</span><b>{{ result?.ms ?? '—' }}<small v-if="result"> ms</small></b>
           </div>
         </div>
+        <section v-for="n in conditions" :key="n.id" class="condition-check">
+          <strong>{{ label(n.id) }} · 模拟判断</strong>
+          <div v-if="mode === 'image' && n.type !== 'logic.classes'">单图只能检查位置，请用视频或摄像头验证时序。</div>
+          <template v-if="result">
+            <div v-if="!stats(n.id)?.ready">当前帧未采样或上游未输出</div>
+            <div v-else-if="n.type === 'logic.classes'">
+              {{ n.config.classes.join('、') }} · {{ stats(n.id).count ? '类别命中 ' + stats(n.id).count + ' 个' : '未检测到符合类别和置信度的目标' }}
+            </div>
+            <div v-else-if="!stats(n.id).observations?.length">无匹配轨迹，连续丢失 3 秒将重置</div>
+            <div v-for="o in stats(n.id)?.observations" :key="o.trackId" :class="{hit:o.hit}">
+              {{ o.label }} #{{ o.trackId }} · {{ o.inside ? '区内' : '区外' }}
+              <template v-if="n.type === 'logic.zone_dwell'"> · {{ o.seconds }} / {{ n.config.seconds }} 秒</template>
+              <span v-if="mode !== 'image'"> · {{ o.reason }}</span>
+            </div>
+          </template>
+        </section>
         <h3 class="panel-title">节点结果</h3>
         <div class="nodes">
           <button v-for="n in dag.nodes" :key="n.id" :aria-pressed="n.id === node" @click="changeNode(n.id)">
@@ -301,6 +317,8 @@ const label = (id) => {
   const n = dag.value.nodes.find((n) => n.id === id)
   return n ? (meta.value[n.type]?.label || n.type) + ' · ' + id : ''
 }
+const conditions = computed(() => dag.value.nodes.filter(n =>
+  ['logic.zone_enter', 'logic.zone_dwell', 'logic.classes'].includes(n.type)))
 const stats = (id) => result.value?.nodes[id]
 let current = null,
   generation = 0,
@@ -393,7 +411,11 @@ async function switchMode(value) {
     loadingSources.value = true
     try {
       const items = (await cameraApi.list({ pageSize: 1000, status: '0' })).data.rows
-      if (epoch === generation) cameras.value = items
+      if (epoch === generation) {
+        cameras.value = items
+        const cid = dag.value.nodes.find(n => n.type === 'source.rtsp')?.config.cameraId
+        if (items.some(c => c.id === cid)) camera.value = cid
+      }
     } catch (e) {
       if (epoch === generation && mode.value === 'camera') error.value = message(e)
     } finally {
@@ -580,6 +602,8 @@ async function start() {
 }
 </script>
 <style scoped>
+.condition-check { padding:10px 12px; font-size:13px; background:#f0f6ff; line-height:1.75; color:#344b6d; border-radius:8px; margin:8px 0; max-height:152px; overflow:auto }
+.condition-check .hit {color:#087555; font-weight:600}
 :global(.el-dialog.template-test) {
   --test-ink: #172e48;
   --test-muted: #536b84;

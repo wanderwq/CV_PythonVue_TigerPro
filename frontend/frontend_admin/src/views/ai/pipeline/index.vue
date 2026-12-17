@@ -272,7 +272,7 @@
                   'logic.alert',
                   'logic.pixels',
                   'logic.cross_time',
-                  'logic.zone_dwell',
+                  'logic.zone_enter', 'logic.zone_dwell',
                   'logic.gray',
                 ].includes(selectedNodeType)
               "
@@ -1022,7 +1022,7 @@ function makeFlowNode(id, type, config = {}, position = { x: 80, y: 160 }, extra
           'logic.pixels',
           'logic.direction',
           'logic.cross_time',
-          'logic.zone_dwell',
+          'logic.zone_enter', 'logic.zone_dwell',
           'logic.facing',
         ].includes(type)
           ? 1
