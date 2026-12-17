@@ -118,7 +118,12 @@
           <el-button :icon="Refresh" @click="loadJobs">刷新</el-button>
         </div>
         <el-table :data="jobs" v-loading="jobLoading" border stripe>
-          <el-table-column prop="jobName" label="任务名称" min-width="140" />
+          <el-table-column prop="jobName" label="任务名称" min-width="140">
+            <template #default="{ row }">
+              <el-button v-if="row.revision" link type="primary" @click="router.push({path:'/ai/model',query:{versions:row.revision.family,number:row.revision.number}})">V{{ row.revision.number }} · 版本历史</el-button>
+              {{ row.jobName }}
+            </template>
+          </el-table-column>
           <el-table-column prop="datasetName" label="数据集" min-width="120" />
           <el-table-column prop="baseModel" label="基座模型" width="120" />
           <el-table-column label="进度" min-width="180">
@@ -153,7 +158,7 @@
                 @click="cancelJob(row)"
               >{{ row.status === 'cancelling' ? '取消中' : '取消' }}</el-button>
               <el-button size="small" @click="openJobDetail(row)">监控</el-button>
-              <el-button size="small" type="danger" :icon="Delete" @click="removeJob(row)">删除</el-button>
+              <el-button size="small" type="danger" :icon="Delete" :disabled="!!row.revision" @click="removeJob(row)">删除</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -286,6 +291,18 @@
     <!-- 新建训练任务 -->
     <el-dialog v-model="jobDialog" title="新建训练任务" width="720px" @closed="resetJobForm">
       <el-form :model="jobForm" label-width="120px" class="job-form">
+        <el-form-item v-if="seriesOptions.length" label="模型系列">
+          <el-select :model-value="series?.key" placeholder="独立任务（可选已有系列）" clearable filterable @change="chooseSeries">
+            <el-option v-for="o in seriesOptions" :key="o.key" :value="o.key" :label="o.label" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="series" label="调优版次">
+          <strong>{{ series.name }} · V{{ series.nextNumber }}</strong>
+          <span class="epoch-hint">{{ series.parentNumber ? '基于 V' + series.parentNumber + ' 微调' : '更换基座，独立训练' }} · 创建后手动启动</span>
+        </el-form-item>
+        <el-form-item v-if="series" label="调优说明">
+          <el-input v-model="series.note" placeholder="记录数据、参数或调优目标的变化" maxlength="300" />
+        </el-form-item>
         <el-form-item label="任务名称" required>
           <el-input v-model="jobForm.jobName" placeholder="如：水位尺-v1" />
         </el-form-item>
@@ -295,7 +312,8 @@
           </el-select>
         </el-form-item>
         <el-form-item label="基座模型">
-          <el-select v-model="jobForm.baseModel" style="width:100%" filterable>
+          <span v-if="series?.parentNumber">{{ series.baseName }} · PT</span>
+          <el-select v-else v-model="jobForm.baseModel" style="width:100%" filterable>
             <el-option-group v-for="g in baseModelGroups" :key="g.label" :label="g.label">
               <el-option v-for="o in g.options" :key="o.value" :label="o.label" :value="o.value">
                 <span>{{ o.label }}</span>
@@ -635,8 +653,10 @@
                       注册到模型管理
                     </el-button>
                     <el-tag v-if="detailJob.outputModelId" type="success" effect="plain">
-                      已部署 #{{ detailJob.outputModelId }}
+                      已登记 #{{ detailJob.outputModelId }}
                     </el-tag>
+                    <el-button v-if="detailJob.outputModelId && !detailJob.projectId" link type="primary"
+                      @click="router.push({path:'/ai/model', query:{versions:detailJob.outputModelId}})">版本管理</el-button>
                   </div>
                 </div>
               </div>
@@ -689,7 +709,8 @@ import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh, Edit, Delete, Upload, Document, VideoCamera, QuestionFilled } from '@element-plus/icons-vue'
-import { trainingApi } from '../../../api/ai'
+import { useUserStore } from '../../../store/user'
+import { modelApi, trainingApi } from '../../../api/ai'
 import DetectionSettings from '../DetectionSettings.vue'
 import DetectionSummary from '../DetectionSummary.vue'
 import TrainingGuide from './TrainingGuide.vue'
@@ -802,7 +823,7 @@ async function loadFormats() {
   } finally { formatsLoading.value = false }
 }
 
-const readyDatasets = computed(() => guidedDataset.value ? [guidedDataset.value] : datasets.value.filter(d => d.status === 'ready'))
+const readyDatasets = computed(() => guidedDataset.value ? [guidedDataset.value] : datasets.value.filter(d => d.status === 'ready' && !d.projectId))
 
 function dsStatusType(s) {
   return { draft: 'info', ready: 'success', error: 'danger' }[s] || 'info'
@@ -1016,6 +1037,31 @@ const defaultJobForm = () => ({
   cos_lr: true,
 })
 const jobForm = reactive(defaultJobForm())
+const series = ref(null)
+const seriesOptions = ref([])
+const user = useUserStore()
+
+async function loadSeries() {
+  if (!user.hasPerm('ai:model:query') || !user.hasPerm('ai:training:query')) return
+  const { data } = await modelApi.versionOptions()
+  seriesOptions.value = data.flatMap(({ family, name, nextNumber, bases }) =>
+    [...bases, null].map(base => ({
+      family, name, nextNumber, parentNumber:base?.number, baseName:base?.name,
+      key:family + '-' + (base?.number || 0),
+      label:name + ' (#' + family + ') · ' + (base ? '基于 V' + base.number + ' 微调' : '更换基座训练')
+    }))
+  )
+}
+
+function chooseSeries(key) {
+  const option = seriesOptions.value.find(o => o.key === key)
+  const previousName = series.value && series.value.name + ' V' + series.value.nextNumber
+  if (!jobForm.jobName || jobForm.jobName === previousName) {
+    jobForm.jobName = option ? option.name + ' V' + option.nextNumber : ''
+  }
+  series.value = option ? { ...option, note:'' } : null
+  if (option && jobForm.baseModel.startsWith('local:')) jobForm.baseModel = 'yolo11s.pt'
+}
 
 /** 标准数据增强：简要说明 + 悬停详细说明 */
 const basicAugParams = [
@@ -1117,12 +1163,13 @@ const enhancedAugParams = [
 const baseModelOptions = ref([])
 const baseModelGroups = computed(() => {
   const groups = [
-    { key: 'yolo11', label: 'YOLO11（推荐羽毛球）', options: [] },
+    { key: 'yolo11', label: 'YOLO11', options: [] },
     { key: 'finetune', label: '本地微调起点', options: [] },
     { key: 'yolov8', label: 'YOLOv8', options: [] },
   ]
   const map = Object.fromEntries(groups.map(g => [g.key, g]))
   for (const o of baseModelOptions.value) {
+    if (series.value && !['yolo11','yolov8'].includes(o.group)) continue
     const g = map[o.group] || map.yolov8
     g.options.push(o)
   }
@@ -1220,6 +1267,7 @@ async function loadJobs() {
 }
 
 function resetJobForm() {
+  series.value = null
   Object.assign(jobForm, defaultJobForm())
 }
 
@@ -1231,7 +1279,8 @@ function configureGuidedJob(dataset) {
   jobForm.device = '0'
 }
 
-function openJobDialog() {
+function openJobDialog(preloaded = false) {
+  if (!preloaded) loadSeries()
   guidedDataset.value = null
   resetJobForm()
   if (route.query.preset === 'badminton') {
@@ -1252,7 +1301,12 @@ async function saveJob() {
   }
   jobSaving.value = true
   try {
-    const res = await trainingApi.addJob({ ...jobForm })
+    const payload = { ...jobForm }
+    if (series.value) {
+      const { family, nextNumber, parentNumber, note } = series.value
+      Object.assign(payload, { revisionFamily:family, nextNumber, parentNumber, revisionNote:note })
+    }
+    const res = await trainingApi.addJob(payload)
     guide.value?.acceptJob(res.data)
     ElMessage.success('任务已创建，点击「启动」开始训练')
     jobDialog.value = false
@@ -1649,7 +1703,19 @@ onMounted(async () => {
   loadBaseModels()
   const datasetLoad = loadDatasets()
   loadJobs()
-  const { tab, datasetId } = route.query
+  const { tab, datasetId, series: family, parent } = route.query
+  if (tab === 'job' && /^[1-9][0-9]*$/.test(family)) {
+    await loadSeries()
+    const key = family + '-' + (parent ?? 0)
+    if (!seriesOptions.value.some(o => o.key === key)) {
+      ElMessage.warning('基座版本不可用，请返回模型管理重新选择')
+      return
+    }
+    openJobDialog(true)
+    chooseSeries(key)
+    jobForm.device = '0'
+    router.replace({ path:route.path, query:{ tab:'job' } })
+  }
   if (tab === 'annotate' && datasetId) {
     await datasetLoad
     const row = datasets.value.find(item => String(item.id) === datasetId)

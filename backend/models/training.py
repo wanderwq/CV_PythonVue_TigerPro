@@ -136,3 +136,32 @@ class TrainingJob(db.Model):
             d["hyperparams"] = self.hyperparams_dict()
             d["metricsHistory"] = metrics.get("history", [])
         return d
+
+
+class ModelRevision(db.Model):
+    """Standalone model lineage. A numbered revision can precede registration."""
+    __tablename__ = "model_revision"
+    __table_args__ = (db.UniqueConstraint("family", "number"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    family = db.Column(db.Integer, nullable=False)  # registered model ID of V1
+    number = db.Column(db.Integer, nullable=False)
+    parent_number = db.Column(db.Integer)  # null for a change of base
+    model_id = db.Column(db.Integer, db.ForeignKey("ai_model.id"), unique=True)
+    job_id = db.Column(db.Integer, db.ForeignKey("training_job.id"), unique=True)
+    details = db.Column(db.JSON, nullable=False)
+    created = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    model = db.relationship("AiModel", lazy="selectin")
+    job = db.relationship("TrainingJob", lazy="selectin")
+
+
+class RevisionDecision(db.Model):
+    """Latest decision is the recommendation, independent of serving configuration."""
+    __tablename__ = "model_revision_decision"
+
+    id = db.Column(db.Integer, primary_key=True)
+    family = db.Column(db.Integer, nullable=False, index=True)
+    number = db.Column(db.Integer, nullable=False)
+    actor = db.Column(db.Integer, nullable=False)
+    reason = db.Column(db.String(300), nullable=False)
+    created = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)

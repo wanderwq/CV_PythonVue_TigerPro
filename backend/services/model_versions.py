@@ -1,0 +1,178 @@
+"""Explicit lineage for standalone detection models. Project releases stay scoped."""
+import hashlib
+from datetime import datetime, timezone
+from pathlib import Path
+
+from flask import current_app
+
+from extensions import db
+from models import AiModel
+from models.training import ModelRevision, RevisionDecision, TrainingJob
+from services.model_paths import resolve_managed_model_path
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as src:
+        for block in iter(lambda: src.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def weight(model):
+    path = resolve_managed_model_path(current_app.config["UPLOAD_FOLDER"], model.file_path)
+    if not path or not path.is_file() or model.task != "object-detection" or path.suffix.lower() not in (".pt", ".onnx"):
+        raise ValueError("仅支持有本地 PT 或 ONNX 权重的目标检测模型")
+    return path
+
+
+def verify(rev):
+    path = weight(rev.model)
+    if digest(path) != rev.details.get("sha256"):
+        raise ValueError("权重已变化，请先核对原版本文件")
+    return path
+
+
+def tracked(ids):
+    return db.session.query(ModelRevision.id).filter(ModelRevision.model_id.in_(ids)).first() is not None
+
+
+def protected_path(relative):
+    # Also guard aliases pointing to the same file or its containing directory.
+    path = resolve_managed_model_path(current_app.config["UPLOAD_FOLDER"], relative)
+    if not path:
+        return False
+    paths = db.session.query(AiModel.file_path).join(ModelRevision, ModelRevision.model_id == AiModel.id)
+    for (value,) in paths:
+        target = resolve_managed_model_path(current_app.config["UPLOAD_FOLDER"], value)
+        if target and (target == path or path in target.parents):
+            return True
+    return False
+
+
+def summaries(rows):
+    r = ModelRevision
+    refs = db.session.query(r.model_id, r.family, r.number).filter(r.model_id.in_([m.id for m in rows])).all()
+    if not refs:
+        return {}
+    families = {f for _, f, _ in refs}
+    counts = dict(db.session.query(r.family, db.func.count(r.id)).filter(r.family.in_(families)).group_by(r.family).all())
+    return {mid: dict(family=f, number=n, count=counts[f]) for mid, f, n in refs}
+
+
+def snapshot(job):
+    if not job:
+        return {}
+    if job.hyperparams_dict().get("projectId") or job.hyperparams_dict().get("snapshotId"):
+        raise ValueError("项目任务请使用项目中心的模型版本管理")
+    ds = job.dataset
+    if not ds:
+        raise ValueError("训练数据集记录不存在")
+    return dict(dataset=dict(id=ds.id, name=ds.name, train=ds.train_count, val=ds.val_count,
+                             classes=ds.class_list(), updated=ds.update_time.isoformat()))
+
+
+def initialize(model, name):
+    if not name or len(name) > 100:
+        raise ValueError("请输入 1 至 100 字的系列名称")
+    if tracked([model.id]):
+        raise ValueError("该模型已有版本记录，请刷新")
+    job = TrainingJob.query.filter_by(output_model_id=model.id).first()
+    sha = digest(weight(model))
+    details = dict(snapshot(job), name=name, sha256=sha)
+    if job:
+        if ModelRevision.query.filter_by(job_id=job.id).first():
+            raise ValueError("原任务已有版本记录")
+        output = Path(current_app.config["UPLOAD_FOLDER"]) / (job.output_weight_path or "")
+        if not output.is_file() or digest(output) != sha:
+            raise ValueError("当前权重与原任务产物不一致，无法建立版本")
+        details.update(output_info(output))
+    db.session.add(ModelRevision(family=model.id, number=1, model_id=model.id,
+                                 job_id=job.id if job else None, details=details))
+
+
+def add_candidate(job, data):
+    family = data["revisionFamily"]
+    parent = data.get("parentNumber")
+    note = data.get("revisionNote", "")
+    if type(family) is not int or not isinstance(note, str) or len(note) > 300:
+        raise ValueError("请检查模型系列和调优说明")
+    # Lock the series, including the last row, before allocating the next number.
+    versions = ModelRevision.query.filter_by(family=family).order_by(ModelRevision.number).with_for_update().all()
+    if not versions or versions[-1].number + 1 != data.get("nextNumber"):
+        raise ValueError("模型系列已变化，请刷新版本列表后重试")
+    meta = dict(snapshot(job), note=note.strip())
+    if parent is not None:
+        rev = next((v for v in versions if v.number == parent), None)
+        if type(parent) is not int or not rev or not rev.model or rev.model.status != "0":
+            raise ValueError("请选择本系列已登记、启用的基座版本")
+        path = verify(rev)
+        if path.suffix.lower() != ".pt" or rev.model.library != "ultralytics":
+            raise ValueError("常规微调需要 Ultralytics PT 权重，请选择其他基座")
+        job.base_model = rev.model.file_path
+        if len(job.base_model) > 128:
+            raise ValueError("基座文件路径过长")
+        meta["baseHash"] = rev.details["sha256"]
+    elif job.base_model not in ("yolo11n.pt", "yolo11s.pt", "yolov8n.pt", "yolov8s.pt", "yolov8m.pt"):
+        raise ValueError("换基座训练请选择支持的官方模型")
+    db.session.add(ModelRevision(family=family, number=versions[-1].number + 1,
+                                 parent_number=parent, job_id=job.id, details=meta))
+
+
+def check_inputs(job):
+    rev = ModelRevision.query.filter_by(job_id=job.id).first()
+    if not rev:
+        return
+    if rev.details["dataset"] != snapshot(job)["dataset"]:
+        raise ValueError("建任务后数据集信息已变化，请核对并新建版本")
+    if rev.parent_number:
+        parent = ModelRevision.query.filter_by(family=rev.family, number=rev.parent_number).one()
+        path = verify(parent)
+        if job.base_model != parent.model.file_path or parent.model.status != "0":
+            raise ValueError("基座路径已更改或模型已停用")
+        return path
+
+
+def output_info(path):
+    timestamp = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).replace(tzinfo=None)
+    return dict(sha256=digest(path), produced=timestamp.isoformat())
+
+
+def record_output(job, path):
+    rev = ModelRevision.query.filter_by(job_id=job.id).first()
+    if rev:
+        rev.details = dict(rev.details, **output_info(path))
+
+
+def trainable(model):
+    return bool(model and model.status == "0" and model.library == "ultralytics"
+                and (model.file_path or "").lower().endswith(".pt"))
+
+
+def history(model):
+    ref = ModelRevision.query.filter_by(model_id=model.id).first()
+    if not ref:
+        return dict(name=model.model_name, versions=[], decisions=[])
+    rows = ModelRevision.query.filter_by(family=ref.family).order_by(ModelRevision.number.desc()).all()
+    versions = []
+    for rev in rows:
+        m, job = rev.model, rev.job
+        item = dict(rev.details, number=rev.number, parent=rev.parent_number, modelId=rev.model_id,
+                    jobId=rev.job_id, modelName=m.model_name if m else None,
+                    registered=m.create_time.isoformat() if m else None,
+                    enabled=bool(m and m.status == "0"), original=m.version if m else None,
+                    format=Path((m.file_path if m else job.output_weight_path) or "").suffix[1:].upper(),
+                    trainable=trainable(m))
+        if job:
+            hp = job.hyperparams_dict()
+            latest = job.metrics_dict().get("latest") or {}
+            item.update(jobName=job.job_name, status=job.status, base=job.base_model,
+                        started=job.create_time.isoformat(), epoch=job.current_epoch, epochs=job.total_epochs,
+                        framework=job.framework, validation=latest.get("metrics/mAP50(B)"),
+                        parameters={k: hp[k] for k in ("imgsz", "batch", "device", "workers", "patience",
+                                    "optimizer", "lr0", "resumeEpoch", "mosaic", "mixup", "freeze") if k in hp})
+        versions.append(item)
+    decisions = RevisionDecision.query.filter_by(family=ref.family).order_by(RevisionDecision.id.desc()).all()
+    return dict(family=ref.family, name=rows[-1].details["name"], versions=versions,
+                decisions=[dict(number=d.number, reason=d.reason, actor=d.actor, time=d.created.isoformat())
+                           for d in decisions])

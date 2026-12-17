@@ -2,6 +2,10 @@ import request from './request'
 
 // ---------------- AI 检测模型
 export const modelApi = {
+  versionOptions: () => request.get('/ai/model/version-options'),
+  versions: id => request.get(`/ai/model/${id}/versions`),
+  startVersions: (id, name) => request.post(`/ai/model/${id}/versions`, { name }),
+  recommend: (id, number, reason) => request.post(`/ai/model/${id}/versions/${number}/recommend`, { reason }),
   examples: () => request.get('/ai/model/workshop'),
   exampleImage: (id, part) => request.get(`/ai/model/${id}/workshop/${part}`, {responseType:'blob'}),
   list: (params) => request.get('/ai/model', { params }),

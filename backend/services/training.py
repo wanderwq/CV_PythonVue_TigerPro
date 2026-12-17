@@ -1796,9 +1796,12 @@ def run_training_worker(app, job_id):
             return
 
         from services.releases import job_inputs
+        from services import model_versions
 
         try:
             ds, parent_weight = job_inputs(job)
+            if not job.hyperparams_dict().get("projectId"):
+                parent_weight = model_versions.check_inputs(job) or parent_weight
         except Exception as exc:
             job.status = "failed"
             job.error_message = f"数据或基座版本校验失败: {exc}"
@@ -1993,6 +1996,7 @@ def run_training_worker(app, job_id):
                     out_dir.mkdir(parents=True, exist_ok=True)
                     out_pt = out_dir / "best.pt"
                     shutil.copy2(best_pt, out_pt)
+                    model_versions.record_output(job, out_pt)
                     job.output_weight_path = str(out_pt.relative_to(upload_root)).replace("\\", "/")
                     job.status = "done"
                     job.progress = 100
@@ -2154,6 +2158,14 @@ def deploy_to_ai_model(app, job, model_name, model_key, category, description=""
     from extensions import db
     from models import AiModel
 
+    from models.training import ModelRevision
+    from services.model_versions import digest
+
+    revision = ModelRevision.query.filter_by(job_id=job.id).with_for_update().first()
+    if revision and (revision.model_id or job.output_model_id):
+        raise ValueError("此版本已登记，请在模型管理查看版本历史")
+    if revision and (task != "object-detection" or library != "ultralytics"):
+        raise ValueError("请使用本系列的目标检测类型登记")
     if not job.output_weight_path:
         raise ValueError("训练任务尚无可用权重")
 
@@ -2171,6 +2183,9 @@ def deploy_to_ai_model(app, job, model_name, model_key, category, description=""
 
     if AiModel.query.filter_by(model_key=model_key).first():
         raise ValueError(f"模型标识 {model_key} 已存在")
+
+    if revision and revision.details.get("sha256") and digest(src) != revision.details["sha256"]:
+        raise ValueError("候选权重与历史记录不一致")
 
     dest_dir = Path(app.config["MODEL_FOLDER"]) / model_key
     try:
@@ -2199,6 +2214,9 @@ def deploy_to_ai_model(app, job, model_name, model_key, category, description=""
     from services import image_detection
     if image_detection.defaults_for(m) is not None:
         image_detection.save(upload_root, m, image_detection.load(upload_root, job))
+    if revision:
+        revision.model_id = m.id
+        revision.details = dict(revision.details, sha256=digest(dest))
     job.output_model_id = m.id
     db.session.commit()
     return m

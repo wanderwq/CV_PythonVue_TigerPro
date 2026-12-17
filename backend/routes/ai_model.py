@@ -16,7 +16,9 @@ from extensions import db
 from models import AiModel
 from security import permission_required
 from services.model_paths import resolve_managed_model_path
-from services import admin_jobs
+from services import admin_jobs, model_versions
+from models.training import ModelRevision, RevisionDecision
+from security import current_user
 from services import cpu_asr
 from services import image_detection, workshop
 
@@ -88,7 +90,72 @@ def list_models():
     col = col.desc() if order_dir == "desc" else col.asc()
     rows = (query.order_by(col)
             .offset((page - 1) * size).limit(size).all())
-    return jsonify(code=0, data={"rows": [m.to_dict() for m in rows], "total": total})
+    versions = model_versions.summaries(rows)
+    return jsonify(code=0, data={"rows": [dict(m.to_dict(), revision=versions.get(m.id)) for m in rows], "total": total})
+
+
+@ai_model_bp.get("/version-options")
+@permission_required("ai:model:query")
+@permission_required("ai:training:query")
+def version_options():
+    r = ModelRevision
+    rows = db.session.query(r.family, r.number, r.details, AiModel).outerjoin(
+        AiModel, AiModel.id == r.model_id).order_by(r.family, r.number)
+    groups = {}
+    for family, number, meta, model in rows:
+        if number == 1:
+            groups[family] = dict(family=family, name=meta["name"], bases=[])
+        groups[family]["nextNumber"] = number + 1
+        if model_versions.trainable(model):
+            groups[family]["bases"].insert(0, dict(number=number, name=model.model_name))
+    return jsonify(code=0, data=list(groups.values()))
+
+
+@ai_model_bp.get("/<int:mid>/versions")
+@permission_required("ai:model:query")
+@permission_required("ai:training:query")
+def list_versions(mid):
+    return jsonify(code=0, data=model_versions.history(AiModel.query.get_or_404(mid)))
+
+
+@ai_model_bp.post("/<int:mid>/versions")
+@permission_required("ai:model:edit")
+@permission_required("ai:model:query")
+@permission_required("ai:training:query")
+def start_versions(mid):
+    model = AiModel.query.filter_by(id=mid).with_for_update().first_or_404()
+    name = (request.get_json(silent=True) or {}).get("name")
+    try:
+        model_versions.initialize(model, name.strip() if isinstance(name, str) else "")
+    except ValueError as exc:
+        return jsonify(code=400, message=str(exc)), 400
+    db.session.commit()
+    return jsonify(code=0, message="已建立 V1 版本记录")
+
+
+@ai_model_bp.post("/<int:mid>/versions/<int:number>/recommend")
+@permission_required("ai:model:edit")
+@permission_required("ai:model:query")
+@permission_required("ai:training:query")
+def recommend_version(mid, number):
+    reason = (request.get_json(silent=True) or {}).get("reason")
+    if not isinstance(reason, str) or not 0 < len(reason.strip()) <= 300:
+        return jsonify(code=400, message="请填写 1 至 300 字的推荐理由"), 400
+    ref = ModelRevision.query.filter_by(model_id=mid).first_or_404()
+    rev = ModelRevision.query.filter_by(family=ref.family, number=number).first_or_404()
+    if not rev.model or rev.model.status != "0":
+        return jsonify(code=400, message="请选择已登记且启用的版本"), 400
+    try:
+        model_versions.verify(rev)
+    except ValueError as exc:
+        return jsonify(code=409, message=str(exc)), 409
+    db.session.add(RevisionDecision(family=ref.family, number=number, actor=current_user().id, reason=reason.strip()))
+    db.session.commit()
+    return jsonify(code=0, message="已更新推荐记录，应用绑定保持不变")
+
+
+def _protected():
+    return jsonify(code=409, message="权重已纳入版本管理，请保留原版并新建版本"), 409
 
 
 @ai_model_bp.get("/categories")
@@ -153,6 +220,8 @@ def upload_weight():
     base = secure_filename(os.path.splitext(file.filename)[0]) or "model"
     fname = f"{base}{ext}"
     abs_path = os.path.join(folder, fname)
+    if model_versions.protected_path(f"models/{sub}/{fname}"):
+        return _protected()
     file.save(abs_path)
     rel_path = f"models/{sub}/{fname}"
     return jsonify(code=0, message="上传成功", data={
@@ -197,6 +266,11 @@ def create_model():
 def update_model(mid):
     m = AiModel.query.get_or_404(mid)
     data = request.get_json(silent=True) or {}
+    if model_versions.tracked([mid]) and any(
+        k in data and data[k] != getattr(m, attr) for k, attr in
+        (("filePath", "file_path"), ("task", "task"), ("library", "library"), ("modelKey", "model_key"), ("version", "version"))
+    ):
+        return _protected()
     key = data.get("modelKey")
     if key and key != m.model_key and AiModel.query.filter_by(model_key=key).first():
         return jsonify(code=400, message="模型标识已存在"), 400
@@ -243,6 +317,8 @@ def _remove_weight_file(m):
 @permission_required("ai:model:remove")
 def delete_model(mid):
     m = AiModel.query.get_or_404(mid)
+    if model_versions.tracked([mid]) or model_versions.protected_path(m.file_path):
+        return _protected()
     _remove_weight_file(m)
     db.session.delete(m)
     db.session.commit()
@@ -257,6 +333,8 @@ def batch_delete():
     if not ids:
         return jsonify(code=400, message="未选择要删除的模型"), 400
     models = AiModel.query.filter(AiModel.id.in_(ids)).all()
+    if model_versions.tracked(ids) or any(model_versions.protected_path(m.file_path) for m in models):
+        return _protected()
     for m in models:
         _remove_weight_file(m)
         db.session.delete(m)
@@ -1166,6 +1244,8 @@ def fetch_weight(mid):
     m = AiModel.query.get_or_404(mid)
     lib = _detect_lib(m)
     sub = secure_filename(m.model_key or f"model{m.id}")
+    if model_versions.tracked([mid]) or model_versions.protected_path(f"models/{sub}"):
+        return _protected()
     folder = os.path.join(current_app.config["MODEL_FOLDER"], sub)
     try:
         if cpu_asr.get_spec(m.model_key, lib):

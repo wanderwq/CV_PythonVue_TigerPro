@@ -3,7 +3,7 @@
     <el-card shadow="never" class="search-card">
       <el-form :inline="true" :model="query">
         <el-form-item label="模型名称">
-          <el-input v-model="query.modelName" placeholder="模型名称" clearable @keyup.enter="load" />
+          <el-input v-model="query.modelName" placeholder="模型名称" clearable @keyup.enter="onSourceChange" />
         </el-form-item>
         <el-form-item label="分类">
           <el-select v-model="query.category" placeholder="全部分类" clearable style="width: 160px;">
@@ -24,7 +24,7 @@
           </el-select>
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" :icon="Search" @click="load">搜索</el-button>
+          <el-button type="primary" :icon="Search" @click="onSourceChange">搜索</el-button>
           <el-button :icon="Refresh" @click="reset">重置</el-button>
         </el-form-item>
       </el-form>
@@ -37,7 +37,7 @@
       </div>
 
       <el-table :data="rows" v-loading="loading" border stripe @selection-change="onSelect" @sort-change="onSort">
-        <el-table-column type="selection" width="48" />
+        <el-table-column type="selection" width="48" :selectable="row => !row.revision" />
         <el-table-column prop="id" label="ID" width="64" sortable="custom" />
         <el-table-column prop="modelName" label="模型名称" min-width="130" show-overflow-tooltip sortable="custom" />
         <el-table-column prop="category" label="分类" width="120" sortable="custom">
@@ -52,7 +52,15 @@
             <el-tag size="small" :type="taskTagType(row.task)">{{ taskLabel(row.task) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="version" label="版本" width="80" sortable="custom" />
+        <el-table-column label="调优版次" width="114">
+          <template #default="{ row }">
+            <el-button v-if="row.revision" v-permission="'ai:training:query'" type="primary" link @click="versions.open(row.id)">
+              V{{ row.revision.number }} · 共{{ row.revision.count }}版
+            </el-button>
+            <span v-else>—</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="version" label="原版本" width="98" sortable="custom" />
         <el-table-column prop="fileSize" label="权重文件" width="130" sortable="custom">
           <template #default="{ row }">
             <el-tag v-if="isRemoteModel(row)" type="info" effect="plain">{{ row.inferenceBackend === 'llama-cpu' ? 'CPU 服务' : '独立服务' }}</el-tag>
@@ -74,8 +82,9 @@
             <el-tag :type="row.status === '0' ? 'success' : 'info'">{{ row.status === "0" ? "启用" : "停用" }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="460" fixed="right">
+        <el-table-column label="操作" width="480" fixed="right">
           <template #default="{ row }">
+            <el-button v-if="row.revision || (row.task === 'object-detection' && /[.](pt|onnx)$/i.test(row.filePath))" v-permission="'ai:training:query'" link type="primary" @click="versions.open(row.id)">版本管理</el-button>
             <el-button v-permission="'ai:model:query'" link type="primary" :icon="InfoFilled" @click="openDetail(row)">详情</el-button>
             <el-button v-permission="'ai:model:query'" link type="success" :icon="VideoPlay" :disabled="!row.filePath && !isRemoteModel(row)" @click="openTest(row)">测试</el-button>
             <el-button v-if="canDownloadWeight(row)" v-permission="'ai:model:download'" link type="primary" :icon="Download" @click="downloadWeight(row)">下载</el-button>
@@ -90,7 +99,7 @@
             >{{ row.filePath ? "重新拉取" : "拉取权重" }}</el-button>
             <el-button v-if="canConvertRow(row)" v-permission="'ai:model:edit'" link type="warning" :icon="Switch" @click="openConvert(row)">转换</el-button>
             <el-button v-permission="'ai:model:edit'" link type="primary" :icon="Edit" @click="openEdit(row)">修改</el-button>
-            <el-button v-permission="'ai:model:remove'" link type="danger" :icon="Delete" @click="remove(row)">删除</el-button>
+            <el-button v-permission="'ai:model:remove'" link type="danger" :disabled="!!row.revision" :icon="Delete" @click="remove(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -124,6 +133,7 @@
       </div>
     </el-card>
 
+    <ModelVersions ref="versions" @change="load" @test="openTest" />
     <!-- 权重格式转换 -->
     <el-dialog v-model="convDialog" :title="`权重转换 · ${convModel.modelName}`" width="580px" @closed="stopConvTimer">
       <div v-loading="convInfoLoading">
@@ -244,10 +254,10 @@
           </el-select>
         </el-form-item>
         <el-form-item label="标识" prop="modelKey">
-          <el-input v-model="form.modelKey" placeholder="唯一标识，如：fire-smoke-detection" />
+          <el-input v-model="form.modelKey" :disabled="!!form.revision" placeholder="唯一标识，如：fire-smoke-detection" />
         </el-form-item>
         <el-form-item label="推理库" prop="library">
-          <el-select v-model="form.library" style="width: 100%" @change="onLibChange">
+          <el-select v-model="form.library" :disabled="!!form.revision" style="width: 100%" @change="onLibChange">
             <el-option label="Confucius4-R2T2（独立语音服务）" value="confucius-r2t2" />
             <el-option label="MOSS-Music GGUF（音乐理解 / 歌词）" value="moss-music-gguf" />
             <el-option label="sherpa-onnx ASR（Zipformer / Parakeet / Qwen3）" value="sherpa-onnx-asr" />
@@ -281,7 +291,7 @@
           </el-select>
         </el-form-item>
         <el-form-item label="任务类型" prop="task">
-          <el-select v-model="form.task" style="width: 100%" filterable>
+          <el-select v-model="form.task" :disabled="!!form.revision" style="width: 100%" filterable>
             <el-option label="目标检测 object-detection" value="object-detection" />
             <el-option label="实例分割 instance-segmentation" value="instance-segmentation" />
             <el-option label="交互分割 interactive-segmentation" value="interactive-segmentation" />
@@ -310,13 +320,14 @@
           </el-select>
         </el-form-item>
         <el-form-item label="版本">
-          <el-input v-model="form.version" placeholder="v1" />
+          <el-input v-model="form.version" :disabled="!!form.revision" placeholder="v1" />
         </el-form-item>
         <el-form-item label="模型来源">
           <el-input v-model="form.sourceUrl" placeholder="填写 kyeeai 或 HuggingFace 等模型来源链接" />
         </el-form-item>
         <el-form-item label="权重文件">
-          <el-upload :show-file-list="false" :before-upload="beforeUpload" :http-request="doUpload" accept=".pt,.pth,.onnx,.engine,.weights">
+          <div v-if="form.revision">原版权重已保护，请通过「版本管理」新建调优版本。</div>
+          <el-upload v-else :show-file-list="false" :before-upload="beforeUpload" :http-request="doUpload" accept=".pt,.pth,.onnx,.engine,.weights">
             <el-button :icon="UploadFilled" :loading="uploading">上传权重</el-button>
           </el-upload>
           <div v-if="form.filePath" class="file-hint">已上传：{{ form.filePath }}（{{ fmtSize(form.fileSize) }}）</div>
@@ -415,7 +426,8 @@
 
 <script setup>
 import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount } from "vue";
-import { useRouter } from "vue-router";
+import ModelVersions from "./ModelVersions.vue";
+import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Search, Refresh, Plus, Edit, Delete, UploadFilled, Download, VideoPlay, ZoomIn, Switch, InfoFilled } from "@element-plus/icons-vue";
 
@@ -426,6 +438,8 @@ import DetectionSettings from "../DetectionSettings.vue";
 import DetectionSummary from "../DetectionSummary.vue";
 
 const router = useRouter();
+const route = useRoute();
+const versions = ref();
 
 const loading = ref(false);
 const saving = ref(false);
@@ -473,6 +487,7 @@ const canFetchWeight = (row) => !isRemoteModel(row) && row.sourceUrl && row.hub 
 const dialog = ref(false);
 const formRef = ref();
 const emptyForm = () => ({
+  revision: null,
   id: null,
   modelName: "",
   category: "",
@@ -1056,6 +1071,7 @@ const runDetect = async (opt) => {
 const onTResize = () => tSync();
 
 onMounted(() => {
+  if (/^[1-9][0-9]*$/.test(route.query.versions)) versions.value.open(route.query.versions, route.query.number);
   load();
   loadCategories();
   loadTasks();

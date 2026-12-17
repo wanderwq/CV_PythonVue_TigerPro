@@ -39,7 +39,7 @@ def workspace(tmp_path, monkeypatch):
     import sys
 
     monkeypatch.setitem(sys.modules, "routes.projects", module)
-    for name in ("training", "pipeline"):
+    for name in ("training", "pipeline", "ai_model"):
         route_spec = importlib.util.spec_from_file_location(
             name + "_api", Path(__file__).parent / "routes" / (name + ".py")
         )
@@ -722,3 +722,71 @@ def test_training_scene_registration(workspace, category, suffix):
     assert model.file_path == "models/field-4/best" + suffix
     assert (root / model.file_path).read_bytes() == weight.read_bytes()
     assert client.post(url, json=payload).get_json()["code"] == 400
+
+
+def test_revision_lineage_and_weight_guards(workspace, monkeypatch):
+    from flask import current_app
+    from models import AiModel
+    from models.training import ModelRevision
+
+    client, folder, _ = workspace
+    root = folder.parents[2]
+    current_app.config["MODEL_FOLDER"] = str(root / "models")
+    current_app.config["MODEL_ALLOWED_EXT"] = {".pt"}
+    path = root / "models/test/best.pt"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"initial")
+    model = AiModel(model_name="test", model_key="test", file_path="models/test/best.pt", version="v11")
+    db.session.add(model)
+    db.session.commit()
+    url = f"/api/ai/model/{model.id}"
+    jobs = "/api/ai/training/jobs"
+    assert not client.get(url + "/versions").json["data"]["versions"]
+    assert client.post(url + "/versions", json={"name": "series"}).status_code == 200
+    assert client.post(url + "/versions", json={"name": "series"}).status_code == 400
+    data = dict(jobName="experiment", datasetId=1, revisionFamily=model.id, nextNumber=2,
+                parentNumber=1, baseModel="ignored", revisionNote="night")
+    assert client.post(jobs, json={**data, "parentNumber": 2}).status_code == 400
+    assert client.post(jobs, json=data).status_code == 200
+    assert client.post(jobs, json=data).status_code == 400
+    assert TrainingJob.query.count() == 1
+    job = TrainingJob.query.one()
+    assert job.base_model == model.file_path and job.status == "pending"
+    assert client.get(jobs).json["data"]["rows"][0]["revision"]["number"] == 2
+    assert client.get("/api/ai/model").json["data"]["rows"][0]["revision"]["count"] == 2
+    assert client.post(url + "/versions/2/recommend", json={"reason": "test"}).status_code == 400
+    assert client.delete(jobs + f"/{job.id}").status_code == 409
+    assert client.delete(url).status_code == 409
+    assert client.post("/api/ai/model/batch-delete", json={"ids": [model.id]}).status_code == 409
+    assert client.put(url, json={"filePath": "models/test/new.pt"}).status_code == 409
+    from io import BytesIO
+    assert client.post("/api/ai/model/upload", data={"file": (BytesIO(b"bad"), "best.pt"),
+                                                     "modelKey": "test"}).status_code == 409
+    assert path.read_bytes() == b"initial"
+    path.write_bytes(b"changed")
+    assert client.post(jobs + f"/{job.id}/start").status_code == 400
+    assert client.post(url + "/versions/1/recommend", json={"reason": "test"}).status_code == 409
+    path.write_bytes(b"initial")
+    output = root / "training/weights/test.pt"
+    output.parent.mkdir(parents=True)
+    output.write_bytes(b"best")
+    job.output_weight_path = str(output.relative_to(root))
+    job.status = "done"
+    db.session.commit()
+    deploy = jobs + f"/{job.id}/deploy"
+    assert client.post(deploy, json={"modelKey": "test2"}).status_code == 200
+    assert client.post(deploy, json={"modelKey": "duplicate"}).status_code == 400
+    url2 = f"/api/ai/model/{job.output_model_id}/versions"
+    for n in (2, 1):
+        assert client.post(url2 + f"/{n}/recommend", json={"reason": "test"}).status_code == 200
+    assert client.post(jobs, json={**data, "parentNumber": None, "nextNumber": 3, "baseModel": "yolo11s.pt"}).status_code == 200
+    history = client.get(url2).json["data"]
+    assert [v["parent"] for v in history["versions"]] == [None, 1, None]
+    assert history["versions"][1]["dataset"]["classes"] == ["ship"]
+    assert [x["number"] for x in history["decisions"]] == [1, 2]
+    assert ModelRevision.query.count() == 3
+    options = client.get("/api/ai/model/version-options").json["data"]
+    assert options[0]["nextNumber"] == 4 and [v["number"] for v in options[0]["bases"]] == [2, 1]
+    monkeypatch.setattr("security.has_perm", lambda user, perm: perm != "ai:training:query")
+    assert client.get(url2).status_code == 403
+    assert client.post(jobs, json={**data, "nextNumber": 4}).status_code == 403

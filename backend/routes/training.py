@@ -50,7 +50,9 @@ from services.dataset_annotation import (
 )
 from services.dataset_quality import analyze_dataset_quality
 from services.dataset_convert import get_convert_types, run_convert
-from services import admin_jobs
+from services import admin_jobs, model_versions
+from models.training import ModelRevision
+import security
 
 training_bp = Blueprint("training", __name__, url_prefix="/api/ai/training")
 
@@ -931,7 +933,10 @@ def list_jobs():
         q = q.filter(TrainingJob.status == status)
     total = q.count()
     rows = q.order_by(TrainingJob.id.desc()).offset((page - 1) * size).limit(size).all()
-    return jsonify(code=0, data={"rows": [r.to_dict() for r in rows], "total": total})
+    refs = db.session.query(ModelRevision.job_id, ModelRevision.family, ModelRevision.number).filter(
+        ModelRevision.job_id.in_([r.id for r in rows]))
+    revisions = {jid: dict(family=f, number=n) for jid, f, n in refs}
+    return jsonify(code=0, data={"rows": [dict(r.to_dict(), revision=revisions.get(r.id)) for r in rows], "total": total})
 
 
 @training_bp.get("/jobs/<int:jid>")
@@ -1011,6 +1016,15 @@ def create_job():
     db.session.add(job)
     db.session.flush()
     job.run_name = f"train_{job.id}"
+    if "revisionFamily" in data:
+        if not all(security.has_perm(security.current_user(), perm) for perm in ("ai:model:query", "ai:training:query")):
+            db.session.rollback()
+            return jsonify(code=403, message="没有模型版本访问权限"), 403
+        try:
+            model_versions.add_candidate(job, data)
+        except ValueError as exc:
+            db.session.rollback()
+            return jsonify(code=400, message=str(exc)), 400
     db.session.commit()
     return jsonify(code=0, message="创建成功", data=job.to_dict())
 
@@ -1025,6 +1039,7 @@ def resume_job(jid):
     if active and active["status"] in ("queued", "running"):
         return jsonify(code=409, message="原训练进程尚未退出，请稍后再试"), 409
     try:
+        model_versions.check_inputs(job)
         dataset, _ = job_inputs(job)
     except (ValueError, OSError) as exc:
         return jsonify(code=400, message=str(exc)), 400
@@ -1064,6 +1079,7 @@ def start_job(jid):
     if job.status == "done":
         return jsonify(code=400, message="任务已完成，请新建任务"), 400
     try:
+        model_versions.check_inputs(job)
         dataset, _ = job_inputs(job)
     except (ValueError, OSError) as exc:
         return jsonify(code=400, message=str(exc)), 400
@@ -1144,6 +1160,8 @@ def cancel_job(jid):
 @permission_required("ai:training:remove")
 def delete_job(jid):
     job = TrainingJob.query.get_or_404(jid)
+    if ModelRevision.query.filter_by(job_id=jid).first():
+        return jsonify(code=409, message="该任务已纳入模型版本历史，不能删除"), 409
     if job.status in ("running", "cancelling"):
         return jsonify(code=400, message="请先取消运行中的任务"), 400
     validation = admin_jobs.state(job.validation_job_id) if job.validation_job_id else None
@@ -1274,7 +1292,7 @@ def deploy_job(jid):
 
     body 可选 forBadminton=true：自动填写羽毛球分析可用的 category/task/modelKey。
     """
-    job = TrainingJob.query.get_or_404(jid)
+    job = TrainingJob.query.filter_by(id=jid).with_for_update().first_or_404()
     if job.status != "done":
         return jsonify(code=400, message="仅已完成的训练任务可部署"), 400
     data = request.get_json(silent=True) or {}
