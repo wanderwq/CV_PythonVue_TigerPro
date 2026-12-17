@@ -87,6 +87,7 @@
         <div class="tiles" :style="style">
           <template v-for="(cell, i) in cells" :key="i">
             <WallTile
+              ref="tiles"
               v-if="zoom === null || zoom === i"
               :cell="cell"
               :index="i"
@@ -144,7 +145,7 @@
         </div>
       </div>
     </div>
-    <StreamDiagnostics ref="diagnostics" @closed="diagnosing = false" />
+    <StreamDiagnostics ref="diagnostics" :playback="playback" @closed="diagnosing = false" />
     <el-dialog v-model="saving" title="保存监控方案" width="min(450px,94vw)" append-to-body>
       <el-form label-position="top">
         <el-form-item label="方案名称"><el-input v-model="draft.name" maxlength="64" /></el-form-item>
@@ -195,6 +196,8 @@ const config = ref(fresh()),
   selected = ref(0),
   zoom = ref(null),
   focus = ref(false)
+const tiles = ref([])
+const playback = () => tiles.value.map((tile) => tile.playback()).filter(Boolean)
 const solo = ref(-1)
 const wall = ref(),
   diagnostics = ref(),

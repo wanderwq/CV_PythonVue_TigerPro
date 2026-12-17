@@ -3,7 +3,7 @@
     v-model="visible"
     title="流媒体诊断"
     append-to-body
-    width="min(1150px, 96vw)"
+    width="min(1360px, 96vw)"
     @close="stop"
     @closed="$emit('closed')"
   >
@@ -14,7 +14,18 @@
       <el-button v-else type="primary" :disabled="!rows.length" @click="probe(rows)">检测当前列表</el-button>
     </div>
     <el-table :data="rows" max-height="460" stripe>
-      <el-table-column prop="name" label="机位" min-width="130" />
+      <el-table-column label="机位 / 来源" min-width="132">
+        <template #default="{ row }">
+          <b>{{ row.name }}</b>
+          <div>{{ row.type?.toUpperCase() }} · {{ row.status === '0' ? '启用' : '停用' }}</div>
+        </template>
+      </el-table-column>
+      <el-table-column label="取样 / 最近帧" min-width="122">
+        <template #default="{ row }">
+          {{ row.checked }}
+          <div>{{ row.lastFrame ? clock(row.lastFrame * 1000) : '未知' }}</div>
+        </template>
+      </el-table-column>
       <el-table-column label="原画面" min-width="105">
         <template #default="{ row }">{{ checking.has(row.id) ? '检测中…' : row.state }}</template>
       </el-table-column>
@@ -25,6 +36,14 @@
         <template #default="{ row }"
           >{{ row.fps ?? '—' }} / {{ row.clients ?? 0 }} / {{ row.retries ?? 0 }}</template
         >
+      </el-table-column>
+      <el-table-column v-if="playback" label="本页播放 / 首帧" min-width="160">
+        <template #default="{ row }">
+          <div v-for="slot in playing(row.id)" :key="slot.index">
+            #{{ slot.index }} {{ slot.overlay ? '叠加' : '原图' }} · {{ slot.state }} {{ ms(slot.firstMs) }}
+          </div>
+          <span v-if="!playing(row.id).length">未在本页播放</span>
+        </template>
       </el-table-column>
       <el-table-column label="识别叠加" min-width="165">
         <template #default="{ row }">
@@ -46,7 +65,10 @@
       </el-table-column>
     </el-table>
     <p>
-      首帧为本次订阅等待时间，已有拉流时可复用最近帧。帧龄为服务器收到最新画面至取样时的间隔，两者均不代表端到端延迟。未订阅的机位需主动检测。
+      服务端首帧为本次检测的等待时间，已有拉流时可复用最近帧。帧龄为服务器收到最新画面至取样时的间隔。未订阅的机位需主动检测。
+      <template v-if="playback"
+        >本页首帧从格位开始加载计至浏览器首次解码完成，不代表摄像头到屏幕的端到端延迟。</template
+      >
     </p>
   </el-dialog>
 </template>
@@ -54,6 +76,10 @@
 import { ref, onBeforeUnmount } from 'vue'
 import { cameraApi } from '../../../api/camera'
 defineEmits(['closed'])
+const props = defineProps({ playback: Function })
+const clock = (t) => new Date(t).toLocaleTimeString('zh-CN', { hour12: false })
+const sample = () => ({ checked: clock(Date.now()) })
+const playing = (id) => (props.playback?.() || []).filter((item) => item.id === id)
 const visible = ref(false),
   rows = ref([]),
   checking = ref(new Set()),
@@ -75,7 +101,7 @@ async function load() {
   if (epoch !== generation) return
   rows.value = data.cameras
     .filter((c) => !selected.length || selected.includes(c.id))
-    .map((c) => ({ ...c, tasks: data.tasks.filter((t) => t.cameraId === c.id) }))
+    .map((c) => ({ ...c, ...sample(), tasks: data.tasks.filter((t) => t.cameraId === c.id) }))
 }
 async function open(ids = []) {
   selected = [...ids]
@@ -100,7 +126,12 @@ async function probe(list) {
       checking.value.add(row.id)
       try {
         const { data } = await cameraApi.probe(row.id, signal)
-        Object.assign(row, { firstMs: null, ageMs: null, fps: null, fault: null }, data)
+        Object.assign(
+          row,
+          { firstMs: null, ageMs: null, lastFrame: null, fps: null, fault: null },
+          sample(),
+          data,
+        )
       } catch {
         if (!signal.aborted) Object.assign(row, { state: '检测失败', fault: '检查连接与权限' })
       } finally {

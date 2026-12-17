@@ -49,6 +49,7 @@ const media = ref(),
   url = ref(''),
   state = ref(''),
   started = ref(0)
+const firstMs = ref(null)
 let timeout,
   retries = 0
 const clock = (t) => (t ? new Date(t * 1000).toLocaleTimeString() : '等待更新')
@@ -74,6 +75,18 @@ const hint = computed(() => {
     return props.camera.fault || '视频停滞'
   return state.value
 })
+function playback() {
+  if (!props.cell || !props.camera) return null
+  return {
+    id: props.camera.id,
+    index: props.index + 1,
+    state: hint.value || (firstMs.value == null ? '等待首帧' : '已解码'),
+    firstMs: firstMs.value,
+    overlay: !!props.cell.overlay,
+  }
+}
+defineExpose({ playback })
+
 function disconnect() {
   clearTimeout(timeout)
   // Removing an MJPEG image from the DOM alone can leave its HTTP request open in Chromium.
@@ -83,6 +96,7 @@ function connect() {
   disconnect()
   url.value = ''
   started.value = Date.now()
+  firstMs.value = null
   state.value = ''
   if (blocked.value || !props.cell || props.grid) return
   const { id, overlay } = props.cell
@@ -96,6 +110,7 @@ function connect() {
   timeout = setTimeout(failed, 14000)
 }
 function loaded() {
+  if (firstMs.value == null) firstMs.value = Date.now() - started.value
   clearTimeout(timeout)
   retries = 0
   state.value = ''
