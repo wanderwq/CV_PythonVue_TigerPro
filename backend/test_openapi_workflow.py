@@ -152,3 +152,22 @@ def test_catalog_mapping(transport, monkeypatch):
     monkeypatch.setattr(client.Client, "call", lambda self, path: (catalog, None))
     report = ai_platform.run("workflow", {"action": "access"})
     assert report["unavailable"] == []
+
+
+def test_workbuddy_preset_covers_skill_without_wildcards(transport, monkeypatch):
+    import ai_platform
+    import client
+    import json
+    from services.openapi_catalog import all_scopes, app_allows_endpoint, build_catalog
+
+    preset = Path(__file__).parents[1] / "frontend/frontend_admin/src/views/system/openApp/workbuddyScopes.json"
+    scopes = [s for group in json.loads(preset.read_text()).values() for s in group]
+    assert len(scopes) == len(set(scopes)) == 12
+    assert set(scopes) <= set(all_scopes())
+    assert all("*" not in s and not s.startswith("domain:") for s in scopes)
+    assert {"vision:detect", "vision:ocr", "jobs:read", "water:read", "ai:model:list"} <= set(scopes)
+    endpoints = [dict(e, granted=app_allows_endpoint(scopes, e)) for e in build_catalog() if e["bridgeable"]]
+    catalog = {"domains": [{"endpoints": endpoints}], "scopes": scopes}
+    monkeypatch.setattr(client.Client, "call", lambda self, path: (catalog, None))
+    report = ai_platform.run("workflow", {"action": "access"})
+    assert not report["missing"] and not report["unavailable"]

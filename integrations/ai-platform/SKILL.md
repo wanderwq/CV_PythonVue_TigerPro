@@ -11,14 +11,14 @@ description: 调用大小模型协同平台 Open API，支持项目和数据集�
 
 1. 运行 `python3 "$CLI" health` 查看连通性，这一步无需密钥。
 2. 运行 `python3 "$CLI" capabilities` 确认授权。若未配置，请用户在自己的终端运行 `python3 "$CLI" setup`，Mac 也可双击技能目录内的 `scripts/setup.command`。不要在对话中索取密钥或展示本机凭据文件。
-3. 凭据由用户在平台「系统管理 → 开放平台 → 开放平台 → 自定义新建」取得。按需勾选 `ai:model:list`、`vision:detect`、`jobs:read`、`vision:ocr`、`water:read`。可以留空归属域，避免自动选入整域权限。若配置了 `AI_PLATFORM_APP_ID` 和 `AI_PLATFORM_API_KEY` 环境变量，脚本优先使用这两项。
+3. 建议用户进入「系统管理 → 开放平台」，点击「一键生成 WorkBuddy 配置」，核对权限后确认生成。只在本机配置 App ID 和 API Key。已有 workbuddy_v2 时请先核对原应用，按需在「详情」签发新密钥。若配置了 `AI_PLATFORM_APP_ID` 和 `AI_PLATFORM_API_KEY` 环境变量，脚本优先使用这两项。
 4. 如需接入其他 MCP 桌面工具，解压并保留此目录，运行 `python3 "$CLI" mcp-config` 获取本机可用的 JSON。只合并其中的 `ai-platform` 项。移动目录后需重新生成。
 
 ## 数据上传到应用创建
 
 使用 `python3 "$CLI" actions` 查看每个操作的必填、可选参数和确认要求。使用 `python3 "$CLI" workflow --action 操作名 --params 'JSON对象'` 调用。MCP 分别对应 `platform_actions` 和 `platform_workflow`，传入 action、params 和可选的 confirm。命令行 JSON 用参数数组传递，勿拼接未经转义的文本。
 
-先用 `workflow --action access` 查看接口目录中的缺失权限。项目流程按需配置 `ai:training:list`、`ai:training:query`、`ai:training:add`、`ai:training:edit`、`ai:pipeline:list`、`ai:pipeline:query`、`ai:pipeline:edit`、`ai:model:list`、`ai:model:query`。普通模型建立系列和推荐版本另需 `ai:model:edit`。接口权限仍受平台桥接账号和项目成员范围约束，只操作当前可见的项目。遇到 403 说明缺少的授权，勿切换管理员身份。旧版凭据可继续使用，用户在平台更新原应用授权即可。
+先用 `workflow --action access` 查看接口目录中的缺失权限。项目流程按需配置 `ai:training:list`、`ai:training:query`、`ai:training:add`、`ai:training:edit`、`ai:pipeline:list`、`ai:pipeline:query`、`ai:pipeline:edit`、`ai:model:list`、`vision:detect`、`vision:ocr`、`water:read`、`jobs:read`。当前平台的编排编辑权限也允许通过其他接口启动、发布和删除应用，请仅交给可信工具。接口权限仍受平台桥接账号和项目成员范围约束，只操作当前可见的项目。遇到 403 说明缺少的授权，勿切换管理员身份。旧版凭据可继续使用，用户在平台更新原应用授权即可。
 
 每次写入都需要用户已授权该操作，才可添加 `--confirm` 或传 `confirm: true`。用户只要求上传、准备标注或创建任务时，到指定步骤就停止。未明确同意时不要覆盖已有标注、固化版本、启动或取消训练、提交评估结论。超时先按名称与 ID 检查状态。记录并返回平台的实际编号。以下数字仅作格式示例。
 

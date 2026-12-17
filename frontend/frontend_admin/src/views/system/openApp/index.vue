@@ -1,11 +1,14 @@
 <template>
   <div>
     <el-card shadow="never" class="search-card">
-      <div v-if="catalogStats" class="stats-line">
-        全量目录：{{ catalogStats.endpointCount }} 接口 ·
-        可桥接 {{ catalogStats.bridgeableCount }} ·
-        {{ catalogStats.domainCount }} 个 Blueprint 域 ·
-        对外 <code>/openapi/v1/x/…</code>
+      <div class="access-bar">
+        <div v-if="catalogStats" class="stats-line">
+          全量目录：{{ catalogStats.endpointCount }} 接口 ·
+          可桥接 {{ catalogStats.bridgeableCount }} ·
+          {{ catalogStats.domainCount }} 个 Blueprint 域 ·
+          对外 <code>/openapi/v1/x/…</code>
+        </div>
+        <WorkBuddyAccess :available="scopeOptions" @show-apps="showWorkBuddy" />
       </div>
     </el-card>
 
@@ -208,6 +211,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, Refresh, Plus } from '@element-plus/icons-vue'
 import * as echarts from 'echarts'
 import { openAppApi } from '../../../api/system'
+import WorkBuddyAccess from './WorkBuddyAccess.vue'
 
 const activeTab = ref('domains')
 const loading = ref(false)
@@ -266,6 +270,12 @@ const reset = () => {
   query.domainId = ''
   query.category = ''
   query.pageNum = 1
+  load()
+}
+
+const showWorkBuddy = () => {
+  activeTab.value = 'apps'
+  Object.assign(query, { name: 'WorkBuddy', category: '', domainId: '', pageNum: 1 })
   load()
 }
 
@@ -434,6 +444,7 @@ onMounted(async () => {
 
 <style scoped>
 .search-card { margin-bottom: 12px; }
+.access-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .stats-line { color: #606266; font-size: 13px; }
 .stats-line code, .dc-meta code { background: #f5f7fa; padding: 1px 6px; border-radius: 3px; }
 .mb { margin-bottom: 12px; }

@@ -1,0 +1,5 @@
+{
+  "数据与训练": ["ai:training:list", "ai:training:query", "ai:training:add", "ai:training:edit"],
+  "模型与推理": ["ai:model:list", "vision:detect", "vision:ocr", "water:read", "jobs:read"],
+  "应用与编排": ["ai:pipeline:list", "ai:pipeline:query", "ai:pipeline:edit"]
+}
