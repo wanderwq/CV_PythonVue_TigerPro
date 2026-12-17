@@ -18,7 +18,7 @@ from models.ai_model import AiModel
 from models.project import Activity, Grant, Project, Release
 from models.training import TrainingDataset, TrainingJob
 from security import current_user, has_perm, permission_required
-from services import releases as rel
+from services import releases as rel, asset_access as access
 from services.organization_auth import current_context
 from services.training import normalize_train_hyperparams, test_predict
 
@@ -43,6 +43,8 @@ def project_for(pid, owner=False):
     p = db.session.get(Project, int(pid))
     if not p or (not user.is_admin and user.id != p.owner and (owner or user.id not in p.members)):
         raise Forbidden("无项目权限")
+    if owner and access.bridge_owner():
+        access.require_owner(p)
     org = current_context(user)
     if p.org != org and not (user.is_admin and org is None):
         raise Forbidden("请切换项目所属组织")
@@ -63,7 +65,8 @@ def project_detail(p):
         members=p.members,
         owner=p.owner,
         org=p.org,
-        manage=current_user().is_admin or p.owner == current_user().id,
+        manage=(p.owner_ref == access.bridge_owner() if access.bridge_owner()
+                else current_user().is_admin or p.owner == current_user().id),
     )
 
 
@@ -86,7 +89,7 @@ def create():
     name = str(request.json.get("name") or "").strip()
     if not name or len(name) > 100:
         raise ValueError("项目名称须在 1 到 100 字之间")
-    p = Project(name=name, owner=u.id, org=current_context(u))
+    p = Project(owner_ref=access.actor(), name=name, owner=u.id, org=current_context(u))
     db.session.add(p)
     db.session.commit()
     return ok(project_detail(p))
@@ -175,6 +178,7 @@ def freeze(pid):
     project_for(pid, True)
     d = request.json
     ds = TrainingDataset.query.get_or_404(int(d["datasetId"]))
+    access.require_owner(ds)
     marker = Path(current_app.config["UPLOAD_FOLDER"]) / "datasets" / str(ds.id) / ".project"
     if marker.exists() and int(marker.read_text()) != pid:
         raise Forbidden("草稿属于其他项目")
@@ -217,7 +221,7 @@ def fork(pid, aid):
             pid, current_user().id, path, a.family + " 副本", None, dict(a.info, origin=aid), aid
         )
         return ok(dict(asset=item.id))
-    ds = TrainingDataset(name=f"{a.family} · v{a.version} 派生草稿", format="yolo_flat", status="draft")
+    ds = TrainingDataset(owner_ref=access.actor(), name=f"{a.family} · v{a.version} 派生草稿", format="yolo_flat", status="draft")
     ds.set_class_list(a.info["classes"])
     db.session.add(ds)
     db.session.flush()
@@ -247,7 +251,7 @@ def fork(pid, aid):
 @project_bp.post("/<int:pid>/jobs")
 @permission_required("ai:training:add")
 def plan_job(pid):
-    project_for(pid)
+    project_for(pid, owner=bool(access.bridge_owner()))
     d = request.json
     a = rel.require(pid, d["snapshotId"], kind="data")
     base = d.get("baseModel", "yolo11s.pt")
@@ -264,6 +268,7 @@ def plan_job(pid):
         hp.update(parentModelId=parent.id, parentDigest=parent.digest)
         base = f"{parent.family} v{parent.version}"
     job = TrainingJob(
+        owner_ref=access.actor(),
         job_name=(d.get("jobName") or a.family)[:128],
         base_model=base,
         status="pending",
@@ -285,6 +290,7 @@ def register(pid):
     parent = None
     if d.get("jobId"):
         job = TrainingJob.query.get_or_404(int(d["jobId"]))
+        access.require_owner(job)
         hp = job.hyperparams_dict()
         if hp.get("projectId", pid) != pid:
             raise Forbidden("任务不属于此项目")
@@ -309,6 +315,7 @@ def register(pid):
         from routes.ai_model import _resolve_detect_runtime
 
         m = AiModel.query.get_or_404(int(d["modelId"]))
+        access.require_owner(m)
         if (
             m.task
             not in {
@@ -573,6 +580,7 @@ def feedback(pid):
     if not s or not s.running or not s.original_jpeg:
         raise ValueError("请先确认预览中有可用画面")
     did = int(d["datasetId"])
+    access.require_owner(TrainingDataset.query.get_or_404(did))
     folder = Path(current_app.config["UPLOAD_FOLDER"]) / "datasets" / str(did)
     if (
         not (folder / ".parent.json").is_file()

@@ -16,6 +16,7 @@ class AiModel(db.Model):
     __tablename__ = "ai_model"
 
     id = db.Column(db.Integer, primary_key=True)
+    owner_ref = db.Column(db.String(80), nullable=True)
     model_name = db.Column(db.String(128), nullable=False)        # 模型名称
     category = db.Column(db.String(64), index=True)               # 模型分类
     model_key = db.Column(db.String(64), unique=True, index=True) # 唯一标识
@@ -47,9 +48,11 @@ class AiModel(db.Model):
         return "other"
 
     def to_dict(self):
+        from services.asset_access import own_flags
         lib = (self.library or "").lower()
         result = {
             "id": self.id,
+            **own_flags(self),
             "modelName": self.model_name,
             "category": self.category,
             "modelKey": self.model_key,

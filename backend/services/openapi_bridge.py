@@ -1,7 +1,8 @@
 """Open API → 控制台 /api/* 桥接（AppKey + Scope 后以服务账号 JWT 内调）。"""
 from __future__ import annotations
 
-from flask import Response, current_app, request
+from flask import Response, current_app, g, request
+from services.asset_access import ENV_OWNER, key_owner
 from flask_jwt_extended import create_access_token
 
 from models import User
@@ -11,7 +12,7 @@ from security_open import (
     open_error,
     require_open_scope,
 )
-from services.openapi_catalog import app_allows_endpoint, resolve_api_endpoint
+from services.openapi_catalog import OWN_SCOPES, app_allows_endpoint, resolve_api_endpoint
 from services import metrics_registry as metrics
 
 BRIDGE_USER = "openapi_bridge"
@@ -60,13 +61,16 @@ def handle_bridge(subpath: str):
     app = current_open_app()
     owned = app.scope_list() if app else []
     if not app_allows_endpoint(owned, endpoint):
-        need = endpoint.get("scope") or f"domain:{endpoint.get('domain')}"
+        need = OWN_SCOPES.get((method, endpoint["path"])) or endpoint.get("scope") or f"domain:{endpoint.get('domain')}"
         return open_error(
             403, 403,
-            f"缺少能力授权：需要 {need} 或 domain:{endpoint.get('domain')} 或 *:*:*",
+            f"缺少能力授权：需要 {need}",
             "forbidden",
         )
 
+    key = g.get("open_api_key")
+    if not key or key.app_pk != app.id:
+        return open_error(403, 403, "缺少接入密钥身份", "forbidden")
     token = _service_token()
     if not token:
         return open_error(503, 503, "桥接服务账号 openapi_bridge 未就绪，请重启后端以写入种子", "unavailable")
@@ -82,6 +86,7 @@ def handle_bridge(subpath: str):
             method=method,
             data=body,
             headers=headers,
+            environ_overrides={ENV_OWNER: key_owner(key)},
             query_string=request.query_string.decode("latin-1"),
         )
     except Exception as e:  # noqa: BLE001
@@ -135,6 +140,7 @@ def register_bridge_routes(bp):
                         "method", "path", "openPath", "scope", "summary", "bridgeable"
                     )},
                     "granted": app_allows_endpoint(owned, e),
+                    "ownScope": OWN_SCOPES.get((e["method"], e["path"])),
                 })
             domains.append({
                 "id": d["id"],

@@ -144,7 +144,7 @@ def dispatch(msg):
         versions = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
         v = params.get("protocolVersion")
         result = {"protocolVersion": v if v in versions else versions[0],
-                  "serverInfo": {"name": "ai-platform", "version": "2.0.0"}, "capabilities": {"tools": {}}}
+                  "serverInfo": {"name": "ai-platform", "version": "2.1.0"}, "capabilities": {"tools": {}}}
     elif method == "ping":
         result = {}
     elif method == "tools/list":

@@ -178,6 +178,8 @@
           <h4>API Keys</h4>
           <el-button size="small" type="primary" @click="issueKey">签发密钥</el-button>
         </div>
+        <el-alert v-if="detail.appId === 'workbuddy_v2'" type="info" :closable="false" class="mb"
+                  title="请为每人单独签发密钥。停用或删除后，新密钥不能修改原密钥的数据集和模型。" />
         <el-alert v-if="newKeyPlain" type="warning" :closable="false" class="mb" :title="`请保存明文 Key：${newKeyPlain}`" />
         <el-table :data="detail.keys || []" size="small" border>
           <el-table-column prop="name" label="名称" />

@@ -9,6 +9,7 @@ class TrainingDataset(db.Model):
     __tablename__ = "training_dataset"
 
     id = db.Column(db.Integer, primary_key=True)
+    owner_ref = db.Column(db.String(80), nullable=True)
     name = db.Column(db.String(128), nullable=False)
     format = db.Column(db.String(24), default="auto")         # auto/voc/voc_standard/yolo/yolo_flat/import
     source_path = db.Column(db.String(500))                   # import 格式：本地数据集绝对路径
@@ -35,8 +36,10 @@ class TrainingDataset(db.Model):
         self.class_names = json.dumps(names or [], ensure_ascii=False)
 
     def to_dict(self):
+        from services.asset_access import own_flags
         return {
             "id": self.id,
+            **own_flags(self),
             "name": self.name,
             "format": self.format,
             "sourcePath": self.source_path,
@@ -57,6 +60,7 @@ class TrainingJob(db.Model):
     __tablename__ = "training_job"
 
     id = db.Column(db.Integer, primary_key=True)
+    owner_ref = db.Column(db.String(80), nullable=True)
     job_name = db.Column(db.String(128), nullable=False)
     status = db.Column(db.String(16), default="pending")       # pending/running/cancelling/done/failed/cancelled
     framework = db.Column(db.String(32), default="ultralytics")

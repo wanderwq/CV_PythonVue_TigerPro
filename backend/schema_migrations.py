@@ -18,6 +18,10 @@ def migrate_schema(db):
                 for ddl in additions:
                     connection.execute(text(f"ALTER TABLE {table} {ddl}"))
 
+    # Unknown historical owners stay NULL. Do not infer them from the shared bridge account.
+    for table in ("ai_model", "training_dataset", "training_job", "ai_project"):
+        add_columns(table, [("owner_ref", "ADD COLUMN owner_ref VARCHAR(80) NULL")])
+
     add_columns("sys_org_type", [("archived", "ADD COLUMN archived BOOLEAN NOT NULL DEFAULT 0")])
     add_columns("sys_dept", [("org_type", "ADD COLUMN org_type VARCHAR(16) NOT NULL DEFAULT 'ADMIN'")])
     add_columns("sys_role", [("business_domain", "ADD COLUMN business_domain VARCHAR(16) NOT NULL DEFAULT 'SYSTEM'")])

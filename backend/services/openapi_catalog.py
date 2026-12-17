@@ -65,6 +65,13 @@ LEGACY_SCOPE_ALIASES = {
     "jobs:read": "ai:model:query",
 }
 
+# Narrow per-route alternatives. Never expand these to an entire admin permission.
+OWN_SCOPES = {
+    ("DELETE", "/api/ai/training/datasets/<int:did>"): "skill:dataset:delete",
+    ("PUT", "/api/ai/model/<int:mid>"): "skill:model:edit",
+    ("DELETE", "/api/ai/model/<int:mid>"): "skill:model:delete",
+}
+
 # 禁止桥接（仅控制台）：避免递归 / 密钥管理面外泄
 NON_BRIDGEABLE_PREFIXES = (
     # Service-account JWTs have no human membership context and must never
@@ -327,7 +334,7 @@ def scopes_for_all_bridgeable_domains() -> list[str]:
 
 def all_scopes() -> list[str]:
     """管理端可选 Scope：域级 + 细粒度 + 旧别名 + 超管通配。"""
-    scopes = {"*:*:*", "*"}
+    scopes = {"*:*:*", "*", *OWN_SCOPES.values()}
     for d in list_domains():
         scopes.add(d["domainScope"])
         for s in d["scopes"]:
@@ -388,6 +395,9 @@ def expand_owned_scopes(owned: list[str]) -> set[str]:
 
 def app_allows_endpoint(owned_scopes: list[str], endpoint: dict) -> bool:
     owned = expand_owned_scopes(owned_scopes)
+    specific = OWN_SCOPES.get((endpoint.get("method"), endpoint.get("path")))
+    if specific and specific in owned:
+        return True
     if "*" in owned or "*:*:*" in owned:
         return True
     domain = endpoint.get("domain")

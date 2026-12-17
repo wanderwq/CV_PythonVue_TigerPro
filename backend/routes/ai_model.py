@@ -16,7 +16,8 @@ from extensions import db
 from models import AiModel
 from security import permission_required
 from services.model_paths import resolve_managed_model_path
-from services import admin_jobs, model_versions
+from services import admin_jobs, model_versions, asset_access as access
+from werkzeug.exceptions import Forbidden
 from models.training import ModelRevision, RevisionDecision
 from security import current_user
 from services import cpu_asr
@@ -124,6 +125,7 @@ def list_versions(mid):
 @permission_required("ai:training:query")
 def start_versions(mid):
     model = AiModel.query.filter_by(id=mid).with_for_update().first_or_404()
+    access.require_owner(model)
     name = (request.get_json(silent=True) or {}).get("name")
     try:
         model_versions.initialize(model, name.strip() if isinstance(name, str) else "")
@@ -141,10 +143,12 @@ def recommend_version(mid, number):
     reason = (request.get_json(silent=True) or {}).get("reason")
     if not isinstance(reason, str) or not 0 < len(reason.strip()) <= 300:
         return jsonify(code=400, message="请填写 1 至 300 字的推荐理由"), 400
+    access.require_owner(AiModel.query.get_or_404(mid))
     ref = ModelRevision.query.filter_by(model_id=mid).first_or_404()
     rev = ModelRevision.query.filter_by(family=ref.family, number=number).first_or_404()
     if not rev.model or rev.model.status != "0":
         return jsonify(code=400, message="请选择已登记且启用的版本"), 400
+    access.require_owner(rev.model)
     try:
         model_versions.verify(rev)
     except ValueError as exc:
@@ -215,6 +219,8 @@ def upload_weight():
     # 以模型标识作为子文件夹名；新增时可能还没标识，回退到临时名
     key = (request.form.get("modelKey") or "").strip()
     sub = secure_filename(key) or f"_unkeyed_{int(time.time())}"
+    if access.restricted():
+        sub = access.new_model_folder(access.actor())
     folder = os.path.join(current_app.config["MODEL_FOLDER"], sub)
     _ensure_dir(folder)
     base = secure_filename(os.path.splitext(file.filename)[0]) or "model"
@@ -243,7 +249,9 @@ def create_model():
     if data.get("filePath") and _managed_model_path(data["filePath"]) is None:
         return jsonify(code=400, message="模型文件路径必须位于受管理的模型目录"), 400
 
+    access.check_weight(data.get("filePath"), upload=True)
     m = AiModel(
+        owner_ref=access.actor(),
         model_name=data["modelName"],
         category=data.get("category"),
         model_key=key or None,
@@ -265,7 +273,10 @@ def create_model():
 @permission_required("ai:model:edit")
 def update_model(mid):
     m = AiModel.query.get_or_404(mid)
+    access.require_owner(m)
     data = request.get_json(silent=True) or {}
+    if data.get("filePath") != m.file_path:
+        access.check_weight(data.get("filePath"), upload=True)
     if model_versions.tracked([mid]) and any(
         k in data and data[k] != getattr(m, attr) for k, attr in
         (("filePath", "file_path"), ("task", "task"), ("library", "library"), ("modelKey", "model_key"), ("version", "version"))
@@ -317,6 +328,8 @@ def _remove_weight_file(m):
 @permission_required("ai:model:remove")
 def delete_model(mid):
     m = AiModel.query.get_or_404(mid)
+    access.confirm_delete(m)
+    access.check_weight(m.file_path)
     if model_versions.tracked([mid]) or model_versions.protected_path(m.file_path):
         return _protected()
     _remove_weight_file(m)
@@ -333,6 +346,11 @@ def batch_delete():
     if not ids:
         return jsonify(code=400, message="未选择要删除的模型"), 400
     models = AiModel.query.filter(AiModel.id.in_(ids)).all()
+    if access.bridge_owner():
+        raise Forbidden("接入密钥请逐个核对并确认删除模型")
+    for model in models:
+        access.require_owner(model)
+        access.check_weight(model.file_path)
     if model_versions.tracked(ids) or any(model_versions.protected_path(m.file_path) for m in models):
         return _protected()
     for m in models:
@@ -578,6 +596,14 @@ def convert_standalone():
 
     upload_root = current_app.config["UPLOAD_FOLDER"]
     models_root = current_app.config["MODEL_FOLDER"]
+    if access.restricted():
+        if not has_upload and not model_id:
+            raise Forbidden("请使用本人上传的文件或模型")
+        if not has_upload:
+            owned_model = AiModel.query.get_or_404(model_id)
+            access.require_owner(owned_model)
+            access.check_weight(owned_model.file_path)
+        out_mode, custom_subdir = "custom", access.new_model_folder(access.actor())
 
     if has_upload:
         filename = secure_filename(upload_file.filename)
@@ -666,6 +692,7 @@ def convert_weight(mid):
     from services.model_convert import list_formats, resolve_out_dir
 
     m = AiModel.query.get_or_404(mid)
+    access.require_owner(m)
     data = request.get_json(silent=True) or {}
     target = (data.get("target") or "onnx").strip().lower()
     if target in ("pt", "pth"):
@@ -696,6 +723,10 @@ def convert_weight(mid):
 
     out_mode = (data.get("outMode") or "sibling").strip().lower()
     custom_subdir = (data.get("customSubdir") or data.get("outDir") or "").strip()
+    if access.restricted():
+        access.check_weight(m.file_path)
+        if out_mode != "sibling":
+            raise Forbidden("只允许在本人权重目录内转换")
     try:
         out_dir = resolve_out_dir(
             src,
@@ -1242,8 +1273,13 @@ def _fetch_person_reid_weight(folder, sub):
 def fetch_weight(mid):
     """从模型来源拉取权重到服务器（按来源 URL 自动分流 HuggingFace / ModelScope / Roboflow）。"""
     m = AiModel.query.get_or_404(mid)
+    access.require_owner(m)
     lib = _detect_lib(m)
     sub = secure_filename(m.model_key or f"model{m.id}")
+    if access.restricted():
+        if lib == "insightface":
+            raise Forbidden("共享权重目录需要管理员维护")
+        sub = access.new_model_folder(access.actor())
     if model_versions.tracked([mid]) or model_versions.protected_path(f"models/{sub}"):
         return _protected()
     folder = os.path.join(current_app.config["MODEL_FOLDER"], sub)
@@ -1847,7 +1883,9 @@ def model_image_settings(mid):
 @ai_model_bp.put("/<int:mid>/image-settings")
 @permission_required("ai:model:edit")
 def save_model_image_settings(mid):
-    return image_detection.settings_response(AiModel.query.get_or_404(mid), update=True)
+    model = AiModel.query.get_or_404(mid)
+    access.require_owner(model)
+    return image_detection.settings_response(model, update=True)
 
 
 @ai_model_bp.get("/workshop")

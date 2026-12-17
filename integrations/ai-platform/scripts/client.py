@@ -203,7 +203,7 @@ class Client:
             except (ValueError, UnicodeError):
                 raise Error(f"平台返回非 JSON 响应，HTTP {resp.status}") from None
             if resp.status != 200 or envelope.get("code") != 0:
-                msg = {401:"凭据无效或已过期", 403:"未授权此操作", 404:"模型、任务或接口不存在",
+                msg = {401:"凭据无效或已过期", 403:"未授权此操作，请检查接口权限和资源归属", 404:"模型、任务或接口不存在",
                        413:"图片过大", 429:"调用频率或配额超限"}.get(resp.status)
                 if not msg:
                     msg = str(envelope.get("message", "平台调用失败"))[:180]
@@ -228,8 +228,8 @@ class Client:
         alias = aliases.get(query)
         result = []
         for row in rows:
-            public = {k: row.get(k) for k in ("id", "modelKey", "modelName", "category", "task", "library")}
-            text = " ".join(str(v) for v in public.values() if v is not None)
+            public = {k: row.get(k) for k in ("id", "modelKey", "modelName", "category", "task", "library", "ownedByMe")}
+            text = " ".join(str(v) for v in public.values() if v is not None and not isinstance(v, bool))
             if (alias and alias == public["modelKey"]) or query in "".join(text.casefold().split()):
                 result.append(public)
         return result

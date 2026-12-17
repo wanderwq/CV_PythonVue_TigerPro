@@ -38,6 +38,10 @@ write("project_create", "projects", "name")
 op("formats", DATA + "/formats")
 op("datasets", DATA, optional="pageNum pageSize name projectId")
 op("dataset", DS)
+write("dataset_delete", DS, "confirmName", method="DELETE")
+op("model", "model/{modelId}")
+write("model_edit", "model/{modelId}", optional="modelName category description", method="PUT")
+write("model_delete", "model/{modelId}", "confirmName", method="DELETE")
 write("dataset_create", DATA, "name format", "projectId classNames splitRatio description")
 write("dataset_edit", DS, optional="name classNames splitRatio description", method="PUT")
 write("upload", DS + "/upload", "file")
@@ -87,7 +91,7 @@ op("app_test", APP, "file", "node", "POST")
 
 TOOLS = {
     "actions": ("查看从数据上传到应用创建的操作、必填项和确认要求，离线可用", {}, []),
-    "workflow": ("执行一项平台操作。先查 platform_actions。写入仅在用户授权后传 confirm=true，创建任务不启动，应用不发布", {
+    "workflow": ("执行一项平台操作。先查 platform_actions。写入仅在用户授权后传 confirm=true，删除先展示编号和名称，等用户逐项确认，confirmName 必须完全匹配。创建任务不启动，应用不发布", {
         "action": {"type": "string", "enum": list(OPS)},
         "params": {"type": "object", "description": "操作参数，文件使用本机绝对路径，ID 使用整数"},
         "confirm": {"type": "boolean", "default": False}}, ["action"]),
@@ -122,7 +126,7 @@ def validate(action, params, confirm):
             raise Error(key + " 必须是布尔值")
         if key in ("offset", "expectedVersion") and (type(v) is not int or v < 0):
             raise Error(key + " 必须是非负整数")
-        if key in ("name", "modelKey", "modelName", "jobName", "file", "category", "version", "reason", "stem") and (
+        if key in ("name", "modelKey", "modelName", "confirmName", "jobName", "file", "category", "version", "reason", "stem") and (
                 not isinstance(v, str) or not v.strip()):
             raise Error(key + " 不得为空")
     for key, low, high in (("epochs", 1, 500), ("batch", 1, 128), ("imgsz", 320, 1280), ("workers", 0, 16),
@@ -149,6 +153,8 @@ def validate(action, params, confirm):
         if (not isinstance(names, list) or not names or any(not isinstance(s, str) or not s.strip() for s in names)
                 or len(set(names)) != len(names)):
             raise Error("类别必须是非空且不重复的字符串列表")
+    if action == "model_edit" and not params.keys() & {"modelName", "category", "description"}:
+        raise Error("请提供需要修改的模型名称、分类或描述")
     if action == "evaluate":
         ids = params["models"]
         if (not isinstance(ids, list) or not 1 <= len(ids) <= 2 or not all(map(positive, ids))
@@ -304,9 +310,17 @@ def execute(client, action, params=None, confirm=False):
             if not endpoint:
                 unavailable.append(name)
             elif not endpoint["granted"]:
-                missing.setdefault(endpoint["scope"], []).append(name)
+                missing.setdefault(endpoint.get("ownScope") or endpoint["scope"], []).append(name)
         return dict(missing=missing, unavailable=unavailable, scopes=catalog["scopes"],
                     note="仅检查主接口授权，组合操作还需关联接口权限和项目访问权", requestId=rid)
+    if method == "DELETE":
+        item, _ = client.call(path)
+        name = item.get("modelName") if action == "model_delete" else item.get("name")
+        if item.get("ownedByMe") is not True:
+            raise Error("只能删除当前密钥创建的资源，归属不明请联系管理员")
+        if not name or name != data.get("confirmName") or item.get("id") != params.get("modelId", params.get("datasetId")):
+            raise Error("名称或编号不一致，已停止删除。请重新展示资源并取得用户确认")
+        data.update(confirm=True, confirmId=item["id"])
     if action in ("sample", "suggest"):
         raw, rid = client.call(path, binary=True)
         if action == "sample":

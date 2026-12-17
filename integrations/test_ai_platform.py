@@ -74,6 +74,30 @@ class Offline(unittest.TestCase):
             api.run("models", {})
 
     @patch.object(client, "connect")
+    def test_deletion_requires_confirmation_and_fresh_ownership(self, connect):
+        for kind, field in (("dataset", "name"), ("model", "modelName")):
+            args = dict(action=kind + "_delete", params={kind + "Id": 5, "confirmName": "样本"})
+            with self.assertRaises(client.Error):
+                api.run("workflow", args)
+            connect.assert_not_called()
+            args["confirm"] = True
+            item = {"id": 5, field: "样本", "ownedByMe": True}
+            for change in ({"ownedByMe": False}, {"id": 6}, {field: "已重命名"}):
+                check = connection(dict(item, **change))
+                connect.side_effect = [check]
+                with self.assertRaises(client.Error):
+                    api.run("workflow", args)
+                self.assertEqual(check.request.call_args.args[0], "GET")
+            check, delete = connection(item), connection({})
+            connect.side_effect = [check, delete]
+            api.run("workflow", args)
+            method, path, body, _ = delete.request.call_args.args
+            self.assertEqual(method, "DELETE")
+            self.assertEqual(path, check.request.call_args.args[1])
+            self.assertEqual(json.loads(body), {"confirm": True, "confirmName": "样本", "confirmId": 5})
+            connect.reset_mock()
+
+    @patch.object(client, "connect")
     def test_compare(self, connect):
         a, b = connection(DETECTION), connection(DETECTION)
         connect.side_effect = [a, b]

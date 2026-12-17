@@ -10,7 +10,7 @@ from werkzeug.utils import secure_filename
 
 from extensions import db
 from models.training import TrainingDataset, TrainingJob
-from services import image_detection
+from services import image_detection, asset_access as access
 from security import permission_required, login_required
 from services.releases import job_inputs
 from services.training import (
@@ -84,10 +84,16 @@ def _check_project_access():
     args = request.view_args or {}
     if "jid" in args:
         job = db.session.get(TrainingJob, args["jid"])
+        if job and request.method not in ("GET", "HEAD") and request.endpoint != "training.test_job":
+            access.require_owner(job)
         pid = job and job.hyperparams_dict().get("projectId")
         if pid:
             project_for(pid)
     if "did" in args:
+        if request.method not in ("GET", "HEAD") and request.endpoint != "training.analyze_quality":
+            dataset = db.session.get(TrainingDataset, args["did"])
+            if dataset:
+                access.require_owner(dataset)
         marker = _dataset_dir(args["did"]) / ".project"
         if marker.exists():
             project_for(int(marker.read_text()))
@@ -204,6 +210,8 @@ def create_dataset():
     class_names = data.get("classNames") or []
     source_path = (data.get("sourcePath") or "").strip()
 
+    if access.restricted() and (source_path or fmt == "import"):
+        return jsonify(code=403, message="非管理员请上传文件，不可引用服务器路径"), 403
     if fmt == "import":
         if not source_path:
             return jsonify(code=400, message="import 格式请填写本地数据集路径 sourcePath"), 400
@@ -218,9 +226,10 @@ def create_dataset():
     project = None
     if data.get("projectId") is not None:
         from routes.projects import project_for
-        project = project_for(data["projectId"])
+        project = project_for(data["projectId"], owner=bool(access.bridge_owner()))
 
     ds = TrainingDataset(
+        owner_ref=access.actor(),
         name=name,
         format=fmt,
         source_path=source_path or None,
@@ -247,6 +256,8 @@ def create_dataset():
 def update_dataset(did):
     ds = TrainingDataset.query.get_or_404(did)
     data = request.get_json(silent=True) or {}
+    if access.restricted() and (data.get("sourcePath") or str(data.get("format")).strip().lower() == "import"):
+        return jsonify(code=403, message="不可指定服务器路径"), 403
     previous = (ds.class_list(), ds.split_ratio, ds.format, ds.source_path)
     if data.get("name"):
         ds.name = data["name"].strip()
@@ -272,6 +283,7 @@ def update_dataset(did):
 @permission_required("ai:training:remove")
 def delete_dataset(did):
     ds = TrainingDataset.query.get_or_404(did)
+    access.confirm_delete(ds)
     if TrainingJob.query.filter_by(dataset_id=did).first():
         return jsonify(code=400, message="该数据集已被训练任务引用，无法删除"), 400
     root = _upload_root() / "datasets" / str(did)
@@ -831,6 +843,8 @@ def convert_dataset(did):
     else:
         source_dir = ds_root / "raw"
 
+    if access.restricted() and (data.get("targetSubdir") or data.get("exportSubdir")):
+        return jsonify(code=403, message="请使用数据集默认转换目录"), 403
     target_sub = (data.get("targetSubdir") or "").strip().strip("/\\")
     if target_sub:
         target_dir = ds_root / target_sub
@@ -1003,8 +1017,17 @@ def create_job():
     if not ds or ds.status != "ready":
         return jsonify(code=400, message="数据集未就绪，请先构建"), 400
 
+    if "revisionFamily" in data:
+        from models import AiModel
+        if type(data["revisionFamily"]) is not int:
+            return jsonify(code=400, message="模型系列编号无效"), 400
+        access.require_owner(AiModel.query.get_or_404(data["revisionFamily"]))
+        if not all(security.has_perm(security.current_user(), perm) for perm in ("ai:model:query", "ai:training:query")):
+            return jsonify(code=403, message="没有模型版本访问权限"), 403
+
     hp = normalize_train_hyperparams(data)
     job = TrainingJob(
+        owner_ref=access.actor(),
         job_name=name,
         dataset_id=dataset_id,
         base_model=data.get("baseModel") or "yolo11n.pt",
@@ -1017,9 +1040,6 @@ def create_job():
     db.session.flush()
     job.run_name = f"train_{job.id}"
     if "revisionFamily" in data:
-        if not all(security.has_perm(security.current_user(), perm) for perm in ("ai:model:query", "ai:training:query")):
-            db.session.rollback()
-            return jsonify(code=403, message="没有模型版本访问权限"), 403
         try:
             model_versions.add_candidate(job, data)
         except ValueError as exc:

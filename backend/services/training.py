@@ -2187,7 +2187,10 @@ def deploy_to_ai_model(app, job, model_name, model_key, category, description=""
     if revision and revision.details.get("sha256") and digest(src) != revision.details["sha256"]:
         raise ValueError("候选权重与历史记录不一致")
 
-    dest_dir = Path(app.config["MODEL_FOLDER"]) / model_key
+    from services import asset_access as access
+    owner = job.owner_ref or access.actor()
+    folder = access.new_model_folder(owner) if access.restricted() or owner != access.actor() else model_key
+    dest_dir = Path(app.config["MODEL_FOLDER"]) / folder
     try:
         dest_dir.mkdir(parents=True, exist_ok=False)
     except FileExistsError as exc:
@@ -2197,6 +2200,7 @@ def deploy_to_ai_model(app, job, model_name, model_key, category, description=""
 
     rel = str(dest.relative_to(upload_root)).replace("\\", "/")
     m = AiModel(
+        owner_ref=owner,
         model_name=model_name,
         model_key=model_key,
         category=category or "目标检测",

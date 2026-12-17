@@ -8,6 +8,7 @@ from extensions import db
 class Project(db.Model):
     __tablename__ = "ai_project"
     id = db.Column(db.Integer, primary_key=True)
+    owner_ref = db.Column(db.String(80), nullable=True)
     name = db.Column(db.String(100), nullable=False)
     owner = db.Column(db.Integer, nullable=False)
     members = db.Column(db.JSON, nullable=False, default=list)
