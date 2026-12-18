@@ -1,0 +1,193 @@
+.vl {
+  --vl-line: #dbe4ee;
+  --vl-blue: #145ed8;
+  --vl-muted: #506780;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 1740px;
+  margin: auto;
+  color: #172e48;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.vl * {
+  box-sizing: border-box;
+}
+.vl h1,
+.vl h2,
+.vl h3,
+.vl p {
+  margin: 0;
+}
+.vl h1 {
+  font-size: 24px;
+}
+.vl h2 {
+  font-size: 17px;
+}
+.vl h3 {
+  font-size: 15px;
+}
+.vl small,
+.vl p {
+  font-size: 13px;
+  color: var(--vl-muted);
+}
+.vl .sheet {
+  border-radius: 11px;
+  background: white;
+  border: 1px solid var(--vl-line);
+  padding: 18px 20px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.vl .vl-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.vl .between {
+  justify-content: space-between;
+}
+.vl .el-button + .el-button {
+  margin-left: 0;
+}
+.vl .vl-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.vl .stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.vl label:not([class^='el-']) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #3b536e;
+  font-size: 13px;
+}
+.vl :is(input:not([class]):not([type='checkbox']):not([type='file']), select, textarea) {
+  border: 1px solid #cddcea;
+  padding: 6px 10px;
+  min-height: 35px;
+  border-radius: 6px;
+  background: white;
+  color: #1d3b5c;
+  font: inherit;
+  flex: 1;
+  min-width: 0;
+  max-width: 100%;
+}
+.vl textarea {
+  width: 100%;
+  line-height: 1.75;
+  resize: vertical;
+  flex: auto;
+}
+.vl input[type='checkbox'] {
+  accent-color: var(--vl-blue);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+.vl fieldset {
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  border: 0;
+}
+.vl .hint,
+.vl pre {
+  background: #f3f8ff;
+  border-radius: 7px;
+  padding: 15px;
+  color: #365476;
+  line-height: 1.85;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.vl .vl-btn {
+  cursor: pointer;
+  font: inherit;
+  border-radius: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--vl-line);
+  color: #314966;
+  background: white;
+}
+.vl .vl-btn:is(:hover, .active) {
+  color: var(--vl-blue);
+  border-color: #84adff;
+  background: #eef5ff;
+}
+.vl .vl-btn.active {
+  font-weight: 600;
+}
+.vl .search {
+  max-width: 250px;
+}
+.vl :focus-visible {
+  outline: 2px solid #4484e9;
+  outline-offset: 1px;
+}
+.vl .el-dialog {
+  max-width: 95vw;
+}
+.vl .el-dialog__body {
+  overflow: auto;
+  max-height: 70vh;
+}
+.vl .vl-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+}
+.vl .vl-table {
+  overflow: auto;
+}
+.vl table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  white-space: nowrap;
+}
+.vl td,
+.vl th {
+  padding: 12px 14px;
+  border-bottom: 1px solid #e3ebf3;
+}
+.vl th {
+  background: #f6f9fc;
+  font-weight: 600;
+}
+.vl td small {
+  display: block;
+}
+.vl .rule {
+  border-top: 1px solid var(--vl-line);
+  padding-top: 14px;
+}
+.vl .wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1050px) {
+  .vl .vl-pair {
+    grid-template-columns: 1fr;
+  }
+  .vl .sheet {
+    padding: 14px;
+  }
+  .vl .search {
+    max-width: 100%;
+  }
+}

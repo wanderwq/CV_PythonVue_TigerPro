@@ -656,6 +656,10 @@ def seed_ai_menus():
                     order=13, grant_common=True)
     _ensure_ai_menu(2941, 294, "跨镜重识别查询", "F", "ai:mtmc:query", grant_common=True)
     _ensure_ai_menu(2942, 294, "跨镜会话控制", "F", "ai:mtmc:edit")
+    # 云端识别可能产生费用，需显式授权，独立于本地模型。
+    _ensure_ai_menu(361, 0, "大模型识别", "C", "ai:vl:list",
+                    path="/ai/vl", component="ai/vl/index", icon="Aim", order=3)
+    _ensure_ai_menu(362, 361, "大模型配置与发布", "F", "ai:vl:edit")
     # 缺陷诊断（YOLO + 框引导分割 + Qwen-VL 云端诊断）
     _ensure_ai_menu(296, 230, "缺陷诊断", "C", "ai:defect:list",
                     path="/ai/defect", component="ai/defect/index", icon="DocumentChecked",

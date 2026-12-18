@@ -50,6 +50,7 @@ export function buildNavigation(routers, canListModels, canManageApps = true) {
     const children = paths.map(path => take(path)).filter(Boolean)
     if (children.length) return { key: id, name, icon, children }
   }
+  const vision = take('/ai/vl')
   const train = take('/ai/training')
   if (available.has('/ai/pipeline')) {
     if (canManageApps) available.set('/ai/applications', { path: '/ai/applications', name: '应用管理', icon: 'Grid' })
@@ -58,15 +59,22 @@ export function buildNavigation(routers, canListModels, canManageApps = true) {
   const sections = [
     { name: '常用功能', items: [
       { path: '/index', name: '工作台', icon: 'House' },
-      canListModels && { path: '/ai/workshop', name: '算法工坊', icon: 'Grid' },
-      take('/ai/image', shortcuts[0]),
       take('/camera/wall', shortcuts[3]),
     ] },
-    { name: '模型开发', items: [
+    { name: '小模型识别', items: [
+      canListModels && { path: '/ai/workshop', name: '算法工坊', icon: 'Grid' },
+      take('/ai/image', shortcuts[0]),
       train && { path: '/ai/projects', name: '项目中心', icon: 'FolderOpened' },
       group('models', '模型管理', 'Files', ['/ai/model', '/ai/model/convert']),
       ...(train ? training.map(m => ({ ...m, alias: train.name })) : []),
     ] },
+    { name: '大模型识别', items: vision ? [
+      { ...vision, name: '智能分析', icon: 'Aim' },
+      { path: '/ai/vl/algorithms', name: '算法管理', icon: 'Grid' },
+      { path: '/ai/vl/prompts', name: '提示词管理', icon: 'EditPen' },
+      { path: '/ai/vl/history', name: '分析记录', icon: 'Timer' },
+      { path: '/ai/vl/settings', name: '大模型配置', icon: 'Setting' },
+    ] : [] },
     { name: '智能应用', items: [
       take('/ai/applications'),
       group('vision', '图像与视频', 'Picture', [

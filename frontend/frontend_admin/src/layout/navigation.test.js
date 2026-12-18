@@ -60,3 +60,11 @@ test('search accepts familiar names, category and lowercase acronyms', () => {
   assert.deepEqual(matches(' ocr '), ['文字识别 OCR'])
   assert.deepEqual(matches('用户管理'), [])
 })
+
+test('cloud analysis stays separate and follows its own permission', () => {
+  const local = links(tree)
+  assert.ok(!local.some(e => e.path.startsWith('/ai/vl')))
+  const entries = links([...tree,{path:'/ai/vl',name:'大模型识别'}])
+  assert.equal(entries.filter(e => e.group==='大模型识别').length,5)
+  assert.equal(entries.find(e=>e.path==='/ai/image').group,'小模型识别')
+})

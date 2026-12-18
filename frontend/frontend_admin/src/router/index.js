@@ -39,6 +39,11 @@ const routes = [
       { path: 'ai/mtmc', name: 'aiMtmc', component: () => import('../views/ai/mtmc/index.vue'), meta: { title: '跨镜重识别' } },
       { path: 'ai/handpose', name: 'aiHandpose', component: () => import('../views/ai/handpose/index.vue'), meta: { title: '手势识别' } },
       { path: 'ai/fall', name: 'aiFall', component: () => import('../views/ai/fall/index.vue'), meta: { title: '跌倒检测' } },
+      ...[['', '智能分析'], ['/algorithms', '算法管理'], ['/prompts', '提示词管理'],
+        ['/history', '分析记录'], ['/settings', '大模型配置']].map(([suffix, title]) => ({
+          path: 'ai/vl' + suffix, component: () => import('../views/ai/vl/index.vue'),
+          meta: { title, vl: true },
+        })),
       { path: 'ai/defect', name: 'aiDefect', component: () => import('../views/ai/defect/index.vue'), meta: { title: '缺陷诊断' } },
       { path: 'ai/applications', name: 'aiApplications', component: () => import('../views/ai/pipeline/Applications.vue'), meta: { title: '应用管理' } },
       { path: 'ai/pipeline', name: 'aiPipeline', component: () => import('../views/ai/pipeline/index.vue'), meta: { title: '应用编排' } },
@@ -130,6 +135,7 @@ router.beforeEach(async (to) => {
       return { path: '/login', query: { redirect: to.fullPath } }
     }
   }
+  if (to.meta.vl && !store.hasPerm('ai:vl:list')) return '/index'
   if (to.name === 'workshop' && !store.hasPerm('ai:model:list')) return '/index'
   if (to.name === 'aiApplications' && (!store.hasPerm('ai:pipeline:list') || !store.hasPerm('ai:pipeline:query'))) return '/index'
   return true

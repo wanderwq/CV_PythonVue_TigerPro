@@ -76,6 +76,7 @@ OWN_SCOPES = {
 NON_BRIDGEABLE_PREFIXES = (
     # Service-account JWTs have no human membership context and must never
     # become a second entrance into scoped user or authorization management.
+    "/api/ai/vl",
     "/api/system",
     "/api/auth",
     "/openapi/v1",
