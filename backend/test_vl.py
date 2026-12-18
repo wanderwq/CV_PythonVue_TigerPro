@@ -225,3 +225,49 @@ def test_invalid_inputs():
         engine.normalize({}, {})
     assert not engine.valid_box([1, 2, 1, 3])
     assert not engine.valid_box([0, 0, float("nan"), 2])
+
+
+def test_siliconflow_opt_in_dns(monkeypatch):
+    monkeypatch.setenv("VL_SILICONFLOW_HTTPS_DNS", "1")
+    direct = Mock()
+    monkeypatch.setattr(engine.requests, "post", direct)
+    dns = Mock(status_code=200)
+    dns.json.return_value = {"Answer": [{"type": 5}, {"type": 1, "data": "1.2.3.4"}]}
+    lookup = Mock(return_value=dns)
+    monkeypatch.setattr(engine.requests, "get", lookup)
+    engine._post("https://other.example/v1/chat/completions")
+    direct.assert_called_once()
+    lookup.assert_not_called()
+    prepared = engine.requests.Request("POST", engine._SILICON_API).prepare()
+    host, tls = engine._SiliconAdapter().build_connection_pool_key_attributes(
+        prepared, True
+    )
+    assert host["host"] == "1.2.3.4"
+    assert tls["server_hostname"] == tls["assert_hostname"] == "api.siliconflow.cn"
+    assert tls["cert_reqs"] == "CERT_REQUIRED"
+    assert "headers" not in lookup.call_args.kwargs
+    monkeypatch.delenv("VL_SILICONFLOW_HTTPS_DNS")
+    engine._post(engine._SILICON_API)
+    assert direct.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "value", ["127.0.0.1", "169.254.169.254", "224.0.0.1", "invalid"]
+)
+def test_silicon_dns_rejects_invalid_destinations(monkeypatch, value):
+    dns = Mock(status_code=200)
+    dns.json.return_value = {"Answer": [{"type": 1, "data": value}]}
+    monkeypatch.setattr(engine.requests, "get", Mock(return_value=dns))
+    with pytest.raises(BadGateway):
+        engine._silicon_ip()
+
+
+def test_prompt_contains_exact_selected_codes(api):
+    c, _ = api
+    codes = list(BUILTINS)[:4]
+    preview = c.post(URL + "/preview", json=task(*codes)).json["data"]
+    example = json.loads(preview["prompt"].splitlines()[-1])
+    assert [v["code"] for v in example["checks"]] == codes
+    example["checks"][0].update(code="算法001", status="命中")
+    with pytest.raises(BadGateway):
+        engine.normalize(example, preview)

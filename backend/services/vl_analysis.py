@@ -2,6 +2,7 @@
 
 import base64
 import io
+import ipaddress
 import json
 import math
 import os
@@ -141,16 +142,24 @@ def compile_task(data, resolve, defaults):
         + ("全部命中" if logic == "AND" else "任一命中")
         + "时整体命中。"
     )
+    template = {
+        "checks": [
+            {"code": s["code"], "status": "待填写", "evidence": "简明证据及统计或读数"}
+            for s in checks
+        ],
+        "targets": [{"label": "中文名称", "evidence": "逐项状态和依据", "bbox": None}],
+    }
     instructions.append(
-        '只返回一个 JSON 对象 {"checks":[{"code":"算法编码","status":"命中或未命中或无法判断",'
-        '"evidence":"简明证据及统计或读数"}],"targets":[{"label":"中文名称","evidence":"逐项状态和依据",'
-        '"bbox":null}]}。checks 须覆盖每一个编码且不重复。targets 同一个人或物合并为一个目标；没有目标时为空数组。'
+        "只返回一个 JSON 对象。逐字保留以下模板中每一个 code，禁止改写、增删或自行编号。"
+        "status 必须替换为命中、未命中、无法判断之一，evidence 填实际证据。"
+        "targets 同一个人或物合并为一个目标，没有目标时为空数组。"
         + (
             "bbox 留空。"
             if fmt == "JSON"
             else "bbox 按输入图像归一化至 0 到 1000，格式 [左,上,右,下]，无法定位时为 null。"
         )
     )
+    instructions.append(json.dumps(template, ensure_ascii=False))
     return {
         "scenes": checks,
         "extra": extra,
@@ -278,6 +287,49 @@ def normalize(obj, task):
     return {"status": verdict, "checks": checks, "targets": targets}
 
 
+_SILICON_HOST = "api.siliconflow.cn"
+_SILICON_API = f"https://{_SILICON_HOST}/v1/chat/completions"
+
+
+def _silicon_ip():
+    # Only the public hostname goes to the resolver. Do not forward the API headers.
+    response = requests.get(
+        "https://223.5.5.5/resolve",
+        params={"name": _SILICON_HOST, "type": "A"},
+        timeout=(3, 5),
+        allow_redirects=False,
+    )
+    try:
+        if response.status_code == 200:
+            for answer in response.json()["Answer"]:
+                if answer["type"] == 1:
+                    address = ipaddress.IPv4Address(answer["data"])
+                    if address.is_global and not address.is_multicast:
+                        return str(address)
+    except (KeyError, TypeError, ValueError):
+        pass
+    raise BadGateway("硅基流动域名解析失败")
+
+
+class _SiliconAdapter(requests.adapters.HTTPAdapter):
+    def build_connection_pool_key_attributes(self, request, verify, cert=None):
+        host, tls = super().build_connection_pool_key_attributes(request, verify, cert)
+        # Resolve only the TCP destination. Keep the original hostname for SNI and TLS validation.
+        if host["host"] == _SILICON_HOST:
+            host["host"] = _silicon_ip()
+            tls.update(server_hostname=_SILICON_HOST, assert_hostname=_SILICON_HOST)
+        return host, tls
+
+
+def _post(url, **kwargs):
+    if url != _SILICON_API or os.getenv("VL_SILICONFLOW_HTTPS_DNS") != "1":
+        return requests.post(url, **kwargs)
+    with requests.Session() as session:
+        session.mount(_SILICON_API, _SiliconAdapter())
+        kwargs["headers"]["Host"] = _SILICON_HOST
+        return session.post(url, **kwargs)
+
+
 def analyze(image, task):
     cfg = provider()
     if not cfg:
@@ -308,7 +360,7 @@ def analyze(image, task):
     if params["seed"] is not None:
         payload["seed"] = params["seed"]
     try:
-        res = requests.post(
+        res = _post(
             url + "/chat/completions",
             json=payload,
             headers={"Authorization": "Bearer " + key},
