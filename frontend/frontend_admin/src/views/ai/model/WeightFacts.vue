@@ -6,10 +6,10 @@
         <div><dt>参数量</dt><dd>{{ row.paramCount?.toLocaleString('zh-CN') }}</dd></div>
         <div><dt>{{ row.format === 'PT' ? '训练尺寸' : '输入宽 × 高' }}</dt><dd>{{ row.input || '未记录' }}</dd></div>
         <div><dt>权重文件</dt><dd>{{ row.format }} · {{ (row.fileSize / 2 ** 20).toFixed(2) }} MiB</dd></div>
-        <div><dt>{{ row.format === 'PT' ? '加载后数据类型' : '输入类型' }}</dt><dd>{{ row.dtype }}</dd></div>
+        <div><dt>{{ row.format === 'PT' ? '权重存储类型' : '输入类型' }}</dt><dd>{{ row.dtype }}</dd></div>
       </dl>
       <p v-if="row.inputShape">输入 [{{ row.inputShape.join(', ') }}]　输出 {{ row.outputShapes.map(shape => '[' + shape.join(', ') + ']').join('、') }}　Opset {{ row.opset ?? '—' }}</p>
-      <p>{{ row.format === 'PT' ? '按加载后的网络参数统计，推理尺寸可由应用另行设置。' : '按 ONNX 初始化张量的元素数统计，包含常量。' }}</p>
+      <p>{{ row.format === 'PT' ? '按权重记录的网络参数统计，推理尺寸可由应用另行设置。' : '按 ONNX 初始化张量的元素数统计，包含常量。' }}</p>
       <details v-if="row.names?.length" :open="row.names.length <= 10">
         <summary>输出类别（{{ row.names.length }}）</summary>
         <div class="names">

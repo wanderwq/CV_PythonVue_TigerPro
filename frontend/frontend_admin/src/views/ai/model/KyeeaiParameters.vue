@@ -1,6 +1,6 @@
 <template>
   <div class="inventory" v-loading="loading">
-    <el-alert v-if="failed" type="warning" title="统计读取失败，请重新打开" :closable="false" />
+    <el-alert v-if="failed" type="warning" title="统计读取失败，稍后自动重试" :closable="false" />
     <template v-else-if="modelId">
       <h3>权重参数</h3>
       <WeightFacts v-if="rows.length" :row="rows[0]" />
@@ -54,13 +54,16 @@
         </el-table-column>
       </el-table>
       <p class="sub">展开行查看类别和参数。ONNX 统计初始化张量元素，PT 统计网络参数，两种口径存在差异。按模型记录求和，文件大小不代表显存占用。</p>
-      <span v-if="scannedAt" class="sub">权重统计时间 {{ new Date(scannedAt).toLocaleString('zh-CN') }}</span>
     </template>
+    <p class="sub">
+      后台每 20 秒检查权重变化，页面自动刷新。
+      <span v-if="scannedAt">统计最近更新于 {{ new Date(scannedAt).toLocaleString('zh-CN') }}</span>
+    </p>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { Search, Download } from '@element-plus/icons-vue'
 import { modelApi } from '../../../api/ai'
 import WeightFacts from './WeightFacts.vue'
@@ -87,16 +90,35 @@ const missing = computed(() => filtered.value.filter(r => r.warning).length)
 const count = type => filtered.value.filter(r => r.format === type).length
 const size = row => row.fileSize == null ? '—' : (row.fileSize / 2 ** 20).toFixed(2)
 
-onMounted(async () => {
+let timer
+let disposed = false
+let lastResponse
+
+async function refresh() {
+  if (disposed) return
   try {
+    if (!loading.value && document.hidden) return
     const { data } = await modelApi.kyeeaiParameters(props.modelId)
-    rows.value = data.rows
-    scannedAt.value = data.scannedAt
+    if (disposed) return
+    failed.value = false
+    const response = JSON.stringify(data)
+    if (response !== lastResponse) {
+      rows.value = data.rows
+      scannedAt.value = data.scannedAt
+      lastResponse = response
+    }
   } catch {
     failed.value = true
   } finally {
     loading.value = false
+    if (!disposed) timer = setTimeout(refresh, failed.value ? 30000 : 10000)
   }
+}
+
+onMounted(refresh)
+onBeforeUnmount(() => {
+  disposed = true
+  clearTimeout(timer)
 })
 
 function csvCell(value) {

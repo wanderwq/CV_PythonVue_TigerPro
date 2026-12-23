@@ -50,8 +50,22 @@ python -m industrial.evaluate DATASET runs/exp-c/run/weights/best.pt --split val
 
 ### kyeeai 参数统计
 
-在模型列表打开「kyeeai 参数统计」或访问 `/console/ai/model?parameters=kyeeai`。默认汇总启用的已登记模型，可按状态、格式、关键字筛选并导出。统计按模型记录累加，包含不同版本各自的权重，不计仅存在于训练历史的未登记候选。ONNX 统计图初始化张量元素（含常量），PT 统计加载后的网络参数。PT 尺寸为权重记录的训练尺寸。两种格式的数字不能直接换算为模型容量、速度或显存需求。
+在模型列表打开「kyeeai 参数统计」或访问 `/console/ai/model?parameters=kyeeai`。默认汇总启用的已登记模型，可按状态、格式、关键字筛选并导出。统计按模型记录累加，包含不同版本各自的权重，不计仅存在于训练历史的未登记候选。ONNX 统计图初始化张量元素（含常量），PT 按模块参数张量去重统计，排除缓冲区，显示权重在文件中的存储类型。PT 尺寸为权重记录的训练尺寸。两种格式的数字不能直接换算为模型容量、速度或显存需求。
 
 接口 `GET /api/ai/model/kyeeai-parameters` 需要 `ai:model:query`，可用 `id` 查询单个模型。训练字段另需 `ai:training:query`，仅展示已关联训练任务中的公开配置项。版本页按权重摘要匹配参数，避免将当前参数套用到历史版本。
 
-导入或更换权重后，在 backend 目录用服务虚拟环境运行 `python -m services.kyeeai_inventory`。每个 PT 文件均需附上一次 `--trusted-pt <已核验的SHA256>`，仅使用经过审核的本地训练产物。不要直接信任页面填写的来源。扫描成功会原子更新上传目录同级的 `runtime/kyeeai-parameters.json`。失败保留上次统计，文件缺失或特征已变更的条目不再显示旧参数。统计文件保留在服务器，无需提交仓库或重启服务。
+### 权重参数自动更新
+
+在采用 `~/tigerpro` 布局的 Linux 服务器上，以运行平台的用户一次性安装定时任务。服务使用平台虚拟环境和同一数据库、上传目录。其他布局需调整工作目录和解释器路径。需要用户服务在注销后继续运行时，确认该账号已启用 linger。
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp deploy/backend/tigerpro-inventory.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now tigerpro-inventory.timer
+systemctl --user list-timers tigerpro-inventory.timer
+```
+
+每轮完成约 20 秒后再次检查，统计页和模型详情在前台每 10 秒刷新一次。新增、训练登记、换路径、同名覆盖和来源变化都会自动同步。未变动的权重复用统计，移除或缺失的权重不再计入。版本历史仍按 SHA-256 匹配。索引在上传目录同级的 `runtime/kyeeai-parameters.json`，使用文件锁和原子替换，禁止提交。
+
+支持 ONNX 和保存了模块结构的 Ultralytics PT（torch.save ZIP）。仅静态读取 PT 元数据，不执行 pickle，不占用推理 GPU。仅有 state_dict 或非标准封装的 PT 可能无法统计。解析失败只影响该条，5 分钟后自动重试，替换文件会在下一轮重查。可用 `journalctl --user -u tigerpro-inventory.service` 诊断，必要时从 backend 目录使用服务虚拟环境运行 `python -m services.kyeeai_inventory --force` 全量复查。

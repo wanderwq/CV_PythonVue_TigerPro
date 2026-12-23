@@ -1,0 +1,14 @@
+[Unit]
+Description=Update kyeeai model parameter statistics
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/tigerpro/backend
+EnvironmentFile=-%h/tigerpro/etc/pose-gpu.env
+Environment=OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+ExecStart=%h/tigerpro/.venv/bin/python -m services.kyeeai_inventory
+UMask=0077
+Nice=10
+NoNewPrivileges=yes
+TimeoutStartSec=10min
+MemoryMax=2G

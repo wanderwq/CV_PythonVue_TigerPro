@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for new or changed kyeeai weights
+
+[Timer]
+OnActiveSec=2s
+OnUnitInactiveSec=20s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
