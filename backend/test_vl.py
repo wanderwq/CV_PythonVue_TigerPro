@@ -698,3 +698,230 @@ def test_large_flame_only_trims_sparse_tail_after_verification():
             assert targets[0]["originalBox"] == targets[0]["reviewBox"] == box
         else:
             assert targets[0]["bbox"] is None
+
+
+def detail_task(*codes, **options):
+    data = task(*(codes or [engine.rules.HELMET]))
+    data.update(verifyBoxes=True, enhance=True)
+    data.update(options)
+    return engine.compile_task(
+        data, lambda k, v: dict(BUILTINS[k], version="V1.0"), engine.DEFAULTS
+    )
+
+
+@pytest.mark.parametrize(
+    "opts", [{"verifyBoxes": False}, {"format": "JSON"}, {"enhance": False}]
+)
+def test_zoom_requires_explicit_single_builtin(opts):
+    assert "detailVersion" not in detail_task(**opts)
+    assert "detailVersion" not in detail_task(engine.rules.FIRE, engine.rules.HELMET)
+    assert "detailVersion" not in detail_task(engine.rules.VEST)
+    assert detail_task()["maxRequests"] == 8
+
+
+def zoom_post(monkeypatch, answers):
+    monkeypatch.setattr(
+        engine, "provider", lambda: ("https://example.invalid", "vl", "test")
+    )
+    post = Mock(side_effect=answers)
+    monkeypatch.setattr(engine, "_post", post)
+    return post
+
+
+def picture():
+    f = io.BytesIO()
+    Image.new("RGB", (500, 500)).save(f, "JPEG")
+    return f.getvalue()
+
+
+def person(b, label="未戴安全帽"):
+    return {"box_2d": b, "label": label, "note": "头顶可见"}
+
+
+def test_zoom_full_and_tiles_merge_before_threshold(api, monkeypatch):
+    import base64
+
+    client = api[0]
+    data = dict(task(engine.rules.HELMET), enhance=True, verifyBoxes=True)
+    data["scenes"][0]["params"] = {"最少违规人数": "2"}
+    fake = [
+        {"people": p}
+        for p in [
+            [person([450, 120, 510, 180])],
+            [person([750, 200, 850, 300])],
+            [person([83, 200, 183, 300])],
+            [person([200, 400, 300, 500], "已戴安全帽")],
+            [person([0, 400, 40, 500])],
+        ]
+    ]
+    post = zoom_post(monkeypatch, [_provider_response(x) for x in fake])
+    response = client.post(
+        URL + "/analyze",
+        data={
+            "confirm": "yes",
+            "task": json.dumps(data),
+            "file": (io.BytesIO(picture()), "test.jpg"),
+        },
+    )
+    row = response.json["data"]
+    result = row["result"]
+    assert result["status"] == "未命中"
+    assert result["checks"][0]["facts"] == {**HELMET_FACTS, "未戴安全帽": 1}
+    assert [t["bbox"] for t in result["targets"]] == [
+        [450, 120, 510, 180],
+        [120, 640, 180, 700],
+    ]
+    assert result["detailReview"] == {"tiles": 4, "requests": 5, "retries": 0}
+    assert result["tokens"] == 500
+    assert client.get(URL + "/records/" + str(row["id"])).json["data"] == row
+    sizes = []
+    for call in post.call_args_list:
+        payload = call.kwargs["json"]
+        assert payload["model"] == "vl"
+        raw = payload["messages"][1]["content"][0]["image_url"]["url"]
+        sizes.append(Image.open(io.BytesIO(base64.b64decode(raw.split(",")[1]))).size)
+    assert sizes == [(400, 400)] + [(720, 720)] * 4
+
+
+def test_invalid_json_retries_once_and_counts_tokens(monkeypatch):
+    broken = Mock(
+        status_code=200,
+        json=lambda: {
+            "choices": [{"message": {"content": '{"people":['}}],
+            "usage": {"total_tokens": 35},
+        },
+    )
+    post = zoom_post(
+        monkeypatch, [broken, _provider_response({"people": [person(HAT)]})]
+    )
+    r = engine.analyze(picture(), detail_task())
+    assert r["tokens"] == 135 and r["status"] == "命中"
+    assert r["detailReview"] == {"tiles": 0, "requests": 2, "retries": 1}
+    assert post.call_args_list[1].kwargs["json"]["temperature"] == 0
+    post = zoom_post(monkeypatch, [_provider_response({"people": None}), broken])
+    with pytest.raises(BadGateway):
+        engine.analyze(picture(), detail_task())
+    assert post.call_count == 2
+
+
+@pytest.mark.parametrize("response", [Mock(status_code=429), engine.requests.Timeout()])
+def test_detail_no_http_retry(monkeypatch, response):
+    post = zoom_post(monkeypatch, [response])
+    with pytest.raises(BadGateway):
+        engine.analyze(picture(), detail_task())
+    assert post.call_count == 1
+
+
+def test_partial_tiles_cannot_erase_full_frame(monkeypatch):
+    post = zoom_post(
+        monkeypatch,
+        [
+            _provider_response({"people": [person([80, 120, 140, 200])]}),
+            _provider_response({"people": []}),
+            Mock(status_code=503),
+        ],
+    )
+    r = engine.analyze(picture(), detail_task())
+    assert post.call_count == 3 and r["status"] == "命中"
+    assert r["detailReview"]["error"] and len(r["targets"]) == 1
+
+
+@pytest.mark.parametrize("confirmed,expected", [([], "未命中"), ([1], "命中")])
+def test_smoke_crop_requires_context(monkeypatch, confirmed, expected):
+    first = {
+        "checks": [
+            {
+                "code": engine.rules.FIRE,
+                "facts": {"火焰来源": [], "烟雾来源": []},
+                "evidence": "未发现",
+            }
+        ],
+        "targets": [],
+    }
+    answers = [
+        first,
+        {"objects": []},
+        {"objects": [person([500, 200, 600, 350], "独立烟雾")]},
+        {"objects": []},
+        {"objects": []},
+        {"confirmed": confirmed},
+    ]
+    post = zoom_post(monkeypatch, [_provider_response(x) for x in answers])
+    r = engine.analyze(picture(), detail_task(engine.rules.FIRE))
+    assert post.call_count == 6 and r["status"] == expected
+    assert len(r["targets"]) == len(confirmed)
+    if confirmed:
+        assert r["targets"][0]["bbox"] == [700, 120, 760, 210]
+        assert r["checks"][0]["facts"]["烟雾来源"] == ["独立烟雾"]
+
+
+def test_zoom_excludes_occluded_and_obeys_color_rule():
+    scene = detail_task()["scenes"][0]
+    scene["params"].update({"头部遮挡": "跳过该目标", "安全帽颜色": "黄色"})
+    targets = engine.vl_detail.parse(
+        {"people": [person(HAT, "颜色不符"), person(None, "无法判断")]}, True
+    )
+    obj = engine.vl_detail.people_result(targets, scene)
+    assert len(obj["targets"]) == 1
+    assert engine.rules.decide(scene, obj["checks"][0]["facts"])[0] == "命中"
+
+
+@pytest.mark.parametrize(
+    "decision, verdict",
+    [("非头部", "未命中"), ("未戴", "命中"), ("不清楚", "无法判断")],
+)
+def test_zoom_isolated_violation_gets_context(monkeypatch, decision, verdict):
+    full = {"people": [person([120, 120, 180, 180], "已戴安全帽")]}
+    crop = {"people": [person([500, 500, 600, 600])]}
+    answers = [full, crop, *([{"people": []}] * 3), {"center": decision}]
+    zoom_post(monkeypatch, [_provider_response(x) for x in answers])
+    r = engine.analyze(picture(), detail_task())
+    assert r["detailReview"]["headCheck"] == decision
+    assert r["status"] == verdict
+    assert r["checks"][0]["facts"]["未戴安全帽"] == int(decision == "未戴")
+
+
+def test_detail_review_uses_remaining_retry_and_budget(monkeypatch):
+    first = {"people": [person(BODY, "已戴安全帽")]}
+    answers = [first, {"invalid": 1}, {"boxes": [{"id": 1, "bbox": HAT}]}]
+    zoom_post(monkeypatch, [_provider_response(x) for x in answers])
+    r = engine.analyze(picture(), detail_task())
+    assert r["detailReview"] == {"tiles": 0, "requests": 3, "retries": 1}
+    assert r["tokens"] == 300 and r["boxReview"]["tokens"] == 200
+    assert r["targets"][0]["bbox"] == HAT
+
+
+def test_detail_respects_shared_timeout(monkeypatch):
+    post = zoom_post(monkeypatch, [_provider_response({"people": []})])
+    monkeypatch.setattr(
+        engine, "time", SimpleNamespace(monotonic=Mock(side_effect=[0, 87]))
+    )
+    r = engine.analyze(picture(), detail_task())
+    assert post.call_count == 1 and r["detailReview"]["error"]
+
+
+def test_fire_fact_schema_retries_unknown_does_not(monkeypatch):
+    facts = {"烟雾来源": ["无法判断"], "火焰来源": []}
+    first = {
+        "checks": [{"code": engine.rules.FIRE, "facts": None, "evidence": "缺失"}],
+        "targets": [],
+    }
+    second = {
+        "checks": [{"code": engine.rules.FIRE, "facts": facts, "evidence": "待核查"}],
+        "targets": [],
+    }
+    post = zoom_post(
+        monkeypatch,
+        [_provider_response(x) for x in [first, second] + [{"objects": []}] * 4],
+    )
+    result = engine.analyze(picture(), detail_task(engine.rules.FIRE))
+    assert post.call_count == 6 and result["status"] == "无法判断"
+    assert result["detailReview"]["retries"] == 1
+
+
+def test_tile_never_counts_seam_or_full_body_as_an_extra_head():
+    d = engine.vl_detail
+    assert d.project({"bbox": [0, 100, 200, 300]}, [400, 0, 1000, 600]) is None
+    small = {"label": "未戴安全帽", "bbox": [410, 120, 460, 180]}
+    body = {"label": "未戴安全帽", "bbox": [400, 120, 500, 800]}
+    assert d.merge_people([body], [small], 1.5) == [small]

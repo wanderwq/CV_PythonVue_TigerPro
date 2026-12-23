@@ -17,6 +17,12 @@
       :selected="index"
       @select="index = $event"
     />
+    <p v-if="row.result.detailReview" class="wrap">
+      分区放大 · 已检查 {{ row.result.detailReview.tiles }} 个分区
+      · 格式重试 {{ row.result.detailReview.retries }} 次
+      · 共 {{ row.result.detailReview.requests }} 次请求（含复核）
+      <span v-if="row.result.detailReview.error"> · {{ row.result.detailReview.error }}</span>
+    </p>
     <p v-if="row.result.boxReview" class="wrap">
       异常框二次校验 · 发现 {{ row.result.boxReview.flagged }} 个，修正 {{ row.result.boxReview.corrected }} 个
       · 追加 {{ row.result.boxReview.requests }} 次请求

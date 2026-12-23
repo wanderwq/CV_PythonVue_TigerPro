@@ -118,7 +118,15 @@
       <label v-if="canVerify">
         <input v-model="verifyBoxes" type="checkbox" :disabled="busy" />
         异常框二次校验
-        <small>内置安全帽、明烟明火算法遇到异常框时，使用同一大模型，每帧每版本最多追加 1 次请求。</small>
+        <small>使用同一大模型复核位置。仅校验异常框时，每帧每版本最多追加 1 次请求。</small>
+      </label>
+      <label v-if="canVerify && verifyBoxes && selected.length === 1">
+        <input v-model="enhance[selected[0]]" type="checkbox" :disabled="busy" />
+        分区放大与格式重试
+        <small>
+          {{ selected[0] === 'VL_HELMET_001' ? '放大分区逐人检查安全帽，合并重复框。' : '放大分区查找远处微小烟火，低云雾场景需人工复核。' }}
+          内置算法按需检查四个分区，结构化输出异常最多重试一次，每帧每版本合计最多 8 次请求。
+        </small>
       </label>
       <p v-if="!catalog.ready" class="hint">
         应用接口待配置，当前可预览提示词、准备图片与抽帧。<router-link to="/ai/vl/settings"
@@ -209,6 +217,7 @@ const chosen = computed(() =>
   selected.value.map((code) => available.value.find((s) => s.code === code)).filter(Boolean),
 )
 const verifyBoxes = ref(true)
+const enhance = ref({ VL_HELMET_001: true, VL_FIRE_001: false })
 const canVerify = computed(() =>
   format.value !== 'JSON' && selected.value.some(code => ['VL_HELMET_001', 'VL_FIRE_001'].includes(code)),
 )
@@ -269,6 +278,8 @@ function task(other = false) {
     logic: logic.value,
     format: format.value,
     verifyBoxes: canVerify.value && verifyBoxes.value,
+    enhance:
+      canVerify.value && verifyBoxes.value && selected.value.length === 1 && enhance.value[selected.value[0]],
     roi: roi.value,
     options: opts.value,
   })
@@ -308,14 +319,22 @@ async function run(retry) {
         const { data } = await api.preview(t)
         const label = data.scenes.map((s) => s.name + ' ' + s.version).join('、')
         t.verifyBoxes = Boolean(data.verificationCodes?.length)
+        t.enhance = Boolean(data.detailVersion)
         for (const f of frames.value)
-          next.push({ frame: f, task: { ...t, source: f.source, name: f.name }, state: '等待中', label })
+          next.push({
+            frame: f,
+            task: { ...t, source: f.source, name: f.name },
+            maxRequests: data.maxRequests ?? (t.verifyBoxes ? 2 : 1),
+            state: '等待中',
+            label,
+          })
       }
     }
     if (disposed || cancelled.value || !next.length) return
-    const extraRequests = next.filter(j => j.task.verifyBoxes).length
-    const estimate = extraRequests
-      ? `基础请求 ${next.length} 次，发现异常框会重新发送同一画面校验，合计最多 ${next.length + extraRequests} 次`
+    const maximum = next.reduce((sum, job) => sum + job.maxRequests, 0)
+    const reviewHint = next.some(job => job.task.enhance) ? '按需重发画面及放大分区复核' : '按需重发画面校验异常框'
+    const estimate = maximum > next.length
+      ? `基础请求 ${next.length} 次，${reviewHint}，合计最多 ${maximum} 次`
       : `预计 ${next.length} 次请求`
     if (
       !(await ElMessageBox.confirm(

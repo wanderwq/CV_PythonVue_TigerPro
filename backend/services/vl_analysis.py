@@ -12,7 +12,7 @@ import requests
 from PIL import Image, ImageOps, UnidentifiedImageError
 from werkzeug.exceptions import BadGateway, BadRequest, ServiceUnavailable
 
-from services import vl_boxes
+from services import vl_boxes, vl_detail
 from services import vl_rules as rules
 from services.vl_boxes import valid_box
 from services.vl_catalog import GROUPS
@@ -211,8 +211,18 @@ def compile_task(data, resolve, defaults):
         and fmt != "JSON"
         and data.get("verifyBoxes") is True
     ]
+    detail = bool(review_codes and len(checks) == 1 and data.get("enhance") is True)
+    if detail and review_codes == [rules.HELMET]:
+        instructions = [vl_detail.people_prompt(checks[0], extra)]
+    elif detail:
+        instructions.insert(0, vl_detail.FIRE_GUIDE)
     return {
         "scenes": checks,
+        **(
+            {"detailVersion": "zoom-v1", "maxRequests": vl_detail.MAX_REQUESTS}
+            if detail
+            else {}
+        ),
         "boxVersion": "xyxy-v3" if review_codes else "xyxy-v2",
         **({"verificationCodes": review_codes} if review_codes else {}),
         "extra": extra,
@@ -402,6 +412,10 @@ def _post(url, **kwargs):
         return session.post(url, **kwargs)
 
 
+class InvalidOutput(BadGateway):
+    """A successful provider response whose content could not be parsed."""
+
+
 def _request(cfg, encoded, system, prompt, params):
     url, model, key = cfg
     payload = {
@@ -442,11 +456,16 @@ def _request(cfg, encoded, system, prompt, params):
             text = text.partition("\n")[2].rsplit("```", 1)[0]
         usage = body.get("usage") or {}
         tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
-        return json.loads(text), tokens if type(tokens) is int else None
+        try:
+            return json.loads(text), tokens if type(tokens) is int else None
+        except ValueError as exc:
+            error = InvalidOutput("模型未返回有效的结构化结果")
+            error.tokens = tokens if type(tokens) is int else None
+            raise error from exc
     except requests.RequestException as exc:
         raise BadGateway("视觉服务连接失败或超时，请稍后重试") from exc
     except (KeyError, IndexError, AttributeError, ValueError, TypeError) as exc:
-        raise BadGateway("模型未返回有效的结构化结果") from exc
+        raise InvalidOutput("模型未返回有效的结构化结果") from exc
 
 
 def analyze(image, task):
@@ -456,8 +475,63 @@ def analyze(image, task):
     encoded = base64.b64encode(image).decode("ascii")
     params = task["options"]
     started = time.monotonic()
-    obj, tokens = _request(cfg, encoded, task["system"], task["prompt"], params)
-    result = dict(normalize(obj, task), model=cfg[1], tokens=tokens)
+    stats = {"requests": 0, "tiles": 0, "retries": 0}
+    enhanced = task.get("detailVersion") == "zoom-v1"
+    tokens = 0
+
+    def charge(n):
+        nonlocal tokens
+        tokens = tokens + n if None not in (tokens, n) else None
+
+    def ask(frame, prompt, decode, *, box_review=False):
+        data = encoded if frame is image else base64.b64encode(frame).decode("ascii")
+        settings = params.copy()
+        if box_review:
+            settings["maxTokens"] = min(params["maxTokens"], 1024)
+        while True:
+            if stats["requests"] >= vl_detail.MAX_REQUESTS:
+                raise BadGateway("已达到单帧请求上限")
+            if stats["requests"]:
+                left = int(params["timeout"] - (time.monotonic() - started))
+                if left < 6:
+                    raise BadGateway("剩余时间不足")
+                settings.update(temperature=0, timeout=min(left, 30))
+            stats["requests"] += 1
+            try:
+                obj, usage = _request(cfg, data, task["system"], prompt, settings)
+            except InvalidOutput as exc:
+                charge(getattr(exc, "tokens", None))
+                if not enhanced or stats["retries"]:
+                    raise
+            except BadGateway:
+                charge(None)
+                raise
+            else:
+                charge(usage)
+                try:
+                    return decode(obj)
+                except BadGateway:
+                    if not enhanced or stats["retries"]:
+                        raise
+            stats["retries"] += 1
+            prompt += "\n上次格式无效。严格返回单个简短 JSON 对象，保留必填字段和类型，禁止重复或附加文字。"
+
+    def primary(obj):
+        if enhanced and task["verificationCodes"] == [rules.HELMET]:
+            obj = vl_detail.people_result(vl_detail.parse(obj, True), task["scenes"][0])
+        result = normalize(obj, task)
+        if enhanced:
+            vl_detail.validate_facts(result["checks"][0], task["scenes"][0])
+        return result
+
+    result = ask(image, task["prompt"], primary)
+    if enhanced:
+        result["detailReview"] = stats
+        try:
+            vl_detail.zoom(image, task, result, ask, normalize, stats)
+        except BadGateway:
+            stats["error"] = "分区检查未完成，保留整图结果，请人工复核"
+    result.update(model=cfg[1], tokens=tokens)
     if not task.get("verificationCodes") or task["format"] == "JSON":
         return result
 
@@ -466,7 +540,7 @@ def analyze(image, task):
     issues = vl_boxes.flag(targets, task["verificationCodes"])
     if not issues:
         return result
-    # One batch per frame, sharing the first request's timeout and selected area.
+    # One batch of issues per frame, sharing the task deadline and selected area.
     pending = dict(list(issues.items())[: vl_boxes.MAX_RECHECK])
     review = result["boxReview"] = {
         "flagged": len(issues),
@@ -478,26 +552,28 @@ def analyze(image, task):
     if remaining < 6:
         review["error"] = "剩余时间不足，已跳过二次校验"
         return result
-    review["requests"] = 1
+
+    def decode_boxes(obj):
+        if enhanced and (
+            not isinstance(obj, dict) or not isinstance(obj.get("boxes"), list)
+        ):
+            raise InvalidOutput("复核坐标格式无效")
+        return obj
+
+    before = stats["requests"]
+    previous = tokens
     try:
-        response, usage = _request(
-            cfg,
-            encoded,
-            task["system"],
-            vl_boxes.prompt(targets, pending),
-            dict(
-                params,
-                temperature=0,
-                maxTokens=min(params["maxTokens"], 1024),
-                timeout=min(remaining, 30),
-            ),
+        response = ask(
+            image, vl_boxes.prompt(targets, pending), decode_boxes, box_review=True
         )
     except BadGateway:
         review["error"] = "定位校验失败，首次识别判断已保留"
         result["tokens"] = None
         return result
-    result["tokens"] = tokens + usage if None not in (tokens, usage) else None
-    review["tokens"] = usage
+    finally:
+        review["requests"] = stats["requests"] - before
+    result["tokens"] = tokens
+    review["tokens"] = tokens - previous if tokens is not None else None
     review["checked"] = len(pending)
     review["corrected"] = vl_boxes.apply(targets, pending, response, image)
     return result
