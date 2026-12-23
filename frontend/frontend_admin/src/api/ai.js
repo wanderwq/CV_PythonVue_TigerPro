@@ -2,6 +2,7 @@ import request from './request'
 
 // ---------------- AI 检测模型
 export const modelApi = {
+  kyeeaiParameters: id => request.get('/ai/model/kyeeai-parameters', { params: { id } }),
   versionOptions: () => request.get('/ai/model/version-options'),
   versions: id => request.get(`/ai/model/${id}/versions`),
   startVersions: (id, name) => request.post(`/ai/model/${id}/versions`, { name }),

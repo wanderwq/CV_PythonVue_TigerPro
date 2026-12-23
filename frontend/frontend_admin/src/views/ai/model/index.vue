@@ -34,6 +34,7 @@
       <div class="toolbar">
         <el-button v-permission="'ai:model:add'" type="primary" :icon="Plus" @click="openAdd">新增模型</el-button>
         <el-button v-permission="'ai:model:remove'" type="danger" :icon="Delete" :disabled="!selectedIds.length" @click="batchRemove">批量删除{{ selectedIds.length ? `（${selectedIds.length}）` : "" }}</el-button>
+        <el-button v-permission="'ai:model:query'" :icon="DataAnalysis" @click="showParameters = true">kyeeai 参数统计</el-button>
       </div>
 
       <el-table :data="rows" v-loading="loading" border stripe @selection-change="onSelect" @sort-change="onSort">
@@ -133,6 +134,9 @@
       </div>
     </el-card>
 
+    <el-dialog v-model="showParameters" title="kyeeai 模型参数统计" width="min(1200px, 96vw)" top="5vh" destroy-on-close>
+      <KyeeaiParameters />
+    </el-dialog>
     <ModelVersions ref="versions" @change="load" @test="openTest" />
     <!-- 权重格式转换 -->
     <el-dialog v-model="convDialog" :title="`权重转换 · ${convModel.modelName}`" width="580px" @closed="stopConvTimer">
@@ -352,6 +356,7 @@
       destroy-on-close
     >
       <div class="model-detail-body">
+        <KyeeaiParameters v-if="detailModel.hub === 'kyeeai'" :key="detailModel.id" :model-id="detailModel.id" />
         <SelectedModelGuide
           v-if="detailModel.id"
           :model="detailModel"
@@ -444,10 +449,11 @@
 
 <script setup>
 import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount } from "vue";
+import KyeeaiParameters from "./KyeeaiParameters.vue";
 import ModelVersions from "./ModelVersions.vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { Search, Refresh, Plus, Edit, Delete, UploadFilled, Download, VideoPlay, ZoomIn, Switch, InfoFilled } from "@element-plus/icons-vue";
+import { DataAnalysis, Search, Refresh, Plus, Edit, Delete, UploadFilled, Download, VideoPlay, ZoomIn, Switch, InfoFilled } from "@element-plus/icons-vue";
 
 import { modelApi } from "../../../api/ai";
 import { syncContainCanvas, canvasOffsetToImageXY } from "../../../utils/containCanvas";
@@ -458,6 +464,7 @@ import DetectionSummary from "../DetectionSummary.vue";
 const router = useRouter();
 const route = useRoute();
 const versions = ref();
+const showParameters = ref(false);
 
 const loading = ref(false);
 const saving = ref(false);
@@ -1097,6 +1104,7 @@ const runDetect = async (opt) => {
 const onTResize = () => tSync();
 
 onMounted(() => {
+  if (route.query.parameters === "kyeeai") showParameters.value = true;
   if (/^[1-9][0-9]*$/.test(route.query.versions)) versions.value.open(route.query.versions, route.query.number);
   load();
   loadCategories();

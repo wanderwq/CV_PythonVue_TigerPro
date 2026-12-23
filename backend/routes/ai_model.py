@@ -21,7 +21,7 @@ from werkzeug.exceptions import Forbidden
 from models.training import ModelRevision, RevisionDecision
 from security import current_user
 from services import cpu_asr
-from services import image_detection, workshop
+from services import image_detection, workshop, kyeeai_inventory
 
 ai_model_bp = Blueprint("ai_model", __name__, url_prefix="/api/ai/model")
 
@@ -95,6 +95,17 @@ def list_models():
     return jsonify(code=0, data={"rows": [dict(m.to_dict(), revision=versions.get(m.id)) for m in rows], "total": total})
 
 
+@ai_model_bp.get("/kyeeai-parameters")
+@permission_required("ai:model:query")
+def kyeeai_parameters():
+    from security import has_perm
+    mid = request.args.get("id")
+    if mid is not None and (not mid.isdecimal() or len(mid) > 10):
+        return jsonify(code=400, message="无效的模型 ID"), 400
+    return jsonify(code=0, data=kyeeai_inventory.inventory(
+        int(mid) if mid else None, training=has_perm(current_user(), "ai:training:query")))
+
+
 @ai_model_bp.get("/version-options")
 @permission_required("ai:model:query")
 @permission_required("ai:training:query")
@@ -117,7 +128,8 @@ def version_options():
 @permission_required("ai:model:query")
 @permission_required("ai:training:query")
 def list_versions(mid):
-    return jsonify(code=0, data=model_versions.history(AiModel.query.get_or_404(mid)))
+    history = model_versions.history(AiModel.query.get_or_404(mid))
+    return jsonify(code=0, data=kyeeai_inventory.attach_parameters(history))
 
 
 @ai_model_bp.post("/<int:mid>/versions")

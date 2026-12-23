@@ -92,9 +92,9 @@
             <h3>V{{ current.number }} · {{ source(current) }}</h3>
             <dl>
               <dt>权重格式</dt><dd>{{ current.format || '未产出' }} · {{ current.framework || '外部导入' }}</dd>
-              <dt>输入尺寸</dt><dd>{{ current.evaluation?.input || (current.headProfile
+              <dt>输入尺寸</dt><dd>{{ current.evaluation?.input || current.weightParameters?.input || (current.headProfile
                 ? current.headProfile.width + ' × ' + current.headProfile.height : current.parameters?.imgsz ?? '未记录') }}</dd>
-              <dt>模型参数量</dt><dd>{{ current.evaluation?.paramCount?.toLocaleString('zh-CN') ?? '未记录' }}</dd>
+              <dt>模型参数量</dt><dd>{{ (current.weightParameters?.paramCount ?? current.evaluation?.paramCount)?.toLocaleString('zh-CN') ?? '未记录' }}</dd>
               <template v-if="current.dataset">
                 <dt>训练数据</dt><dd>#{{ current.dataset.id }} {{ current.dataset.name }} · {{ current.dataset.classes.join('、') }}</dd>
                 <dt>轮次</dt><dd>实际 {{ current.epoch }} / 计划 {{ current.epochs }}<span v-if="current.bestEpoch"> · 最佳第 {{ current.bestEpoch }} 轮</span></dd>
