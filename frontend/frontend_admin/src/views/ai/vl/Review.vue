@@ -10,22 +10,13 @@
       >{{ row.task.roi ? '选区画面 · ' : '' }}{{ row.model }} · {{ row.result.elapsedMs }} ms ·
       {{ row.result.tokens ?? '—' }} Token</small
     >
-    <div class="canvas">
-      <img :src="row.image" alt="本次提交的画面" />
-      <template v-if="annotated">
-        <button
-          v-for="{ t, i } in boxes"
-          :key="i"
-          class="bbox"
-          :class="{ focus: i === index }"
-          :style="boxStyle(t.bbox)"
-          :title="t.evidence"
-          @click="index = i"
-        >
-          <span>{{ i + 1 }} {{ t.label }}</span>
-        </button>
-      </template>
-    </div>
+    <TargetOverlay
+      :src="row.image"
+      :annotated="annotated"
+      :boxes="boxes"
+      :selected="index"
+      @select="index = $event"
+    />
     <div v-for="c in row.result.checks" :key="c.code">
       <b>{{ c.name }} · {{ c.status }}</b>
       <p class="wrap">{{ c.evidence }}</p>
@@ -65,7 +56,8 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { boxStyle, downloadJSON } from './util'
+import { downloadJSON } from './util'
+import TargetOverlay from './TargetOverlay.vue'
 import { api } from './api'
 const props = defineProps({ row: Object })
 const emit = defineEmits(['saved'])
@@ -113,41 +105,6 @@ async function save() {
 }
 </script>
 <style scoped>
-.canvas {
-  position: relative;
-  align-self: center;
-  max-width: 100%;
-}
-.canvas img {
-  display: block;
-  max-width: 100%;
-  max-height: 470px;
-}
-.bbox {
-  position: absolute;
-  border: 2px solid #178293;
-  background: transparent;
-  padding: 0;
-  cursor: pointer;
-  overflow: hidden;
-}
-.bbox.focus,
-.bbox:hover {
-  border-color: #e06512;
-  z-index: 1;
-}
-.bbox span {
-  background: #056371;
-  color: white;
-  position: absolute;
-  top: 0;
-  left: 0;
-  font-size: 12px;
-  padding: 2px 5px;
-}
-.bbox.focus span {
-  background: #a43a05;
-}
 .vl-btn {
   text-align: left;
 }
