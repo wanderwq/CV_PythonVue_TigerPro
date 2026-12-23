@@ -1,15 +1,23 @@
 <template>
-  <el-button v-permission="'system:openapp:add'" type="primary" :icon="Key"
-             :disabled="!available.length" @click="open">
-    一键生成 WorkBuddy 配置
-  </el-button>
+  <div class="skill-actions">
+    <el-button type="primary" plain :icon="Download" :loading="downloading" @click="downloadSkill">
+      下载 WorkBuddy Skill v{{ skillVersion }}
+    </el-button>
+    <el-button v-permission="'system:openapp:add'" type="primary" :icon="Key"
+               :disabled="!available.length" @click="open">
+      一键生成 WorkBuddy 配置
+    </el-button>
+  </div>
 
   <el-dialog v-model="visible" :title="issued ? 'WorkBuddy 接入凭据已生成' : '生成 WorkBuddy 接入配置'"
              width="min(560px, 94vw)" append-to-body destroy-on-close
              :close-on-click-modal="false" :close-on-press-escape="!busy && !issued"
              :show-close="!busy && !issued" @closed="clear">
     <template v-if="issued">
-      <p class="intro">请在本机运行接入包中的 <code>scripts/setup.command</code>，按提示分别粘贴以下两项。</p>
+      <p class="intro">
+        <el-link type="primary" :disabled="downloading" @click="downloadSkill">下载接入包</el-link>
+        后解压，在本机运行 <code>scripts/setup.command</code>，按提示分别粘贴以下两项。
+      </p>
       <el-form label-position="top" @submit.prevent>
         <el-form-item label="App ID">
           <el-input readonly :model-value="issued.appId">
@@ -57,8 +65,9 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { CopyDocument, Key } from '@element-plus/icons-vue'
+import { CopyDocument, Download, Key } from '@element-plus/icons-vue'
 import { openAppApi } from '../../../api/system'
+import { downloadSkill, downloading, skillVersion } from '../../../utils/workbuddyDownload'
 import groups from './workbuddyScopes.json'
 
 const props = defineProps({ available: { type: Array, required: true } })
@@ -123,6 +132,8 @@ async function copy(value) {
 </script>
 
 <style scoped>
+.skill-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.skill-actions .el-button { margin: 0; }
 .intro { margin: 0 0 16px; color: var(--el-text-color-regular); line-height: 1.7; }
 .scopes { margin-bottom: 16px; padding: 4px 14px; border: 1px solid var(--el-border-color-light); border-radius: 8px; }
 .scope-row { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 0; }

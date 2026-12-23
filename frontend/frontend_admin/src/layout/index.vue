@@ -105,6 +105,9 @@
               <el-dropdown-menu>
                 <el-dropdown-item v-if="store.isAdmin" disabled>超级管理员 · 全组织权限</el-dropdown-item>
                 <el-dropdown-item command="home">工作台</el-dropdown-item>
+                <el-dropdown-item command="workbuddy" :disabled="downloading">
+                  {{ downloading ? '正在下载…' : '下载 WorkBuddy Skill v' + skillVersion }}
+                </el-dropdown-item>
                 <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
               </el-dropdown-menu>
             </template>
@@ -139,6 +142,7 @@ import { ElMessageBox } from 'element-plus'
 
 import { useUserStore } from '../store/user'
 import { logout as logoutApi } from '../api/auth'
+import { downloadSkill, downloading, skillVersion } from '../utils/workbuddyDownload'
 import { resolvePortalUrl } from '../utils/portal'
 import { activeMenuKey, buildNavigation, navigationEntries, searchNavigation } from './navigation'
 import MenuItem from './MenuItem.vue'
@@ -306,6 +310,8 @@ const portalUrl = computed(() => resolvePortalUrl())
 const onCommand = async (cmd) => {
   if (cmd === 'home') {
     router.push('/index')
+  } else if (cmd === 'workbuddy') {
+    await downloadSkill()
   } else if (cmd === 'logout') {
     await ElMessageBox.confirm('确定退出登录？', '提示', { type: 'warning' })
     try { await logoutApi() } catch (e) { /* ignore */ }

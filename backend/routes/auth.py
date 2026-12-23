@@ -1,4 +1,7 @@
-from flask import Blueprint, request, jsonify
+import re
+from pathlib import Path
+
+from flask import Blueprint, current_app, jsonify, request, send_file
 from flask_jwt_extended import create_access_token
 
 from extensions import db
@@ -6,6 +9,21 @@ from models import User, Role, Menu
 from security import login_required, current_user
 
 auth_bp = Blueprint("auth", __name__, url_prefix="/api/auth")
+
+
+@auth_bp.get("/downloads/workbuddy/<version>")
+@login_required
+def download_workbuddy(version):
+    """Serve only the instance-specific, credential-free Skill release."""
+    if not re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,3}", version):
+        return jsonify(code=404, message="接入包版本无效"), 404
+    directory = Path(current_app.config["BASE_DIR"]).parent / "var" / "downloads"
+    package = directory / f"ai-platform-workbuddy-{version}.zip"
+    if package.is_symlink() or not package.is_file():
+        return jsonify(code=404, message="此版本接入包尚未上线，请联系管理员"), 404
+    response = send_file(package, mimetype="application/zip", as_attachment=True)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 def _menu_tree(menus):
