@@ -378,6 +378,12 @@
         </template>
       </div>
       <DetectionSummary :result="testResult" />
+      <el-alert v-if="testResult?.se5" :closable="false"
+        :type="testResult.se5.review || testResult.se5.truncated ? 'warning' : 'info'"
+        :title="[testResult.se5.workflow, testResult.se5.regions ? '局部区域 ' + testResult.se5.regions : '',
+          '置信度阈值 ' + testResult.se5.confidence, 'NMS ' + testResult.se5.nms,
+          testResult.se5.truncated ? '仅对前 12 人做局部复检' : '', testResult.se5.review,
+          testResult.se5.gangways ? '未检出不能作为未挂网的依据' : ''].filter(Boolean).join(' · ')" />
 
       <el-empty v-if="!testResult && !detecting" description="选择一张图片进行检测" />
       <div v-loading="detecting" class="test-body">
@@ -407,6 +413,7 @@
                 <template #default="{ row, $index }">
                   <span class="cls-dot" :style="{ background: tBoxColor($index) }"></span>
                   {{ row.className }}
+                  <small v-if="row.rawClassName">（{{ row.stage }} · #{{ row.classId }}）</small>
                 </template>
               </el-table-column>
               <el-table-column label="置信度" width="100">
@@ -1023,6 +1030,10 @@ const openTest = (row) => {
   }
   testResult.value = null;
   tActive.value = -1;
+  // Interactive starting points only. Saved pipelines retain their explicit thresholds.
+  const se5Defaults = { "bm-hotwork": 0.35, "bm-fishing": 0.35, "bm-swimming": 0.30,
+    "bm-boat-life-jacket": 0.30, "bm-uav-people-vehicle": 0.35 };
+  testConf.value = (row.hub === "kyeeai" && se5Defaults[row.modelKey]) || 0.25;
   Object.assign(testModel, { id: row.id, modelName: row.modelName });
   testDialog.value = true;
 };

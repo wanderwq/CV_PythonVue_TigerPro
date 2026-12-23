@@ -150,6 +150,16 @@ def _match_class(name: str, targets: list[str]) -> bool:
     return False
 
 
+def _matches_detection(d: dict, targets: list[str]) -> bool:
+    if not d.get("rawClassName"):
+        return _match_class(d.get("className", ""), targets)
+    # Exact matching keeps 防毒面具 and 未戴防毒面具 mutually exclusive.
+    names = {_norm(d["rawClassName"]), _norm(d.get("className"))}
+    if "人员" in names:
+        names.update(map(_norm, _PERSON_ALIASES))
+    return any(_norm(t) in names for t in targets)
+
+
 def _filter_dets(detections: list[dict], min_conf: float) -> list[dict]:
     out = []
     for d in detections or []:
@@ -171,7 +181,7 @@ def _crowd_class_targets(cfg: dict) -> list[str]:
 
 def count_persons(detections: list[dict], min_conf: float = 0.25) -> int:
     dets = _filter_dets(detections, min_conf)
-    return sum(1 for d in dets if _match_class(d.get("className", ""), list(_PERSON_ALIASES)))
+    return sum(1 for d in dets if _matches_detection(d, list(_PERSON_ALIASES)))
 
 
 def _eval_class_presence(rule, cfg: dict, detections: list[dict]) -> dict | None:
@@ -182,9 +192,10 @@ def _eval_class_presence(rule, cfg: dict, detections: list[dict]) -> dict | None
     if key == "ppe-no-hardhat":
         # Hardhat and NO-Hardhat are opposite labels in the same PPE model.
         labels = {_norm(t) for t in classes} - {""}
-        hits = [d for d in dets if _norm(d.get("className")) in labels]
+        hits = [d for d in dets if _norm(d.get("className")) in labels
+                or _norm(d.get("rawClassName")) in labels]
     else:
-        hits = [d for d in dets if _match_class(d.get("className", ""), classes)]
+        hits = [d for d in dets if _matches_detection(d, classes)]
     if not hits:
         return None
     names = sorted({d.get("className", "") for d in hits})
@@ -209,7 +220,7 @@ def _eval_count_threshold(rule, cfg: dict, detections: list[dict]) -> dict | Non
     min_conf = float(cfg.get("min_confidence", 0.25))
     dets = _filter_dets(detections, min_conf)
     targets = _crowd_class_targets(cfg)
-    hits = [d for d in dets if _match_class(d.get("className", ""), targets)]
+    hits = [d for d in dets if _matches_detection(d, targets)]
     count = len(hits)
     if count < min_count:
         return None
@@ -326,7 +337,7 @@ def _eval_line_crossing(rule, cfg: dict, detections: list[dict], ctx: dict | Non
         hits = []
 
         for d in dets:
-            if not _match_class(d.get("className", ""), targets):
+            if not _matches_detection(d, targets):
                 continue
             tid = d.get("trackId", d.get("track_id"))
             if tid is None:
@@ -438,7 +449,7 @@ def _eval_zone_crossing(rule, cfg: dict, detections: list[dict], ctx: dict | Non
         hits = []
 
         for d in dets:
-            if not _match_class(d.get("className", ""), targets):
+            if not _matches_detection(d, targets):
                 continue
             tid = d.get("trackId", d.get("track_id"))
             if tid is None:

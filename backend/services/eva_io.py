@@ -238,6 +238,10 @@ def output(kind, c, p, img, state, now, regions, debug):
 
 
 def predict(kind, path, data, c, model, detect, conf):
+    if kind == "detect.general":
+        from services.se5_detection import LABELS, verified
+        if model in LABELS and verified(path, model):
+            return detect(path, data, conf=conf, draw=False, model_key=model, iou=c.get("nms"))["detections"]
     if kind == "detect.yolo":
         return detect(path, data, conf=conf, draw=False, model_key=model, iou=c["nms"]).get("detections", [])
     import inference

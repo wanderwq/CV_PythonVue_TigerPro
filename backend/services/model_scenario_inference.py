@@ -815,6 +815,10 @@ def _predict_objects(model: AiModel, path: Path, raw: bytes, form, scenario: dic
             if obb or str(model.task or "").lower() == "obb":
                 return ym.detect_obb(str(path), raw, conf=conf, draw=True, model_key=model_key)
             return ym.detect_image(str(path), raw, conf=conf, draw=True, model_key=model_key)
+        from services.se5_detection import LABELS, verified
+        if not obb and model_key in LABELS and verified(path, model_key):
+            from inference import detect_image
+            return detect_image(str(path), raw, conf=conf, draw=True, model_key=model_key)
         return _predict_detection(
             _detection_weight(path), raw, conf=conf, imgsz=size, obb=obb,
         )

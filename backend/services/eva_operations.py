@@ -167,7 +167,11 @@ def box(label, rect, **extra):
 
 def paint(img, boxes, thickness=2):
     out = img.copy()
+    special = []
     for b in boxes:
+        if b.get("rawClassName"):
+            special.append(b)
+            continue
         pts = polygon(b).astype(np.int32)
         if b.get("contour"):
             pts = np.int32(b["contour"])
@@ -175,6 +179,9 @@ def paint(img, boxes, thickness=2):
         for point in b.get("points", []):
             cv2.circle(out, tuple(map(int, point[:2])), 3, (40, 200, 255), -1)
         cv2.putText(out, str(b.get("className", "")), tuple(pts[0]), 0, 0.55, (60, 230, 120), 1, cv2.LINE_AA)
+    if special:
+        from services.se5_detection import draw
+        return draw(out, special, thickness)
     return out
 
 

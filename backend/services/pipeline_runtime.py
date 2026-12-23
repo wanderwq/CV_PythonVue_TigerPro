@@ -167,7 +167,11 @@ def _draw_overlay(
         if len(pts) >= 3:
             arr = np.array(pts, dtype=np.int32).reshape((-1, 1, 2))
             cv2.polylines(out, [arr], True, (0, 255, 255), 2)
+    special = []
     for d in dets:
+        if d.get("rawClassName"):
+            special.append(d)
+            continue
         bbox = d.get("bbox") or []
         if len(bbox) < 4:
             continue
@@ -182,6 +186,9 @@ def _draw_overlay(
             out, label, (x1, max(16, y1 - 6)),
             cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA,
         )
+    if special:
+        from services.se5_detection import draw
+        return draw(out, special)
     return out
 
 
@@ -452,6 +459,8 @@ def _apply_tracking(sess: PipelineSession, dets: list[dict]) -> list[dict]:
         if d.get("bbox") and len(d.get("bbox") or []) >= 4
     ])
     out = []
+    raw_names = {(d.get("classId"), d.get("className")): d["rawClassName"]
+                 for d in dets if d.get("rawClassName")}
     for t in tracked:
         item = {
             "className": getattr(t, "class_name", None) or "object",
@@ -461,6 +470,9 @@ def _apply_tracking(sess: PipelineSession, dets: list[dict]) -> list[dict]:
             "trackId": int(getattr(t, "track_id", 0) or 0),
             "localTrackId": int(getattr(t, "track_id", 0) or 0),
         }
+        raw = raw_names.get((item["classId"], item["className"]))
+        if raw:
+            item["rawClassName"] = raw
         out.append(item)
     sess.stats["tracks"] = int(sess.stats.get("tracks") or 0) + len(out)
     return out

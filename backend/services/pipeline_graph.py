@@ -323,11 +323,13 @@ def postprocess(kind, cfg, p, img, state, info):
         p.boxes = [b for b in p.boxes if b.get("confidence", 0) >= cfg.get("threshold", 0.5)]
     elif kind == "logic.classes":
         wanted = {str(s).strip() for s in cfg["classes"]}
-        p.boxes = [b for b in p.boxes if str(b.get("classId")) in wanted or b.get("className") in wanted]
+        p.boxes = [b for b in p.boxes if str(b.get("classId")) in wanted or b.get("className") in wanted
+                   or b.get("rawClassName") in wanted]
     elif kind == "logic.enable":
         labels = {s.strip() for s in cfg.get("labels", "").split(",") if s.strip()}
         p.ready = sum(
-            not labels or b.get("className") in labels or str(b.get("classId")) in labels for b in p.boxes
+            not labels or b.get("className") in labels or b.get("rawClassName") in labels
+            or str(b.get("classId")) in labels for b in p.boxes
         ) >= cfg.get("minimum", 1)
     elif kind == "logic.temporal":
         history = state.setdefault("history", deque(maxlen=int(cfg.get("window", 5))))
@@ -410,6 +412,7 @@ class Graph:
                 if (
                     cfg.get("classes")
                     and det.get("className") not in cfg["classes"]
+                    and det.get("rawClassName") not in cfg["classes"]
                     and str(det.get("classId")) not in cfg["classes"]
                 ):
                     continue
@@ -421,6 +424,9 @@ class Graph:
                     modelKey=model,
                     detectionId=f"{key}-{len(boxes)}",
                 )
+                if "cropBox" in item:
+                    cl, ct, cr, cb = item["cropBox"]
+                    item["cropBox"] = [cl * sx + x, ct * sy + y, cr * sx + x, cb * sy + y]
                 for attr in ("points", "contour", "obb"):
                     if attr in item:
                         item[attr] = [[pt[0] * sx + x, pt[1] * sy + y, *pt[2:]] for pt in item[attr]]

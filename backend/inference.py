@@ -1452,6 +1452,17 @@ def detect_image(abs_path, image_bytes, conf=0.25, draw=True, model_key=None, io
     if img is None:
         raise ValueError("无法解析图片")
 
+    from services import se5_detection
+    special = se5_detection.detector(abs_path, model_key)
+    if special is not None:
+        rows, info = special.predict(img, conf, iou)
+        image_b64 = None
+        if draw:
+            ok, buf = cv2.imencode(".jpg", se5_detection.draw(img, rows))
+            image_b64 = base64.b64encode(buf.tobytes()).decode() if ok else None
+        return dict(detections=rows, count=len(rows), imageBase64=image_b64,
+                    width=img.shape[1], height=img.shape[0], se5=info)
+
     model = _get_model(abs_path)
     h, w = img.shape[:2]
 
@@ -1554,8 +1565,10 @@ def detect_video(
                                      alert_rules=alert_rules,
                                      alert_source_key=alert_source_key,
                                      alert_icon_duration_sec=alert_icon_duration_sec)
-    model = _get_model(abs_path)
-    class_names = _model_class_names(model)
+    from services import se5_detection
+    special = se5_detection.detector(abs_path, model_key)
+    model = None if special else _get_model(abs_path)
+    class_names = [] if special else _model_class_names(model)
     is_rocket = _is_rocket_tracking_model(model_key=model_key, class_names=class_names)
 
     cap = cv2.VideoCapture(src_path)
@@ -1581,8 +1594,16 @@ def detect_video(
             ok, frame = cap.read()
             if not ok:
                 break
-            r = model.predict(frame, **_yolo_predict_kwargs(conf=conf, imgsz=yolo_imgsz))[0]
-            if is_rocket:
+            if not special:
+                r = model.predict(frame, **_yolo_predict_kwargs(conf=conf, imgsz=yolo_imgsz))[0]
+            if special:
+                frame_dets_for_alert, _ = special.predict(frame, conf)
+                for d in frame_dets_for_alert:
+                    name = d["className"]
+                    class_counts[name] = class_counts.get(name, 0) + 1
+                    total_det += 1
+                plotted = se5_detection.draw(frame, frame_dets_for_alert)
+            elif is_rocket:
                 detections = _yolo_result_to_detections(r)
                 detections = _refine_rocket_detect_detections(detections, w, h)
                 frame_dets_for_alert = detections
