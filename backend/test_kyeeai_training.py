@@ -15,6 +15,19 @@ from test_project_workspace import workspace  # noqa: F401
 JOBS = "/api/ai/training/jobs"
 
 
+def test_original_graph_profiles():
+    keys = set()
+    for sha, (key, width, height, count) in kyeeai_profiles.GRAPHS.items():
+        assert len(bytes.fromhex(sha)) == 32
+        assert key not in keys  # detection_bases indexes originals by model key
+        keys.add(key)
+        assert width > 0 and height > 0 and width % 32 == height % 32 == 0
+        assert count > 0
+        assert kyeeai_profiles.profile({"sha256": sha}) == dict(
+            key=key, width=width, height=height, count=count, names=[])
+    assert kyeeai_profiles.profile({"sha256": "0" * 64, "source": "kyeeai"}) is None
+
+
 def original(workspace, path=None):
     client, folder, _ = workspace
     root = folder.parents[2]

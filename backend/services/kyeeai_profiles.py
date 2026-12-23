@@ -14,6 +14,17 @@ GRAPHS = {
     "58da05bb9aa8d53318b85e0ac0478a32d5f60da6ce5f2e08241adbf6a371789d": ("bm-minor-helmet", 224, 224, 3),
     "889f8896a95e19b22308b055bef9d1cffa04b913c88d0d359861cc6b9bfb3e1c": ("bm-people", 640, 384, 5),
     "2b14ee313a43aed81e73d5968057c1c48ffc4e4df53056482a44959b08c57fae": ("bm-sleeping-det", 768, 448, 6),
+    # SE5 4X, phase 1. Only the original adapted graphs are training bases.
+    "58888705f855fc8e2fcaecb8d24be468df17b84eec7b46b5352513ce747b9215": ("bm-boat", 832, 480, 4),
+    "6825e5a8163f5fe345ee82a0137bd780405949e212c31d82b18007ce66c8a7fe": ("bm-boat-hatch", 640, 384, 2),
+    "84397a21a7a067e4e712c354b839456ac459e94680028014f3d9765854e5b282": ("bm-boat-life-jacket", 256, 256, 6),
+    "79eec22bc63ad5b7bba90fcb1e202e27a678df7406961e15b10802f6fb0e2f4e": ("bm-boat-safety-net", 832, 480, 2),
+    "a6978a3e1c1f3b7378e8deba6c5725ee14bb159e1a57c475f6c832d836181116": ("bm-fire-big", 768, 448, 2),
+    "d75007d6b0e0f03861bbd41fce3ee8ef1e87f21345052a163562b312fe0497a3": ("bm-fishing", 832, 576, 3),
+    "2987eea0df0047f3823c1d278f60cce91ded2bb019e5c400e6c90aca31284d15": ("bm-hotwork", 832, 480, 3),
+    "ee4d2e8243ce9bbd0cd377ba42f8a460f5bd13ae07374a4cf8406892eda82557": ("bm-minor-protective", 256, 256, 14),
+    "7179a0157cbcdeebb0b9181d18997dbf9a3fb5778b14dd0a8d3322c1588e68ef": ("bm-swimming", 960, 544, 2),
+    "346d5cfca1d0f83c1ed70bee0a5367503a135fb36f2907426bb9a030a45374a7": ("bm-uav-people-vehicle", 1280, 768, 8),
 }
 
 FRAMEWORK = "kyeeai-head"
