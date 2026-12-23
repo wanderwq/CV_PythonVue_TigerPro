@@ -616,7 +616,7 @@ onMounted(loadModels)
 onBeforeUnmount(() => {
   clearMedia(true)
 })
-useWorkshopSelection(modelOptions, modelId)
+useWorkshopSelection(modelOptions, modelId, null, ({ audio }) => onPick({ raw:audio }))
 </script>
 
 <style scoped>

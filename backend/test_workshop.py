@@ -83,3 +83,37 @@ class WorkshopTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.publish()
         self.assertEqual(self.read()["count"], 2)
+
+
+class CuratedInputTests(unittest.TestCase):
+    def setUp(self):
+        from zipfile import ZipFile
+        import json
+
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.model = SimpleNamespace(id=7, model_key="desk", task="object-detection", status="0")
+        folder = self.root / "workshop/inputs"
+        folder.mkdir(parents=True)
+        with ZipFile(folder / "7.zip", "w") as z:
+            z.writestr("info.json", json.dumps(dict(key="desk", task=self.model.task,
+                                                   parts=["sample", "secret", "pair"])))
+            z.writestr("sample", b"fixture")
+            z.writestr("secret", b"not exposed")
+
+    def test_original_is_not_an_inference(self):
+        item = workshop.catalog_item(self.root, self.model)
+        self.assertTrue(item["inputOnly"] and item["hasSample"])
+        self.assertEqual(item["inputs"], ["sample"])
+        self.assertIsNone(workshop.read(self.root, self.model, "result"))
+        self.assertEqual(workshop.curated(self.root, self.model, "sample"), b"fixture")
+        self.assertIsNone(workshop.curated(self.root, self.model, "secret"))
+        self.assertIsNone(workshop.curated(self.root, self.model, "../info.json"))
+
+    def test_inputs_bound_to_model_and_task(self):
+        self.model.model_key = "other"
+        self.assertIsNone(workshop.catalog_item(self.root, self.model))
+        self.model.model_key = "desk"
+        self.model.task = "text-to-speech"
+        self.assertIsNone(workshop.curated(self.root, self.model, "sample"))

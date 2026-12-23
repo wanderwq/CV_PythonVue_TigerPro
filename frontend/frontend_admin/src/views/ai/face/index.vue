@@ -1469,7 +1469,7 @@ onBeforeUnmount(() => {
   clearImageResult()
   stopEnrollCam()
 })
-useWorkshopSelection(modelOptions, modelId)
+useWorkshopSelection(modelOptions, modelId, null, ({ image }) => onUploadImage({ file:image }))
 </script>
 
 <style scoped>

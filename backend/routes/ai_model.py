@@ -1913,8 +1913,8 @@ def save_model_image_settings(mid):
 def workshop_examples():
     root = current_app.config["UPLOAD_FOLDER"]
     items = {}
-    for model in AiModel.query.filter_by(status="0").all():
-        info = workshop.read(root, model)
+    for model in AiModel.query.all():
+        info = workshop.catalog_item(root, model)
         if info:
             items[model.id] = info
     return jsonify(code=0, data=items)
@@ -1923,14 +1923,31 @@ def workshop_examples():
 @ai_model_bp.get("/<int:mid>/workshop/<part>")
 @permission_required("ai:model:list")
 def workshop_image(mid, part):
-    if part not in workshop.MEDIA:
+    if part not in workshop.MEDIA and part not in workshop.INPUT_TYPES:
         return jsonify(code=404, message="未知样例类型"), 404
     model = AiModel.query.get_or_404(mid)
-    data = workshop.read(current_app.config["UPLOAD_FOLDER"], model, part)
+    root = current_app.config["UPLOAD_FOLDER"]
+    data = workshop.curated(root, model, part) if part in workshop.INPUT_TYPES else None
+    if data is None and part in workshop.MEDIA:
+        data = workshop.read(root, model, part)
     if not data:
         return jsonify(code=404, message="样例不可用，请刷新工坊"), 404
-    mime = "audio/wav" if part == "audio" else "image/jpeg"
+    mime = workshop.INPUT_TYPES.get(part, "audio/wav" if part == "audio" else "image/jpeg")
     return data, 200, {"Content-Type": mime, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+
+
+@ai_model_bp.post("/<int:mid>/workshop/compare")
+@permission_required("ai:model:list")
+@permission_required("ai:model:query")
+def compare_workshop_pair(mid):
+    model = AiModel.query.get_or_404(mid)
+    try:
+        return jsonify(code=0, data=workshop.compare_pair(current_app.config["UPLOAD_FOLDER"], model))
+    except ValueError as exc:
+        return jsonify(code=400, message=str(exc)), 400
+    except Exception:
+        current_app.logger.exception("Workshop pair comparison failed for %s", mid)
+        return jsonify(code=500, message="样图比对失败，请检查模型环境"), 500
 
 
 @ai_model_bp.post("/<int:mid>/detect")

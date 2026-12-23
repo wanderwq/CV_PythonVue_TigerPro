@@ -165,7 +165,7 @@ const clearAll = () => {
 
 onMounted(loadModels)
 onBeforeUnmount(() => { if (previewSrc.value) URL.revokeObjectURL(previewSrc.value) })
-useWorkshopSelection(route.query.task === 'text-recognition' ? recModels : detModels, route.query.task === 'text-recognition' ? recId : detId)
+useWorkshopSelection(route.query.task === 'text-recognition' ? recModels : detModels, route.query.task === 'text-recognition' ? recId : detId, null, ({ image }) => onPick({ raw:image }))
 </script>
 
 <style scoped>

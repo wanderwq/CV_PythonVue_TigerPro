@@ -158,7 +158,7 @@ const clearAll = () => {
 }
 
 onMounted(loadModels)
-useWorkshopSelection(modelOptions, modelId)
+useWorkshopSelection(modelOptions, modelId, null, ({ image }) => onPick({ raw:image }))
 onBeforeUnmount(() => { if (previewSrc.value) URL.revokeObjectURL(previewSrc.value) })
 </script>
 

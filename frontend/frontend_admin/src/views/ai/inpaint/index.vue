@@ -349,7 +349,7 @@ onUnmounted(() => {
   window.removeEventListener('resize', onResize)
   revokeOrigin()
 })
-useWorkshopSelection(modelOptions, modelId)
+useWorkshopSelection(modelOptions, modelId, null, ({ image }) => onPick({ raw:image }))
 </script>
 
 <style scoped>

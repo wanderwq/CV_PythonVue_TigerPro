@@ -386,7 +386,7 @@ onBeforeUnmount(() => {
   revoke()
   revokePrompt()
 })
-useWorkshopSelection(modelOptions, modelId, onModelChange)
+useWorkshopSelection(modelOptions, modelId, onModelChange, sample => { text.value = sample.text })
 </script>
 
 <style scoped>

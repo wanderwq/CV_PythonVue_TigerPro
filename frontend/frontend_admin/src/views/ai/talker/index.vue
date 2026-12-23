@@ -213,7 +213,10 @@ onBeforeUnmount(() => {
   if (audioSrc.value) URL.revokeObjectURL(audioSrc.value)
   if (resultUrl.value) URL.revokeObjectURL(resultUrl.value)
 })
-useWorkshopSelection(modelOptions, modelId)
+useWorkshopSelection(modelOptions, modelId, null, ({ image, audio }) => {
+  onPickImage({ raw:image })
+  onPickAudio({ raw:audio })
+})
 </script>
 
 <style scoped>

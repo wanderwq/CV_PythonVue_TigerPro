@@ -8,6 +8,7 @@ export const modelApi = {
   startVersions: (id, name) => request.post(`/ai/model/${id}/versions`, { name }),
   recommend: (id, number, reason) => request.post(`/ai/model/${id}/versions/${number}/recommend`, { reason }),
   examples: () => request.get('/ai/model/workshop'),
+  compareExample: id => request.post(`/ai/model/${id}/workshop/compare`),
   exampleImage: (id, part) => request.get(`/ai/model/${id}/workshop/${part}`, {responseType:'blob'}),
   list: (params) => request.get('/ai/model', { params }),
   options: (params) => request.get('/ai/model/options', { params }),

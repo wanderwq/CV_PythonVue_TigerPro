@@ -69,6 +69,7 @@
 </template>
 
 <script setup>
+import { useWorkshopSample } from '../../../../utils/workshopSelection'
 import { computed, onMounted, ref, watch } from 'vue'
 import { radarApi } from '../../../../api/radar'
 import { scenarioApi } from '../../../../api/modelScenarios'
@@ -182,6 +183,7 @@ async function runInfer() {
 onMounted(loadStatus)
 
 defineExpose({ result, status, runInfer, loadStatus })
+useWorkshopSample(({ volume }) => onPick({ raw:volume }))
 </script>
 
 <style scoped>

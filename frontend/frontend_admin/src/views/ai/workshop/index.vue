@@ -44,13 +44,13 @@
       <div class="grid">
         <article v-for="model in shown" :key="model.id">
           <button class="photo" :class="{original:!model.example?.caption}" @click="open(model)" :aria-label="'查看 '+model.modelName">
-            <PreviewImage v-if="model.example" :model="model" />
+            <PreviewImage v-if="model.example && (!model.example.inputOnly || model.example.hasSample)" :model="model" :part="model.example.inputOnly ? 'inputThumb' : 'thumb'" />
             <div v-else class="fallback">
               <el-icon><component :is="icon(model)" /></el-icon>
               {{ taskLabel(model.task) }}
               <small v-if="target(model)==='image'">暂无实测效果图</small>
             </div>
-            <span v-if="model.example" class="count">实测 · {{ exampleLabel(model.example) }}</span>
+            <span v-if="model.example" class="count">{{ model.example.inputOnly ? '测试素材' : '实测 · ' + exampleLabel(model.example) }}</span>
           </button>
           <div class="body">
             <h3 :title="model.modelName">{{ model.modelName }}</h3>
@@ -101,14 +101,15 @@ const rows = computed(()=>models.value.map(m=>({...m,example:examples.value[m.id
 const tasks = computed(()=>[...new Set(rows.value.map(m=>m.task).filter(Boolean))])
 const categories = computed(()=>[...new Set(rows.value.map(m=>m.category).filter(Boolean))])
 const featured = computed(()=>{
-  const list = rows.value.filter(m=>m.example)
+  const list = rows.value.filter(m=>m.example && !m.example.inputOnly)
   const picks = ['bm-minor-helmet','yolo11n-pose','bm-animal-v2','bm-feijdc','bm-fire']
   return list.sort((a,b)=>(picks.indexOf(b.modelKey)+1)-(picks.indexOf(a.modelKey)+1)).slice(0,5)
 })
 const spotlight = computed(()=>featured.value.find(m=>m.id===focusId.value)||featured.value[0])
 const tests = {
   '全部':()=>true,
-  '有实测图':row=>!!row.example,
+  '有实测图':row=>!!row.example && !row.example.inputOnly,
+  '可用样图':row=>row.example?.hasSample && row.state==='可测试',
   '可测试':row=>row.state==='可测试',
   '待准备':row=>row.state!=='可测试',
 }
@@ -185,7 +186,7 @@ h2 { font-size:clamp(22px,2.35cqw,34px); line-height:1.25; margin:17px 0 9px; }
 .rail :deep(img) { object-fit:cover; }
 .photo.original :deep(img) { object-fit:cover; }
 .filter-bar { margin:22px 0 16px; flex-wrap:wrap; gap:12px; scroll-margin:12px; }
-.tabs { gap:18px; margin-right:auto; }
+.tabs { flex-wrap:wrap;gap:14px; margin-right:auto; }
 .tabs button { color:#47617b; padding:10px 0; white-space:nowrap; border-bottom:2px solid transparent; }
 .tabs button[aria-pressed=true] { color:#105acc; border-color:currentColor; font-weight:600; }
 .tabs span { font:12px system-ui; }

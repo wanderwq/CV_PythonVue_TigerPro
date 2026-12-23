@@ -246,6 +246,7 @@
 </template>
 
 <script setup>
+import { useWorkshopSample } from '../../../utils/workshopSelection'
 import { ref, computed, onBeforeUnmount } from "vue";
 import { ElMessage } from "element-plus";
 import { QuestionFilled, UploadFilled } from "@element-plus/icons-vue";
@@ -860,6 +861,10 @@ onBeforeUnmount(() => {
   clearVideoResult();
   clearSourceMedia();
 });
+useWorkshopSample(({ image }) => {
+  mode.value = "image"
+  return onPickImage({ raw: image })
+})
 </script>
 
 <style scoped>

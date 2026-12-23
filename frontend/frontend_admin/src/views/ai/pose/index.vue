@@ -502,7 +502,7 @@ onBeforeUnmount(() => {
   camStop()
   if (recUrl) URL.revokeObjectURL(recUrl)
 })
-useWorkshopSelection(modelOptions, modelId)
+useWorkshopSelection(modelOptions, modelId, null, ({ image }) => onPick({ raw:image }))
 </script>
 
 <style scoped>

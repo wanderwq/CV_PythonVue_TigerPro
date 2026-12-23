@@ -337,7 +337,7 @@ onMounted(loadModels)
 onBeforeUnmount(() => {
   if (previewSrc.value) URL.revokeObjectURL(previewSrc.value)
 })
-useWorkshopSelection(tableModels, tableId)
+useWorkshopSelection(tableModels, tableId, null, ({ image }) => onPick({ raw:image }))
 </script>
 
 <style scoped>

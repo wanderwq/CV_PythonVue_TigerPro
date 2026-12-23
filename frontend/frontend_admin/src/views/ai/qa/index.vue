@@ -121,7 +121,7 @@ const clearAll = () => {
 }
 
 onMounted(loadModels)
-useWorkshopSelection(modelOptions, modelId)
+useWorkshopSelection(modelOptions, modelId, null, sample => { context.value = sample.text; question.value = sample.question })
 </script>
 
 <style scoped>

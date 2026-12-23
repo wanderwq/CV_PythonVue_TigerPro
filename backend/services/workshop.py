@@ -96,3 +96,77 @@ def publish_example(root, model, rendered, revision, *, caption=None, note=None,
         os.replace(name, target)
     finally:
         Path(name).unlink(missing_ok=True)
+
+
+# Reviewed inputs are independent of a published inference result. They are
+# installed offline only; interactive uploads never enter this collection.
+INPUT_TYPES = {
+    "sample": "image/jpeg", "pair": "image/jpeg", "inputThumb": "image/jpeg",
+    "speech": "audio/wav", "volume": "application/gzip", "text": "application/json",
+}
+
+
+def curated(root, model, part=None):
+    path = Path(root) / "workshop" / "inputs" / f"{int(model.id)}.zip"
+    try:
+        with ZipFile(path) as archive:
+            meta = json.loads(archive.read("info.json"))
+            if meta["key"] != model.model_key or meta["task"] != model.task:
+                return None
+            parts = [p for p in INPUT_TYPES if p in meta["parts"] and p in archive.namelist()]
+            if part is None:
+                return parts
+            if part in parts:
+                return archive.read(part)
+    except (OSError, BadZipFile, KeyError, ValueError, TypeError):
+        return None
+
+
+def catalog_item(root, model):
+    info = read(root, model)
+    inputs = curated(root, model)
+    if not inputs:
+        return info
+    if not info:
+        info = dict(inputOnly=True, caption="测试素材")
+    return dict(info, inputs=inputs, hasSample="sample" in inputs or bool(info.get("hasSample")))
+
+
+def compare_pair(root, model):
+    """Run the registered extractor on the two fixed images, never a fallback histogram."""
+    import cv2
+    import numpy as np
+
+    path = resolve_managed_model_path(root, model.file_path)
+    if (model.status != "0" or model.task not in ("person-reid", "vehicle-reid")
+            or not path or not path.exists()):
+        raise ValueError("重识别权重不可用")
+
+    def extract(part):
+        raw = curated(root, model, part)
+        if not raw:
+            raise ValueError("缺少重识别测试图")
+        img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            raise ValueError("测试图无法读取")
+        if model.task == "vehicle-reid":
+            from services.vehicle_reid_feat import extract_vehicle_embedding
+            vec, meta = extract_vehicle_embedding(str(path), img, runtime="python")
+            if meta.get("backend") != "vehicle-onnx":
+                raise ValueError("车辆模型不可用，未使用降级结果")
+        elif model.library == "opencv-reid":
+            from inference import extract_reid_embedding
+            vec, _, _ = extract_reid_embedding(str(path), raw)
+        else:
+            from services.strong_reid import extract_strong
+            vec, meta = extract_strong(str(path), img, runtime="python")
+            if not meta.get("strong"):
+                raise ValueError("行人重识别模型不可用")
+        vec = np.asarray(vec, dtype=np.float64).ravel()
+        norm = np.linalg.norm(vec)
+        if not np.isfinite(norm) or norm == 0:
+            raise ValueError("特征无效")
+        return vec / norm
+
+    first, second = extract("sample"), extract("pair")
+    return dict(similarity=round(float(first @ second), 4), dimension=int(first.size))

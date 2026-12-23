@@ -715,7 +715,10 @@ const downloadVideo = () => {
 
 onMounted(loadModels)
 onBeforeUnmount(clearAll)
-useWorkshopSelection(modelOptions, modelId, onModelChange)
+useWorkshopSelection(modelOptions, modelId, onModelChange, ({ image }) => {
+  if (isInteractiveEngine.value) onPickSam({ raw:image })
+  else onPick({ raw:image })
+})
 </script>
 
 <style scoped>
