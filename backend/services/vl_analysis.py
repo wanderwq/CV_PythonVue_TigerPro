@@ -4,15 +4,17 @@ import base64
 import io
 import ipaddress
 import json
-import math
 import os
+import time
 from urllib.parse import urlsplit
 
 import requests
 from PIL import Image, ImageOps, UnidentifiedImageError
 from werkzeug.exceptions import BadGateway, BadRequest, ServiceUnavailable
 
+from services import vl_boxes
 from services import vl_rules as rules
+from services.vl_boxes import valid_box
 from services.vl_catalog import GROUPS
 
 SYSTEM = (
@@ -201,9 +203,18 @@ def compile_task(data, resolve, defaults):
         + ("bbox 留空。" if fmt == "JSON" else box_instruction)
     )
     instructions.append(json.dumps(template, ensure_ascii=False))
+    review_codes = [
+        s["code"]
+        for s in checks
+        if s.get("ruleVersion")
+        and s["code"] in (rules.HELMET, rules.FIRE)
+        and fmt != "JSON"
+        and data.get("verifyBoxes") is True
+    ]
     return {
         "scenes": checks,
-        "boxVersion": "xyxy-v2",
+        "boxVersion": "xyxy-v3" if review_codes else "xyxy-v2",
+        **({"verificationCodes": review_codes} if review_codes else {}),
         "extra": extra,
         "logic": logic,
         "format": fmt,
@@ -212,18 +223,6 @@ def compile_task(data, resolve, defaults):
         "system": SYSTEM,
         "prompt": "\n\n".join(instructions),
     }
-
-
-def valid_box(box):
-    return (
-        isinstance(box, list)
-        and len(box) == 4
-        and all(
-            type(n) in (float, int) and 0 <= n <= 1000 and math.isfinite(n) for n in box
-        )
-        and box[0] < box[2]
-        and box[1] < box[3]
-    )
 
 
 def prepare_image(stream, roi):
@@ -281,15 +280,6 @@ def provider():
     return url, model, key
 
 
-def _same_box(a, b):
-    # Only suppress near-identical locations for the same label.
-    overlap = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(
-        0, min(a[3], b[3]) - max(a[1], b[1])
-    )
-    area = sum((r[2] - r[0]) * (r[3] - r[1]) for r in (a, b))
-    return overlap >= 0.95 * (area - overlap)
-
-
 def _locate(target, box, previous):
     if box is None:
         return
@@ -298,7 +288,9 @@ def _locate(target, box, previous):
     elif box == [0, 0, 1000, 1000]:
         target["boxIssue"] = "全图占位"
     elif any(
-        t["bbox"] and t["label"] == target["label"] and _same_box(box, t["bbox"])
+        t["bbox"]
+        and t["label"] == target["label"]
+        and vl_boxes.same_box(box, t["bbox"])
         for t in previous
     ):
         target["boxIssue"] = "重复框"
@@ -410,29 +402,22 @@ def _post(url, **kwargs):
         return session.post(url, **kwargs)
 
 
-def analyze(image, task):
-    cfg = provider()
-    if not cfg:
-        raise ServiceUnavailable("尚未配置大模型应用 API")
+def _request(cfg, encoded, system, prompt, params):
     url, model, key = cfg
-    params = task["options"]
     payload = {
         "model": model,
         "temperature": params["temperature"],
         "max_tokens": params["maxTokens"],
         "messages": [
-            {"role": "system", "content": task["system"]},
+            {"role": "system", "content": system},
             {
                 "role": "user",
                 "content": [
                     {
                         "type": "image_url",
-                        "image_url": {
-                            "url": "data:image/jpeg;base64,"
-                            + base64.b64encode(image).decode("ascii")
-                        },
+                        "image_url": {"url": "data:image/jpeg;base64," + encoded},
                     },
-                    {"type": "text", "text": task["prompt"]},
+                    {"type": "text", "text": prompt},
                 ],
             },
         ],
@@ -455,14 +440,64 @@ def analyze(image, task):
         text = body["choices"][0]["message"]["content"].strip()
         if text.startswith("```"):
             text = text.partition("\n")[2].rsplit("```", 1)[0]
-        result = normalize(json.loads(text), task)
         usage = body.get("usage") or {}
-        return dict(
-            result,
-            model=model,
-            tokens=usage.get("total_tokens") if isinstance(usage, dict) else None,
-        )
+        tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
+        return json.loads(text), tokens if type(tokens) is int else None
     except requests.RequestException as exc:
         raise BadGateway("视觉服务连接失败或超时，请稍后重试") from exc
     except (KeyError, IndexError, AttributeError, ValueError, TypeError) as exc:
         raise BadGateway("模型未返回有效的结构化结果") from exc
+
+
+def analyze(image, task):
+    cfg = provider()
+    if not cfg:
+        raise ServiceUnavailable("尚未配置大模型应用 API")
+    encoded = base64.b64encode(image).decode("ascii")
+    params = task["options"]
+    started = time.monotonic()
+    obj, tokens = _request(cfg, encoded, task["system"], task["prompt"], params)
+    result = dict(normalize(obj, task), model=cfg[1], tokens=tokens)
+    if not task.get("verificationCodes") or task["format"] == "JSON":
+        return result
+
+    vl_boxes.align(result, task)
+    targets = result["targets"]
+    issues = vl_boxes.flag(targets, task["verificationCodes"])
+    if not issues:
+        return result
+    # One batch per frame, sharing the first request's timeout and selected area.
+    pending = dict(list(issues.items())[: vl_boxes.MAX_RECHECK])
+    review = result["boxReview"] = {
+        "flagged": len(issues),
+        "checked": 0,
+        "corrected": 0,
+        "requests": 0,
+    }
+    remaining = int(params["timeout"] - (time.monotonic() - started))
+    if remaining < 6:
+        review["error"] = "剩余时间不足，已跳过二次校验"
+        return result
+    review["requests"] = 1
+    try:
+        response, usage = _request(
+            cfg,
+            encoded,
+            task["system"],
+            vl_boxes.prompt(targets, pending),
+            dict(
+                params,
+                temperature=0,
+                maxTokens=min(params["maxTokens"], 1024),
+                timeout=min(remaining, 30),
+            ),
+        )
+    except BadGateway:
+        review["error"] = "定位校验失败，首次识别判断已保留"
+        result["tokens"] = None
+        return result
+    result["tokens"] = tokens + usage if None not in (tokens, usage) else None
+    review["tokens"] = usage
+    review["checked"] = len(pending)
+    review["corrected"] = vl_boxes.apply(targets, pending, response, image)
+    return result

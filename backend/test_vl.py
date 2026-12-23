@@ -530,3 +530,171 @@ def test_roi_and_plain_json_hints():
     plain = compiled("VL_DIGITAL_001", fmt="JSON")
     assert "紧贴数字显示窗" not in plain["prompt"]
     assert json.loads(plain["prompt"].splitlines()[-1])["targets"][0]["bbox"] is None
+
+
+def _provider_response(obj, tokens=100):
+    return Mock(
+        status_code=200,
+        json=lambda: {
+            "choices": [{"message": {"content": json.dumps(obj, ensure_ascii=False)}}],
+            "usage": {"total_tokens": tokens},
+        },
+    )
+
+
+def _run_verified(client, monkeypatch, code, facts, targets, second=None, **opts):
+    monkeypatch.setattr(
+        engine, "provider", lambda: ("https://example.invalid", "vl", "test")
+    )
+    first = {
+        "checks": [{"code": code, "facts": facts, "evidence": "第一轮依据"}],
+        "targets": [
+            {"label": label, "evidence": "目标证据", "bbox": box}
+            for label, box in targets
+        ],
+    }
+    responses = [_provider_response(first)]
+    if second is not None:
+        responses.append(
+            second if isinstance(second, Exception) else _provider_response(second, 23)
+        )
+    post = Mock(side_effect=responses)
+    monkeypatch.setattr(engine, "_post", post)
+    data = dict(task(code), verifyBoxes=True)
+    data.update(opts)
+    row = submit(client, data).json["data"]
+    assert client.get(URL + "/records/" + str(row["id"])).json["data"] == row
+    return row["result"], post
+
+
+HELMET_FACTS = {"已戴安全帽": 1, "未戴安全帽": 0, "颜色不符": 0, "无法判断": 0}
+BODY = [157, 124, 886, 1000]
+HAT = [382, 125, 670, 362]
+FLARE = [200, 65, 915, 270]
+
+
+def test_recheck_helmet_roi_keeps_facts_and_accounts_usage(api, monkeypatch):
+    result, post = _run_verified(
+        api[0],
+        monkeypatch,
+        engine.rules.HELMET,
+        HELMET_FACTS,
+        [("已戴安全帽", BODY)],
+        {"boxes": [{"id": 1, "bbox": HAT}], "status": "命中", "checks": []},
+    )
+    assert post.call_count == 2
+    first, second = [call.kwargs["json"] for call in post.call_args_list]
+    assert first["model"] == second["model"]
+    assert first["messages"][1]["content"][0] == second["messages"][1]["content"][0]
+    assert result["status"] == "未命中" and result["checks"][0]["facts"] == HELMET_FACTS
+    assert result["targets"][0]["originalBox"] == BODY
+    assert result["targets"][0]["bbox"] == HAT
+    assert result["tokens"] == 123 and result["boxReview"]["corrected"] == 1
+
+
+@pytest.mark.parametrize(
+    "options,box",
+    [
+        ({}, HAT),
+        ({"format": "JSON"}, BODY),
+        ({"verifyBoxes": False}, BODY),
+    ],
+)
+def test_no_second_request(api, monkeypatch, options, box):
+    result, post = _run_verified(
+        api[0],
+        monkeypatch,
+        engine.rules.HELMET,
+        HELMET_FACTS,
+        [("已戴安全帽", box)],
+        **options,
+    )
+    assert post.call_count == 1 and "boxReview" not in result
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"boxes": [{"id": 2, "bbox": FLARE}]},
+        {"boxes": [{"id": 2, "bbox": [0, 0, 5000, 100]}]},
+        {"boxes": [{"id": 1, "bbox": HAT}]},
+        {"boxes": [{"id": 2, "bbox": HAT}, {"id": 2, "bbox": HAT}]},
+        engine.requests.Timeout("private-test"),
+    ],
+)
+def test_duplicate_smoke_cannot_change_primary_flame(api, monkeypatch, answer):
+    result, post = _run_verified(
+        api[0],
+        monkeypatch,
+        engine.rules.FIRE,
+        {"火焰来源": ["火炬喷口"], "烟雾来源": ["火炬伴生烟"]},
+        [("火炬喷口火焰", FLARE), ("火炬伴生烟", FLARE)],
+        answer,
+    )
+    assert result["status"] == "未命中" and post.call_count == 2
+    assert [t["bbox"] for t in result["targets"]] == [FLARE, None]
+    assert "private-test" not in str(result)
+    assert result["targets"][1]["originalBox"] == FLARE
+
+
+def test_missing_fire_targets_get_one_batched_retry(api, monkeypatch):
+    flame, smoke = [559, 25, 930, 614], [118, 0, 547, 500]
+    result, post = _run_verified(
+        api[0],
+        monkeypatch,
+        engine.rules.FIRE,
+        {"火焰来源": ["独立明火"], "烟雾来源": ["独立烟雾"]},
+        [("消防员", [24, 762, 89, 972])],
+        {"boxes": [{"id": 2, "bbox": smoke}, {"id": 1, "bbox": flame}]},
+    )
+    assert post.call_count == 2 and result["status"] == "命中"
+    assert [t["bbox"] for t in result["targets"]] == [flame, smoke]
+    assert result["boxReview"]["corrected"] == 2
+
+
+def test_mixed_scene_keeps_other_objects_and_repairs_only_missing_fire():
+    task_data = {
+        "verificationCodes": [engine.rules.FIRE],
+        "scenes": [
+            {"code": engine.rules.FIRE, "params": {"检查类型": "明火和烟雾"}},
+            {"code": "VL_ZONE_001"},
+        ],
+    }
+    person = {"label": "消防员", "bbox": [0, 10, 300, 560]}
+    result = {
+        "targets": [person.copy()],
+        "checks": [
+            {
+                "code": engine.rules.FIRE,
+                "status": "命中",
+                "evidence": "火焰",
+                "facts": {"火焰来源": ["独立明火"], "烟雾来源": []},
+            },
+            {"code": "VL_ZONE_001", "status": "命中"},
+        ],
+    }
+    engine.vl_boxes.align(result, task_data)
+    pending = engine.vl_boxes.flag(result["targets"], task_data["verificationCodes"])
+    assert pending == {1: "火"} and result["targets"][0] == person
+
+
+def test_large_flame_only_trims_sparse_tail_after_verification():
+    image = Image.new("RGB", (256, 256), "black")
+    box = [50, 0, 950, 990]
+    for color, trimmed in [("grey", False), ("orange", True)]:
+        image.paste(color, (64, 20, 191, 151))
+        image.paste("orange", (75, 219, 116, 223))
+        stream = io.BytesIO()
+        image.save(stream, "JPEG")
+        targets = [{"label": "火焰", "bbox": box}]
+        pending = engine.vl_boxes.flag(targets, [engine.rules.FIRE])
+        count = engine.vl_boxes.apply(
+            targets, pending, {"boxes": [{"id": 1, "bbox": box}]}, stream.getvalue()
+        )
+        assert count == int(trimmed)
+        if trimmed:
+            assert 585 <= targets[0]["bbox"][3] <= 660
+            assert targets[0]["bbox"][:3] == box[:3]
+            assert targets[0]["originalBox"] == targets[0]["reviewBox"] == box
+        else:
+            assert targets[0]["bbox"] is None

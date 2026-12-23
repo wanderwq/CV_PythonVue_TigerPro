@@ -17,6 +17,12 @@
       :selected="index"
       @select="index = $event"
     />
+    <p v-if="row.result.boxReview" class="wrap">
+      异常框二次校验 · 发现 {{ row.result.boxReview.flagged }} 个，修正 {{ row.result.boxReview.corrected }} 个
+      · 追加 {{ row.result.boxReview.requests }} 次请求
+      <span v-if="row.result.boxReview.error"> · {{ row.result.boxReview.error }}</span>
+      <span v-if="row.result.boxReview.flagged > row.result.boxReview.corrected"> · 未确认的位置不画框，请人工复核</span>
+    </p>
     <div v-for="c in row.result.checks" :key="c.code">
       <b>{{ c.name }} · {{ c.status }}</b>
       <p class="wrap">{{ c.evidence }}</p>
@@ -30,7 +36,8 @@
         @click="index = i"
       >
         {{ i + 1 }}　{{ t.label }}　{{ row.reviews[i]?.decision || '待复核'
-        }}<small v-if="!t.bbox"> · 无有效框</small>
+        }}<small v-if="t.correctedIssue"> · 已重新定位（{{ t.correctedIssue }}）</small>
+        <small v-else-if="!t.bbox"> · {{ t.boxIssue || '无有效框' }}</small>
         <p class="wrap">{{ t.evidence }}</p>
       </button>
     </div>

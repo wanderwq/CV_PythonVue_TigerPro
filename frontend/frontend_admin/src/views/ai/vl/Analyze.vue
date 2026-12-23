@@ -102,7 +102,7 @@
   <div class="vl-pair">
     <Media :limit="opts.frames" :busy="busy" :roi="roi" @frames="frames = $event" @area="roi = $event">
       <div class="vl-row between">
-        <small>选中 {{ frames.length }} 帧 · 预计 {{ frames.length * (compare ? 2 : 1) }} 次请求</small>
+        <small>选中 {{ frames.length }} 帧 · 基础请求 {{ frames.length * (compare ? 2 : 1) }} 次</small>
         <el-button v-if="busy" @click="cancelled = true" :disabled="cancelled">{{
           cancelled ? '当前请求完成后停止' : '停止后续请求'
         }}</el-button>
@@ -115,6 +115,11 @@
           >开始识别</el-button
         >
       </div>
+      <label v-if="canVerify">
+        <input v-model="verifyBoxes" type="checkbox" :disabled="busy" />
+        异常框二次校验
+        <small>内置安全帽、明烟明火算法遇到异常框时，使用同一大模型，每帧每版本最多追加 1 次请求。</small>
+      </label>
       <p v-if="!catalog.ready" class="hint">
         应用接口待配置，当前可预览提示词、准备图片与抽帧。<router-link to="/ai/vl/settings"
           >查看配置</router-link
@@ -203,6 +208,10 @@ const filtered = computed(() =>
 const chosen = computed(() =>
   selected.value.map((code) => available.value.find((s) => s.code === code)).filter(Boolean),
 )
+const verifyBoxes = ref(true)
+const canVerify = computed(() =>
+  format.value !== 'JSON' && selected.value.some(code => ['VL_HELMET_001', 'VL_FIRE_001'].includes(code)),
+)
 const defaults = (s) => Object.fromEntries(Object.entries(s.fields).map(([k, v]) => [k, v[0]]))
 function prepare() {
   values.value = Object.fromEntries(available.value.map((s) => [s.code, defaults(s)]))
@@ -259,6 +268,7 @@ function task(other = false) {
     extra: extra.value,
     logic: logic.value,
     format: format.value,
+    verifyBoxes: canVerify.value && verifyBoxes.value,
     roi: roi.value,
     options: opts.value,
   })
@@ -297,20 +307,24 @@ async function run(retry) {
       for (const t of compare.value ? [task(), task(true)] : [task()]) {
         const { data } = await api.preview(t)
         const label = data.scenes.map((s) => s.name + ' ' + s.version).join('、')
+        t.verifyBoxes = Boolean(data.verificationCodes?.length)
         for (const f of frames.value)
           next.push({ frame: f, task: { ...t, source: f.source, name: f.name }, state: '等待中', label })
       }
     }
     if (disposed || cancelled.value || !next.length) return
+    const extraRequests = next.filter(j => j.task.verifyBoxes).length
+    const estimate = extraRequests
+      ? `基础请求 ${next.length} 次，发现异常框会重新发送同一画面校验，合计最多 ${next.length + extraRequests} 次`
+      : `预计 ${next.length} 次请求`
     if (
       !(await ElMessageBox.confirm(
         '向云端 ' +
           catalog.model +
           ' 发送' +
           (next[0].task.roi ? '所选区域' : '完整画面') +
-          '及提示词，预计 ' +
-          next.length +
-          ' 次请求，可能产生费用。处理后的图片与结果保存在本人分析记录中。请确认有权发送。',
+          '及提示词，' + estimate +
+          '，可能产生费用。处理后的图片与结果保存在本人分析记录中。请确认有权发送。',
         '确认识别',
         { confirmButtonText: '确认发送', cancelButtonText: '取消' },
       ).catch(() => false))
