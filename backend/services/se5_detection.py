@@ -9,7 +9,7 @@ from threading import RLock
 import cv2
 import numpy as np
 
-from services.kyeeai_profiles import GRAPHS
+from services.kyeeai_profiles import GRAPHS, SCENES
 
 BOAT = "bm-boat"
 HATCH = "bm-boat-hatch"
@@ -34,8 +34,11 @@ LABELS = {
     "bm-fishing": ("人员", "垂钓", "鱼竿"),
     "bm-uav-people-vehicle": ("人员", "小汽车", "小汽车", "公交车", "卡车", "摩托车", "油罐车", "水泥泵车"),
 }
-# These channels are context, not positive events in the corresponding SDK methods.
+LABELS.update({key: scene.labels for key, scene in SCENES.items()})
+# Apply the SDK's output masks after argmax. Suppressing logits first would
+# turn an unrelated head or bicycle into a lower-scoring electric bike.
 TARGETS = {NET: (0,), "bm-hotwork": (0,), "bm-swimming": (0,), "bm-fishing": (1,)}
+TARGETS.update({"bm-ebike": (0,), "bm-corridor-heap": (0,)})
 DIGESTS = {v[0]: sha for sha, v in GRAPHS.items()}
 DIGESTS[BRIDGE] = "7af26ed6f7d70302b5585c584ae635fdf797cb9caa8ca79c48a1d091260fe6f9"
 ROOT = Path(__file__).resolve().parents[1]
@@ -258,8 +261,16 @@ class Detector:
         if key == "bm-hotwork" and any(d["confidence"] < .35 for d in rows):
             info["review"] = "存在低于 35% 的动火候选，请人工复核"
         info.update(confidence=threshold, nms=overlap, provider=self.session.get_providers()[0])
+        scene = SCENES.get(key)
+        if scene:
+            info.update(alarmFloors=list(scene.floors), durationSec=scene.duration,
+                        intervalSec=scene.interval)
         for d in rows:
             i = d["classId"]
+            if scene:
+                d["se5Model"] = key
+                floor = scene.floors[i]
+                d["alarmEligible"] = floor is not None and d["confidence"] >= floor
             d.update(className=LABELS[key][i], rawClassName=key[3:].replace("-", "_")+"_"+str(i),
                      confidence=round(d["confidence"], 4), bbox=[round(v, 1) for v in d["bbox"]])
             d.setdefault("stage", "整图")

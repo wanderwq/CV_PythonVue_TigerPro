@@ -23,8 +23,14 @@ def test_original_graph_profiles():
         keys.add(key)
         assert width > 0 and height > 0 and width % 32 == height % 32 == 0
         assert count > 0
+        scene = kyeeai_profiles.SCENES.get(key)
+        names = list(scene.labels) if scene else []
+        if scene:
+            assert len(names) == len(set(names)) == count
+            assert all(name.strip() for name in names)
         assert kyeeai_profiles.profile({"sha256": sha}) == dict(
-            key=key, width=width, height=height, count=count, names=[])
+            key=key, width=width, height=height, count=count, names=names)
+    assert set(kyeeai_profiles.SCENES) <= keys
     assert kyeeai_profiles.profile({"sha256": "0" * 64, "source": "kyeeai"}) is None
 
 

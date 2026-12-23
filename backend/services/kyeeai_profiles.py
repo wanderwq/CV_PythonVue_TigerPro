@@ -1,4 +1,6 @@
 """Verified BM1684 1.0.71 detection graphs. Never identify a graph by its editable source label."""
+from typing import NamedTuple
+
 # SHA-256 of the original adapted ONNX -> (model key, width, height, class channels)
 GRAPHS = {
     "7f9364c77189bccdc0eb4d82c254f725f3c88b3f5cf351d0d396f0d9433f88fc": ("bm-animal-v2", 960, 544, 11),
@@ -68,16 +70,55 @@ GRAPHS = {
     "1cdcf0041b3f284f137b760aab3cd0ff40f10ade77cb5fc266ab298e5adbaa76": ("bm-warehouse-door", 832, 480, 2),
     "a07b9103c07994686135082da5f5f5ec7c468300d1d4126974dd3ee05c2bb2af": ("bm-warning-signal", 960, 544, 2),
     "53587d097525a1819676bbb2786e7ee4dde5882ccb329cd0b4c77446c86a75f9": ("bm-xfqc", 832, 480, 2),
+    # SE5 1.0.71 scene-verified heads. Channel order is fixed by the original decoder.
+    "58790f2596ff1e7b0476f4f88085a4ec1e76ead83ea268a99ea6d654c7d3a40e": ("bm-banners", 832, 480, 1),
+    "36cc08247075c784075e2ad5031a65171aedcea19fcee7188243b2c591fa7e3b": ("bm-building-defect", 960, 544, 2),
+    "12543a67644b7983be6f9d32b60563e967d04c09ac6dcff79d71b9edb99fe7ba": ("bm-construction-waste", 960, 544, 2),
+    "ff4e62b1bdf925eabc0097f122a5b3f403b0315e347f3a58f6e665885e04e16e": ("bm-conveyor-move", 832, 480, 1),
+    "df13c94c194997167da48ea94ea5ffccb27336630ccad4e27aaf14d8ba8e3dd1": ("bm-corridor-heap", 832, 480, 2),
+    "71a844fe2ed8a0e936d49207c0891dba8b9adf833621d4b5b9e5a32fd56b79eb": ("bm-ebike", 768, 480, 4),
+    "88cc623e7fc410221420da09ad4da485b33248e522ddf63ed57fc8cb530869d0": ("bm-ele-hxq", 768, 448, 2),
+    "9e72315365b9d9a406cf1154acdccc8b82d0211172299c07636072b23cd88a4e": ("bm-flammable", 832, 480, 2),
+    "83f49a57c8bbf6b0bf9132322bc623a957f28917ed1e2161eb1fbc2ae28ac121": ("bm-minor-jyz", 832, 832, 1),
+    "00b6d9ded192c4c5f9dd9a4675b381f8503d9642a1f53e751053357e672732e7": ("bm-stall", 960, 544, 2),
+    "b55cf5a16664863d06e3ebc54f10ab2eef91120a847af4066a2e39fa71143cb8": ("bm-waterdrop", 960, 544, 1),
 }
 
 FRAMEWORK = "kyeeai-head"
+
+
+class Scene(NamedTuple):
+    labels: tuple[str, ...]
+    # Conservative platform alert floors. None keeps a channel out of alarms.
+    floors: tuple[float | None, ...]
+    duration: int = 0
+    interval: int | None = None
+
+
+# Original SE5 1.0.71 decoder order. A trained head may reorder these labels.
+# Video duration and interval are in seconds. Do not infer a fault from context.
+SCENES = {
+    "bm-stall": Scene(("摊位", "遮阳伞"), (.50, .50)),
+    "bm-banners": Scene(("横幅",), (.50,), interval=10),
+    "bm-construction-waste": Scene(("堆物", "建筑垃圾"), (.50, .50), interval=60),
+    "bm-building-defect": Scene(("露筋", "墙面剥落"), (.50, .50), interval=10),
+    "bm-ebike": Scene(("电动车", "头部", "自行车", "其他"), (.50, None, None, None), 3, 30),
+    "bm-minor-jyz": Scene(("绝缘子破损",), (.50,)),
+    "bm-ele-hxq": Scene(("呼吸器正常", "呼吸器异常"), (None, .50), interval=60),
+    "bm-corridor-heap": Scene(("楼道堆物", "未启用通道"), (.60, None)),
+    "bm-conveyor-move": Scene(("输送带托辊",), (None,)),
+    "bm-flammable": Scene(("动火作业", "可燃物"), (.50, .50), 3, 0),
+    "bm-waterdrop": Scene(("水滴",), (.50,)),
+}
 
 
 def profile(details):
     graph = GRAPHS.get(details.get("sha256"))
     if graph:
         key, width, height, count = graph
-        return dict(key=key, width=width, height=height, count=count, names=[])
+        scene = SCENES.get(key)
+        return dict(key=key, width=width, height=height, count=count,
+                    names=list(scene.labels) if scene else [])
     return details.get("headProfile")
 
 

@@ -115,3 +115,96 @@ def test_hatch_no_duplicate_recheck():
 
     rows, info = se._cascade(se.HATCH, img, run, .4)
     assert len(rows) == 1 and info["regions"] == 0
+
+
+def _scene_frame(monkeypatch, key, ids, score=.8):
+    detector = object.__new__(se.Detector)
+    detector.key = key
+    detector.session = SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"])
+
+    def predict(session, frame, threshold, overlap, allow):
+        return [box([10, 5, 25, 20], cid, score) for cid in ids if not allow or cid in allow]
+
+    monkeypatch.setattr(se, "_predict", predict)
+    return detector.predict(np.zeros((32, 32, 3), np.uint8), .25)[0]
+
+
+def _rule(classes):
+    return dict(id=917, ruleKey="se5-check", ruleType="class_presence", name="测试",
+                config=dict(classes=classes, consecutive_frames=1, min_confidence=.2))
+
+
+@pytest.mark.parametrize("key", sorted(se.SCENES))
+def test_original_channel_order_and_alarm_floor(monkeypatch, key):
+    from services import alert_engine as ae
+    from services.kyeeai_profiles import profile
+
+    scene = se.SCENES[key]
+    assert profile({"sha256": se.DIGESTS[key]})["names"] == list(scene.labels)
+    assert len(scene.labels) == len(scene.floors)
+    for cid, (label, floor) in enumerate(zip(scene.labels, scene.floors)):
+        rows = _scene_frame(monkeypatch, key, [cid], floor or .95)
+        if cid not in se.TARGETS.get(key, range(len(scene.labels))):
+            assert rows == []
+            continue
+        assert rows[0]["className"] == label
+        assert rows[0]["alarmEligible"] == (floor is not None)
+        for name in (label, rows[0]["rawClassName"]):
+            assert bool(ae._condition_met(_rule([name]), rows)) == (floor is not None)
+        if floor:
+            assert not ae._condition_met(_rule([label]), _scene_frame(monkeypatch, key, [cid], floor-.001))
+
+
+def test_se5_context_masks_and_status(monkeypatch):
+    assert not _scene_frame(monkeypatch, "bm-ebike", [1, 2, 3])
+    assert not _scene_frame(monkeypatch, "bm-corridor-heap", [1])
+    rows = _scene_frame(monkeypatch, "bm-ele-hxq", [0, 1])
+    assert [(r["className"], r["alarmEligible"]) for r in rows] == [
+        ("呼吸器正常", False), ("呼吸器异常", True)]
+    assert not _scene_frame(monkeypatch, "bm-conveyor-move", [0])[0]["alarmEligible"]
+
+
+def test_video_confirmation_is_per_source_and_channel(monkeypatch):
+    from services import alert_engine as ae
+    rule = _rule(["电动车", "动火作业", "可燃物"])
+    bike = _scene_frame(monkeypatch, "bm-ebike", [0])
+    hot = _scene_frame(monkeypatch, "bm-flammable", [0])
+    fuel = _scene_frame(monkeypatch, "bm-flammable", [1])
+    def fire(t, rows, source="se5-video-test"):
+        return bool(ae.evaluate_rules([rule], rows, source, now_ts=1000+t))
+    try:
+        assert [fire(t, bike) for t in (0, 1, 2)] == [False]*3
+        assert not fire(3, [])
+        assert not fire(4, bike)
+        assert not fire(5, bike, "se5-video-other")
+        assert not fire(6, bike)
+        assert fire(7, bike)
+        assert not fire(8, bike)
+        assert not fire(33, bike)
+        assert not fire(35, bike)
+        assert not fire(36, bike)
+        assert fire(37, bike)
+        assert not fire(40, hot)
+        assert not fire(41, hot)
+        assert not fire(42, fuel)
+        assert not fire(43, fuel)
+        assert fire(45, fuel)
+        assert ae.evaluate_rules([rule], bike, "se5-image-test", source_type="image")
+    finally:
+        for source in ("se5-video-test", "se5-video-other", "se5-image-test"):
+            ae.reset_runtime(source)
+
+
+def test_scene_defaults_respect_explicit_rule_cooldown(monkeypatch):
+    from services import alert_engine as ae
+    rule = _rule(["横幅"])
+    rows = _scene_frame(monkeypatch, "bm-banners", [0])
+    src = "se5-banner-test"
+    try:
+        assert [bool(ae.evaluate_rules([rule], rows, src, now_ts=t))
+                for t in (100, 109, 110)] == [True, False, True]
+        rule["config"]["cooldown_sec"] = 50
+        assert not ae.evaluate_rules([rule], rows, src, now_ts=125)
+        assert ae.evaluate_rules([rule], rows, src, now_ts=160)
+    finally:
+        ae.reset_runtime(src)

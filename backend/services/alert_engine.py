@@ -9,6 +9,8 @@ import threading
 import time
 from typing import Any
 
+from services.kyeeai_profiles import SCENES
+
 # (rule_id, source_key) -> { streak, last_fire_ts, centroids, crossed,
 #                            fall_tracks, fall_frame_token, fall_frame_detail }
 _runtime: dict[tuple[int, str], dict[str, Any]] = {}
@@ -167,6 +169,14 @@ def _filter_dets(detections: list[dict], min_conf: float) -> list[dict]:
             c = float(d.get("confidence", 0))
         except (TypeError, ValueError):
             c = 0.0
+        scene = SCENES.get(d.get("se5Model")) if isinstance(d.get("se5Model"), str) else None
+        if scene:
+            i = d.get("classId")
+            if type(i) is not int or not 0 <= i < len(scene.labels):
+                continue
+            floor = scene.floors[i]
+            if floor is None or c < floor or d.get("alarmEligible") is False:
+                continue
         if c >= min_conf:
             out.append(d)
     return out
@@ -213,6 +223,35 @@ def _eval_class_presence(rule, cfg: dict, detections: list[dict]) -> dict | None
             for d in hits[:10]
         ],
     }
+
+
+def _scene_presence(st, cfg, detections, now):
+    """Time each SE5 class separately per rule and video source, under _lock."""
+    previous = st.pop("scene_since", {})
+    current, ready, intervals = {}, [], []
+    for d in _filter_dets(detections, float(cfg.get("min_confidence", 0.35))):
+        key = d.get("se5Model")
+        scene = SCENES.get(key) if isinstance(key, str) else None
+        if not scene:
+            ready.append(d)
+            continue
+        if not _matches_detection(d, cfg.get("classes") or []):
+            continue
+        if scene.duration:
+            channel = (key, d["classId"])
+            start, last = previous.get(channel, (now, now))
+            # A missed frame, stalled feed or timestamp rewind breaks continuity.
+            if not 0 <= now - last <= 2:
+                start = now
+            current[channel] = (start, now)
+            if now - start < scene.duration:
+                continue
+        ready.append(d)
+        if scene.interval is not None:
+            intervals.append(scene.interval)
+    if current:
+        st["scene_since"] = current
+    return ready, max(intervals, default=30)
 
 
 def _eval_count_threshold(rule, cfg: dict, detections: list[dict]) -> dict | None:
@@ -1227,15 +1266,22 @@ def evaluate_rules(
         # 摄像头/视频仍用规则里的连续帧确认（跌倒默认 8）。
         if str(source_type or "").strip().lower() == "image":
             consecutive = 1
-        cooldown = float(cfg.get("cooldown_sec", cfg.get("cooldownSec", 30)))
-
-        detail = _condition_met(rule, detections, eval_ctx)
+        timed = (rtype == "class_presence" and str(source_type or "").strip().lower() != "image"
+                 and any(d.get("se5Model") for d in detections or []))
+        detail = None if timed else _condition_met(rule, detections, eval_ctx)
         key = (rid, src)
 
         with _lock:
             st = _runtime.setdefault(
                 key, {"streak": 0, "last_fire_ts": 0.0, "centroids": {}, "crossed": set()}
             )
+            default_cooldown = 30
+            if timed:
+                ready, default_cooldown = _scene_presence(st, cfg, detections, now)
+                detail = _eval_class_presence(rule, cfg, ready)
+            else:
+                st.pop("scene_since", None)
+            cooldown = float(cfg.get("cooldown_sec", cfg.get("cooldownSec", default_cooldown)))
             if detail:
                 st["streak"] += 1
                 st["miss_streak"] = 0
