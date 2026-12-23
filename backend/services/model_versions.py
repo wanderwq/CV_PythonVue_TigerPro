@@ -34,6 +34,44 @@ def verify(rev):
     return path
 
 
+def candidate_path(rev, *, check_digest=True):
+    """Only a job's own immutable training output can serve as a candidate."""
+    job = rev.job
+    if not job or job.status != "done" or not rev.details.get("sha256"):
+        raise ValueError("候选权重尚未就绪")
+    hp = job.hyperparams_dict()
+    if hp.get("projectId") or hp.get("snapshotId"):
+        raise ValueError("项目任务请在项目中心管理")
+    root = Path(current_app.config["UPLOAD_FOLDER"]).resolve()
+    ext = Path(job.output_weight_path or "").suffix
+    path = root / "training" / "weights" / str(job.id) / ("best" + ext)
+    if (ext not in (".onnx", ".pt") or job.output_weight_path != path.relative_to(root).as_posix()
+            or not path.is_file() or path.resolve() != path):
+        raise ValueError("候选权重缺失或路径异常")
+    if check_digest and digest(path) != rev.details["sha256"]:
+        raise ValueError("候选权重与训练记录不一致")
+    return path
+
+
+def head_profile(details):
+    # These legacy helmet exports predate headProfile. Both were verified by
+    # re-exporting all three projection pairs and checking ORT against Torch.
+    if details.get("sha256") in {
+        "9ebe62eeb8942614ce9bcfbd45f1a6ecaf175f6cfba19fb79560a9efa46f1ed6",
+        "c2768f6ebfdd4d80f115fa7984ba893200b6744c35898b9f9cf90e7f1a8bda4e",
+    }:
+        return dict(key="bm-minor-helmet", width=224, height=224, count=2, names=["未戴安全帽", "佩戴安全帽"])
+    return kyeeai_profiles.profile(details)
+
+
+def candidate_base(rev):
+    if rev.model_id or not rev.job or rev.job.output_model_id:
+        return False
+    if rev.job.framework == "ultralytics" and (rev.job.output_weight_path or "").endswith(".pt"):
+        return True
+    return bool(head_profile(rev.details) and (rev.job.output_weight_path or "").endswith(".onnx"))
+
+
 def tracked(ids):
     return db.session.query(ModelRevision.id).filter(ModelRevision.model_id.in_(ids)).first() is not None
 
@@ -127,7 +165,7 @@ def initialize(model, name):
                                  job_id=job.id if job else None, details=details))
 
 
-def add_candidate(job, data):
+def add_candidate(job, data, *, authorize):
     family = data["revisionFamily"]
     parent = data.get("parentNumber")
     note = data.get("revisionNote", "")
@@ -140,15 +178,24 @@ def add_candidate(job, data):
     meta = dict(snapshot(job), note=note.strip())
     if parent is not None:
         rev = next((v for v in versions if v.number == parent), None)
-        if type(parent) is not int or not rev or not rev.model or rev.model.status != "0":
-            raise ValueError("请选择本系列已登记、启用的基座版本")
-        path = verify(rev)
-        base = kyeeai_profiles.profile(rev.details)
-        if not trainable(rev.model, rev.details):
-            raise ValueError("请选择 Ultralytics PT 或已验证的 kyeeai 检测模型")
+        if type(parent) is not int or not rev:
+            raise ValueError("请选择本系列有效的基座版本")
+        if rev.model:
+            if not trainable(rev.model, rev.details):
+                raise ValueError("请选择启用的 PT 或已验证的 kyeeai 检测模型")
+            path = verify(rev)
+            job.base_model = rev.model.file_path
+        else:
+            owner = db.session.get(AiModel, family)
+            if not owner or (owner.source_url or "").strip().lower() != "kyeeai" or not candidate_base(rev):
+                raise ValueError("候选版本不支持继续微调")
+            authorize(rev.job)
+            path = candidate_path(rev)
+            job.base_model = rev.job.output_weight_path
+            meta["parentJobId"] = rev.job_id
+        base = head_profile(rev.details)
         if path.suffix.lower() == ".onnx":
             kyeeai_profiles.configure(job, data, base, meta)
-        job.base_model = rev.model.file_path
         if len(job.base_model) > 128:
             raise ValueError("基座文件路径过长")
         meta["baseHash"] = rev.details["sha256"]
@@ -174,6 +221,12 @@ def check_inputs(job):
         raise ValueError("建任务后数据集信息已变化，请核对并新建版本")
     if rev.parent_number:
         parent = ModelRevision.query.filter_by(family=rev.family, number=rev.parent_number).one()
+        if rev.details.get("parentJobId"):
+            if (parent.job_id != rev.details["parentJobId"] or not parent.job
+                    or parent.details.get("sha256") != rev.details["baseHash"]
+                    or job.base_model != parent.job.output_weight_path):
+                raise ValueError("候选基座已变化，请重新创建任务")
+            return candidate_path(parent)
         path = verify(parent)
         if job.base_model != parent.model.file_path or parent.model.status != "0":
             raise ValueError("基座路径已更改或模型已停用")
@@ -198,7 +251,7 @@ def trainable(model, details=None):
     if not model or model.status != "0" or model.library != "ultralytics":
         return False
     ext = Path(model.file_path or "").suffix.lower()
-    return ext == ".pt" or (ext == ".onnx" and bool(kyeeai_profiles.profile(details or {})))
+    return ext == ".pt" or (ext == ".onnx" and bool(head_profile(details or {})))
 
 
 # Training jobs also contain paths, ownership and provider configuration.
@@ -231,7 +284,7 @@ def history(model):
                     registered=m.create_time.isoformat() if m else None,
                     enabled=bool(m and m.status == "0"), original=m.version if m else None,
                     format=Path((m.file_path if m else job.output_weight_path) or "").suffix[1:].upper(),
-                    trainable=trainable(m, rev.details), headProfile=kyeeai_profiles.profile(rev.details))
+                    trainable=trainable(m, rev.details), headProfile=head_profile(rev.details))
         if job:
             hp = job.hyperparams_dict()
             latest = job.metrics_dict().get("latest") or {}
@@ -245,6 +298,10 @@ def history(model):
                                                 and job.dataset.format != "import")
                 if item["datasetAvailable"] and snapshot_data.get("updated"):
                     item["datasetChanged"] = job.dataset.update_time.isoformat() != snapshot_data["updated"]
+        test = item.get("test")
+        if test and test.get("f1") is None and all(k in test for k in ("TP", "FP", "FN")):
+            hits = 2 * test["TP"]
+            item["test"] = dict(test, f1=hits / max(1, hits + test["FP"] + test["FN"]))
         versions.append(item)
     decisions = RevisionDecision.query.filter_by(family=ref.family).order_by(RevisionDecision.id.desc()).all()
     return dict(family=ref.family, name=rows[-1].details["name"], versions=versions,

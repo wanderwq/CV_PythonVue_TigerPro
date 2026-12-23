@@ -13,7 +13,7 @@ from flask import current_app
 
 from extensions import db
 from models import AiModel
-from models.training import TrainingJob
+from models.training import ModelRevision, TrainingJob
 from services import model_versions
 from services.pt_metadata import inspect_pt
 from services.model_paths import resolve_managed_model_path
@@ -77,17 +77,16 @@ def _snapshot(model):
     return path, _stamp(path)
 
 
-def _refresh(model, previous):
-    path, stamp = _snapshot(model)
-    if not path or path.suffix.lower() not in (".onnx", ".pt"):
-        return None
-    if _matches(previous, model, stamp) and (previous.get("info") or previous.get("retryAt", 0) > time.time()):
+def _inspect(path, key, previous):
+    stamp = _stamp(path)
+    if (previous and previous.get("stamp") == stamp and previous.get("key") == key
+            and (previous.get("info") or previous.get("retryAt", 0) > time.time())):
         return previous
-    entry = dict(stamp=stamp, key=model.model_key, path=model.file_path)
+    entry = dict(stamp=stamp, key=key)
     try:
         sha = model_versions.digest(path)
         if path.suffix.lower() == ".onnx":
-            info = inspect_onnx(path, sha, model.model_key)
+            info = inspect_onnx(path, sha, key)
         else:
             info = inspect_pt(path)
             info["names"] = _labels(info["names"])
@@ -95,10 +94,62 @@ def _refresh(model, previous):
         json.dumps(info, ensure_ascii=False, allow_nan=False).encode()
         entry.update(sha=sha, info=info)
     except Exception as exc:
-        logging.warning("Cannot inspect model %s (%s)", model.id, type(exc).__name__)
+        logging.warning("Cannot inspect model %s (%s)", key, type(exc).__name__)
         entry.update(warning="权重解析失败，稍后自动重试", retryAt=time.time() + 300)
     # A replacement while reading must not be published under the old identity.
     return entry if _stamp(path) == stamp else None
+
+
+def _refresh(model, previous):
+    path, stamp = _snapshot(model)
+    if not path or path.suffix.lower() not in (".onnx", ".pt"):
+        return None
+    entry = _inspect(path, model.model_key, previous if _matches(previous, model, stamp) else None)
+    return dict(entry, path=model.file_path) if entry else None
+
+
+def candidates(family=None):
+    query = db.session.query(ModelRevision, AiModel).join(
+        AiModel, ModelRevision.family == AiModel.id).join(
+        TrainingJob, TrainingJob.id == ModelRevision.job_id).filter(
+        db.func.lower(db.func.trim(AiModel.source_url)) == "kyeeai",
+        ModelRevision.model_id.is_(None), TrainingJob.output_model_id.is_(None),
+        TrainingJob.status == "done")
+    if family is not None:
+        query = query.filter(ModelRevision.family == family)
+    for rev, model in query.order_by(ModelRevision.family, ModelRevision.number.desc()):
+        hp = rev.job.hyperparams_dict()
+        if not hp.get("projectId") and not hp.get("snapshotId"):
+            yield rev, model
+
+
+def candidate_stats(rev, index):
+    try:
+        path = model_versions.candidate_path(rev, check_digest=False)
+        stamp = _stamp(path)
+    except (OSError, RuntimeError, ValueError):
+        return dict(warning="候选权重缺失或路径异常")
+    entry = index.get("candidates", {}).get(str(rev.job_id))
+    if not entry or entry.get("stamp") != stamp or entry.get("key") != f"job-{rev.job_id}":
+        return dict(fileSize=stamp[2], warning="等待自动统计")
+    if entry.get("warning"):
+        return dict(fileSize=stamp[2], warning=entry["warning"])
+    if entry.get("sha") != rev.details.get("sha256"):
+        return dict(fileSize=stamp[2], warning="候选权重与训练记录不一致")
+    return dict(entry["info"], fileSize=stamp[2])
+
+
+def _candidate_rows(index):
+    for rev, model in candidates():
+        job = rev.job
+        hp = job.hyperparams_dict()
+        yield dict(id=f"T{job.id}", family=rev.family, number=rev.number, status="candidate",
+                   modelName=model.model_name.split("（")[0], modelKey=model.model_key,
+                   version=f"V{rev.number}", category=model.category,
+                   format=Path(job.output_weight_path or "").suffix[1:].upper(),
+                   training=dict(jobId=job.id, epochs=job.current_epoch, datasetId=job.dataset_id,
+                                 parameters={k: hp[k] for k in model_versions.DISPLAY_PARAMETERS if k in hp}),
+                   **candidate_stats(rev, index))
 
 
 def build(force=False):
@@ -116,13 +167,24 @@ def build(force=False):
             try:
                 entry = _refresh(model, None if force else previous.get(key))
             except (OSError, RuntimeError, ValueError) as exc:
-                logging.warning("Cannot read model %s (%s)", model.id, type(exc).__name__)
+                logging.warning("Cannot read model %s (%s)", key, type(exc).__name__)
                 continue
             if entry:
                 entries[key] = entry
-        if not force and entries == old.get("models"):
+        prior = old.get("candidates", {})
+        outputs = {}
+        for rev, _ in candidates():
+            key = str(rev.job_id)
+            try:
+                path = model_versions.candidate_path(rev, check_digest=False)
+                entry = _inspect(path, f"job-{key}", None if force else prior.get(key))
+                if entry:
+                    outputs[key] = entry
+            except (OSError, RuntimeError, ValueError) as exc:
+                logging.warning("Cannot read candidate %s (%s)", key, type(exc).__name__)
+        if not force and entries == old.get("models") and outputs == prior:
             return 0
-        index = dict(scannedAt=datetime.now(timezone.utc).isoformat(), models=entries)
+        index = dict(scannedAt=datetime.now(timezone.utc).isoformat(), models=entries, candidates=outputs)
         tmp = tempfile.NamedTemporaryFile("w", dir=target.parent, delete=False, encoding="utf-8")
         try:
             with tmp:
@@ -130,7 +192,8 @@ def build(force=False):
             os.replace(tmp.name, target)
         finally:
             Path(tmp.name).unlink(missing_ok=True)
-        return sum(entries.get(k) != previous.get(k) for k in entries.keys() | previous.keys())
+        return sum(cur.get(k) != prev.get(k) for cur, prev in ((entries, previous), (outputs, prior))
+                   for k in cur.keys() | prev.keys())
 
 
 def read_index():
@@ -144,9 +207,16 @@ def read_index():
 def attach_parameters(history):
     """Only fill a revision from the exact artifact it records."""
     registered = [v for v in history["versions"] if v.get("modelId")]
-    if not registered:
-        return history
-    cached = read_index().get("models", {})
+    index = read_index()
+    cached = index.get("models", {})
+    if history.get("family"):
+        pending = {r.number: r for r, _ in candidates(history["family"])}
+        for v in history["versions"]:
+            rev = pending.get(v["number"])
+            if rev and v.get("jobId") == rev.job_id and not v.get("modelId"):
+                stats = candidate_stats(rev, index)
+                v.update(candidate=True, weightParameters=stats, testable=not stats.get("warning"),
+                         trainable=not stats.get("warning") and model_versions.candidate_base(rev))
     for v in registered:
         entry = cached.get(str(v["modelId"]))
         if entry and entry.get("info") and entry.get("sha") == v.get("sha256"):
@@ -196,7 +266,10 @@ def inventory(mid=None, training=False):
             hp = job.hyperparams_dict()
             item["training"] = dict(jobId=job.id, epochs=job.current_epoch, datasetId=job.dataset_id,
                                     parameters={k: hp[k] for k in model_versions.DISPLAY_PARAMETERS if k in hp})
-    return dict(rows=rows, scannedAt=index.get("scannedAt"))
+    result = dict(rows=rows, scannedAt=index.get("scannedAt"))
+    if training and mid is None:
+        result["candidates"] = list(_candidate_rows(index))
+    return result
 
 
 if __name__ == "__main__":

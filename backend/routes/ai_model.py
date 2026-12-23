@@ -16,7 +16,7 @@ from extensions import db
 from models import AiModel
 from security import permission_required
 from services.model_paths import resolve_managed_model_path
-from services import admin_jobs, model_versions, kyeeai_profiles, asset_access as access
+from services import admin_jobs, model_versions, asset_access as access
 from werkzeug.exceptions import Forbidden
 from models.training import ModelRevision, RevisionDecision
 from security import current_user
@@ -120,7 +120,14 @@ def version_options():
         groups[family]["nextNumber"] = number + 1
         if model_versions.trainable(model, meta):
             groups[family]["bases"].insert(0, dict(number=number, name=model.model_name,
-                headProfile=kyeeai_profiles.profile(meta)))
+                headProfile=model_versions.head_profile(meta)))
+    index = kyeeai_inventory.read_index()
+    for rev, _ in kyeeai_inventory.candidates():
+        if (rev.family in groups and model_versions.candidate_base(rev)
+                and not kyeeai_inventory.candidate_stats(rev, index).get("warning")):
+            groups[rev.family]["bases"].append(dict(
+                number=rev.number, name=f"{groups[rev.family]['name']} · 候选 V{rev.number}",
+                candidate=True, headProfile=model_versions.head_profile(rev.details)))
     return jsonify(code=0, data=list(groups.values()))
 
 

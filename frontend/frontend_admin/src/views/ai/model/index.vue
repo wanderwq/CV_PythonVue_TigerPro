@@ -135,7 +135,7 @@
     </el-card>
 
     <el-dialog v-model="showParameters" title="kyeeai 模型参数统计" width="min(1200px, 96vw)" top="5vh" destroy-on-close>
-      <KyeeaiParameters />
+      <KyeeaiParameters @version="(id, number) => versions.open(id, number)" />
     </el-dialog>
     <ModelVersions ref="versions" @change="load" @test="openTest" />
     <!-- 权重格式转换 -->

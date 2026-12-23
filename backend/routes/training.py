@@ -1063,7 +1063,7 @@ def create_job():
     try:
         model_versions.standalone_head(job, data)
         if "revisionFamily" in data:
-            model_versions.add_candidate(job, data)
+            model_versions.add_candidate(job, data, authorize=access.require_owner)
     except (ValueError, OSError) as exc:
         db.session.rollback()
         return jsonify(code=400, message=str(exc)), 400
@@ -1279,8 +1279,11 @@ def test_job(jid):
         return jsonify(code=400, message="请上传测试图片"), 400
     weight_abs = _upload_root() / job.output_weight_path
     try:
+        rev = ModelRevision.query.filter_by(job_id=jid, model_id=None).first()
+        if rev:
+            weight_abs = model_versions.candidate_path(rev)
         options = image_detection.for_request(_upload_root(), job, request.form)
-        if options["mode"] in ("smart", "fixed") and job.framework != HEAD_TRAINING:
+        if options["mode"] in ("smart", "fixed") and weight_abs.suffix.lower() != ".onnx":
             data = image_detection.smart_predict(weight_abs, file.read(), options)
         else:
             data = test_predict(weight_abs, file.read(), conf=options["confidence"])

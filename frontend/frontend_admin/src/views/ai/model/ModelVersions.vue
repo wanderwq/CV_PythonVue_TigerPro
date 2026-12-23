@@ -15,7 +15,7 @@
         <header>
           <div>
             <h2>{{ history.name }}</h2>
-            <p>共 {{ rows.length }} 版 · 已登记 {{ registered }} 版 · {{ decisions.length ? '推荐 V' + decisions[0].number : '暂未指定推荐版' }}</p>
+            <p>共 {{ rows.length }} 版 · 已登记 {{ registered }} 版 · 候选 {{ rows.filter(v => v.candidate).length }} 版 · {{ decisions.length ? '推荐 V' + decisions[0].number : '暂未指定推荐版' }}</p>
           </div>
           <el-button @click="refresh()">刷新</el-button>
           <el-button v-permission="'ai:training:add'" type="primary" plain @click="train(false)">更换基座训练</el-button>
@@ -44,11 +44,12 @@
               <strong>{{ current.jobName || current.modelName }}</strong>
               <el-button v-if="current.jobId" type="primary" link @click="monitor(current.jobId)">训练监控 #{{ current.jobId }}</el-button>
               <el-button v-if="current.enabled" type="primary" link @click="test">测试模型</el-button>
+              <el-button v-if="current.testable" type="primary" plain @click="tab='test'">测试候选版本</el-button>
               <el-button v-if="current.enabled && current.number !== decisions[0]?.number" v-permission="'ai:model:edit'" type="primary" link @click="recommend">设为推荐</el-button>
               <el-button v-if="current.trainable" v-permission="'ai:training:add'" type="primary" @click="train(true)">基于 V{{ current.number }} 微调</el-button>
             </div>
             <p v-if="current.note">{{ current.note }}</p>
-            <p v-if="current.status === 'done' && !current.modelId">候选权重已保留。进入训练监控，可以测试并登记到模型库。</p>
+            <p v-if="current.candidate">{{ current.weightParameters?.warning || "候选权重独立保留。测试或继续微调不会修改已登记模型和应用。" }}</p>
             <p v-if="current.headProfile">kyeeai 检测头微调 · {{ current.headProfile.width }} × {{ current.headProfile.height }} · 最多 {{ current.headProfile.count }} 类 · 输出 ONNX</p>
             <p v-else-if="current.format === 'ONNX'">ONNX 为推理权重。常规微调请选择已登记的 Ultralytics PT 版，或更换训练基座。</p>
             <dl>
@@ -78,7 +79,7 @@
               <div class="grid">
                 <table>
                   <thead><tr><th>类别</th><th>精确率</th><th>召回率</th><th>F1</th><th>AP50</th><th>AP50–95</th><th>命中 / 误检 / 漏检</th></tr></thead>
-                  <tbody><tr v-for="part in [current.test, ...current.test.classes]" :key="part.category || 'all'">
+                  <tbody><tr v-for="part in [current.test, ...(current.test.classes || [])]" :key="part.category || 'all'">
                     <td>{{ part.category || '总体' }}</td><td>{{ pct(part.precision) }}</td><td>{{ pct(part.recall) }}</td>
                     <td>{{ pct(part.f1) }}</td><td>{{ pct(part.AP50 ?? part.mAP50) }}</td><td>{{ pct(part.AP5095 ?? part.mAP5095) }}</td>
                     <td>{{ part.TP }} / {{ part.FP }} / {{ part.FN }}</td>
@@ -88,13 +89,19 @@
             </template>
             <p v-else>暂无独立测试报告。训练验证指标仅用于观察本次训练。</p>
           </el-tab-pane>
+          <el-tab-pane v-if="current.testable" label="候选测试" name="test">
+            <CandidateTest v-if="visible && tab === 'test'" :key="current.jobId" :version="current" />
+          </el-tab-pane>
           <el-tab-pane label="模型参数" name="parameters">
             <h3>V{{ current.number }} · {{ source(current) }}</h3>
+            <WeightFacts v-if="current.candidate" :row="{ ...current.weightParameters, format:current.format }" />
             <dl>
+              <template v-if="!current.candidate">
               <dt>权重格式</dt><dd>{{ current.format || '未产出' }} · {{ current.framework || '外部导入' }}</dd>
               <dt>输入尺寸</dt><dd>{{ current.evaluation?.input || current.weightParameters?.input || (current.headProfile
                 ? current.headProfile.width + ' × ' + current.headProfile.height : current.parameters?.imgsz ?? '未记录') }}</dd>
               <dt>模型参数量</dt><dd>{{ (current.weightParameters?.paramCount ?? current.evaluation?.paramCount)?.toLocaleString('zh-CN') ?? '未记录' }}</dd>
+              </template>
               <template v-if="current.dataset">
                 <dt>训练数据</dt><dd>#{{ current.dataset.id }} {{ current.dataset.name }} · {{ current.dataset.classes.join('、') }}</dd>
                 <dt>轮次</dt><dd>实际 {{ current.epoch }} / 计划 {{ current.epochs }}<span v-if="current.bestEpoch"> · 最佳第 {{ current.bestEpoch }} 轮</span></dd>
@@ -119,7 +126,7 @@
               <span>点击上方表格切换主版本</span>
             </div>
             <template v-if="other">
-              <p>{{ matched ? '同一独立测试集 · ' + current.test.count + ' 张 · 差值为主版本减对照版' : '缺少同一评测口径的独立测试报告，仅对照训练信息。' }}</p>
+              <p>{{ matched ? '同一独立测试集 · ' + current.test.count + ' 张 · 差值为主版本减对照版' : '缺少同一评测口径的独立测试报告，仅对照参数和训练信息。' }}</p>
               <div class="grid">
                 <table>
                   <thead><tr><th>对比项</th><th>V{{ current.number }}</th><th>V{{ other.number }}</th><th>差值</th></tr></thead>
@@ -151,6 +158,8 @@
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import CandidateTest from './CandidateTest.vue'
+import WeightFacts from './WeightFacts.vue'
 import TrainingParameters from '../TrainingParameters.vue'
 import { modelApi } from '../../../api/ai'
 
@@ -167,9 +176,10 @@ const status = { pending:'待启动', running:'训练中', failed:'失败', done
 const source = v => v.parent ? '基于 V' + v.parent + ' 微调' : v.jobId ? v.base : '导入基准'
 const state = v => v.modelId ? (v.enabled ? '已登记 #' : '已停用 #') + v.modelId : v.status === 'done' ? '候选 · 未登记' : status[v.status]
 const pct = n => Number.isFinite(n) ? (n * 100).toFixed(2) + '%' : '—'
-const formatTime = time => new Date(time + 'Z').toLocaleString('zh-CN', {hour12:false})
+const formatTime = time => new Date(/(Z|[+-]\d\d:\d\d)$/.test(time) ? time : time + 'Z').toLocaleString('zh-CN', {hour12:false})
 
 function select(v) {
+  if (tab.value === 'test' && !v.testable) tab.value = 'detail'
   selected.value = v.number
   if (!other.value || against.value === v.number) {
     against.value = v.parent || rows.value.find(r => r.number < v.number)?.number || rows.value.find(r => r.number !== v.number)?.number
@@ -223,7 +233,7 @@ function monitor(jobId) {
   router.push({path:'/ai/training', query:{tab:'job',jobId}})
 }
 function train(inherit) {
-  router.push({path:'/ai/training', query:{tab:'job', series:history.value.family, parent:inherit ? current.value.number : undefined}})
+  router.push({path:'/ai/training', query:{tab:'job', series:history.value.family, parent:inherit ? current.value.number : undefined, datasetId:inherit && current.value.candidate ? current.value.dataset?.id : undefined}})
 }
 async function test() {
   const {data} = await modelApi.get(current.value.modelId)
@@ -236,6 +246,9 @@ const comparisons = computed(() => {
   const a = current.value, b = other.value
   if (!a || !b) return []
   const result = [
+    ['权重格式', a.format || '—', b.format || '—', '—'],
+    ['模型参数量', a.weightParameters?.paramCount?.toLocaleString('zh-CN') ?? '—', b.weightParameters?.paramCount?.toLocaleString('zh-CN') ?? '—', '—'],
+    ['权重输入尺寸', a.weightParameters?.input || '—', b.weightParameters?.input || '—', '—'],
     ['训练来源', source(a), source(b),'—'],
     ['数据集', a.dataset?.name || '—', b.dataset?.name || '—','—'],
     ['实际训练轮次', a.epoch ?? '—', b.epoch ?? '—','—'],

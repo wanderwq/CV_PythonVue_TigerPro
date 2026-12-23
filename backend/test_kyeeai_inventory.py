@@ -175,3 +175,74 @@ def test_static_pt_counts_parameters_once_and_excludes_buffers(tmp_path, protoco
     row = ki.inspect_pt(path)
     assert row['paramCount'] == sum(p.numel() for p in net.parameters()) == 14
     assert row['dtype'] == 'FLOAT16' and row['input'] == '640 × 320'
+
+
+@pytest.mark.parametrize('ext', ['pt', 'onnx'])
+def test_unregistered_revision_lifecycle(workspace, monkeypatch, ext):
+    from io import BytesIO
+    from models.training import ModelRevision
+    from services import model_versions as mv
+
+    client, folder, _ = workspace
+    root = folder.parents[2]
+    original = root / 'models' / 'base.pt'
+    original.parent.mkdir()
+    original.write_bytes(b'initial')
+    model = AiModel(model_name='检测', model_key='base', file_path='models/base.pt', source_url='kyeeai')
+    db.session.add(model)
+    db.session.commit()
+    api = f'/api/ai/model/{model.id}/versions'
+    jobs = '/api/ai/training/jobs'
+    assert client.post(api, json=dict(name='检测')).status_code == 200
+    data = dict(jobName='训练', datasetId=1, revisionFamily=model.id, nextNumber=2, parentNumber=1)
+    assert client.post(jobs, json=data).status_code == 200
+    job = TrainingJob.query.one()
+    job.status = 'done'
+    job.output_weight_path = f'training/weights/{job.id}/best.{ext}'
+    path = root / job.output_weight_path
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'candidate')
+    rev = ModelRevision.query.filter_by(job_id=job.id).one()
+    if ext == 'onnx':
+        job.framework = 'kyeeai-head'
+        rev.details = dict(rev.details, headProfile=dict(width=640, height=640, names=['ship'], count=1))
+    mv.record_output(job, path)
+    db.session.commit()
+    info = dict(paramCount=42, input='640 × 640', names=['ship'])
+    monkeypatch.setattr(ki, 'inspect_pt', lambda p: dict(info))
+    monkeypatch.setattr(ki, 'inspect_onnx', lambda *a: dict(info))
+    assert ki.build() == 2 and ki.build() == 0
+    summary = client.get(URL).json['data']
+    assert len(summary['rows']) == len(summary['candidates']) == 1
+    item, = summary['candidates']
+    assert item['paramCount'] == 42 and item['family'] == model.id and item['number'] == 2
+    assert 'candidates' not in client.get(URL + f'?id={model.id}').json['data']
+    with monkeypatch.context() as m:
+        m.setattr('security.has_perm', lambda u, p: p != 'ai:training:query')
+        assert 'candidates' not in client.get(URL).json['data']
+        assert client.get(api).status_code == 403
+    v, base = client.get(api).json['data']['versions']
+    assert v['candidate'] and v['testable'] and v['trainable'] and not v['modelId']
+    assert v['weightParameters']['paramCount'] == 42
+    choices = client.get('/api/ai/model/version-options').json['data'][0]['bases']
+    assert {o['number'] for o in choices} == {1, 2}
+    assert client.post(api + '/2/recommend', json=dict(reason='test')).status_code == 400
+    child_data = dict(data, nextNumber=3, parentNumber=2, channelMap=[0])
+    assert client.post(jobs, json=child_data).status_code == 200
+    child = TrainingJob.query.order_by(TrainingJob.id.desc()).first()
+    assert child.status == 'pending' and child.base_model == job.output_weight_path
+    assert child.framework == job.framework and mv.check_inputs(child) == path
+    assert AiModel.query.count() == 1 and original.read_bytes() == b'initial'
+    assert not job.output_model_id
+    path.write_bytes(b'changed candidate')
+    with pytest.raises(ValueError):
+        mv.check_inputs(child)
+    assert client.post(jobs + f'/{job.id}/test', data={'image': (BytesIO(b'x'), 'x.jpg')}).status_code == 400
+    assert client.post(jobs, json=dict(child_data, nextNumber=4)).status_code == 400
+    ki.build()
+    blocked = client.get(api).json['data']['versions'][1]
+    assert not blocked['trainable'] and not blocked['testable']
+    assert 'paramCount' not in blocked['weightParameters']
+    job.output_weight_path = 'models/base.pt'
+    with pytest.raises(ValueError):
+        mv.candidate_path(rev, check_digest=False)

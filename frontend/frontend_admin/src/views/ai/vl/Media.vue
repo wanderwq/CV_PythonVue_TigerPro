@@ -76,7 +76,7 @@
     >
       <div
         v-if="frames.length"
-        class="photo"
+        class="photo" :class="{ whole: wholeFrame }"
         @pointerdown="down"
         @pointermove="move"
         @pointerup="up"
@@ -113,7 +113,7 @@
       ><el-button v-if="roi" link type="primary" :disabled="busy" @click="emit('area', null)"
         >清除选区</el-button
       >
-      <small v-else>在预览图上拖动框选区域</small>
+      <small v-else-if="!wholeFrame">在预览图上拖动框选区域</small>
     </div>
     <slot />
   </section>
@@ -124,7 +124,7 @@ import { ElMessage } from 'element-plus'
 import { cameraApi } from '../../../api/camera'
 import { useUserStore } from '../../../store/user'
 import { boxStyle } from './util'
-const props = defineProps({ limit: Number, busy: Boolean, roi: Array })
+const props = defineProps({ limit: Number, busy: Boolean, roi: Array, wholeFrame: Boolean })
 const emit = defineEmits(['area', 'frames'])
 const store = useUserStore()
 const cameraAccess = computed(() => store.hasPerm('camera:list') && store.hasPerm('camera:query'))
@@ -287,7 +287,7 @@ function point(e) {
   )
 }
 function down(e) {
-  if (props.busy || e.button !== 0) return
+  if (props.wholeFrame || props.busy || e.button !== 0) return
   origin = point(e)
   e.currentTarget.setPointerCapture(e.pointerId)
 }
@@ -326,6 +326,7 @@ function cancel() {
   touch-action: none;
   user-select: none;
 }
+.photo.whole { cursor: default; touch-action: auto; }
 .stage img,
 video {
   display: block;

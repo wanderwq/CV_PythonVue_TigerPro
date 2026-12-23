@@ -858,7 +858,19 @@ async function loadFormats() {
   } finally { formatsLoading.value = false }
 }
 
-const readyDatasets = computed(() => guidedDataset.value ? [guidedDataset.value] : datasets.value.filter(d => d.status === 'ready' && !d.projectId))
+const jobDatasets = ref(null)
+const readyDatasets = computed(() => guidedDataset.value ? [guidedDataset.value]
+  : (jobDatasets.value ?? datasets.value).filter(d => d.status === 'ready' && !d.projectId))
+
+async function loadJobDatasets() {
+  const rows = []
+  for (let pageNum = 1; ; pageNum++) {
+    const { data } = await trainingApi.listDatasets({ pageNum, pageSize: 100 })
+    rows.push(...data.rows)
+    if (!data.rows.length || rows.length >= data.total) break
+  }
+  jobDatasets.value = rows
+}
 
 function dsStatusType(s) {
   return { draft: 'info', ready: 'success', error: 'danger' }[s] || 'info'
@@ -1083,7 +1095,7 @@ async function loadSeries() {
     [...bases, null].map(base => ({
       family, name, nextNumber, parentNumber:base?.number, baseName:base?.name, headProfile:base?.headProfile,
       key:family + '-' + (base?.number || 0),
-      label:name + ' (#' + family + ') · ' + (base ? '基于 V' + base.number + ' 微调' : '更换基座训练')
+      label:name + ' (#' + family + ') · ' + (base ? (base.candidate ? '基于候选 V' : '基于 V') + base.number + ' 微调' : '更换基座训练')
     }))
   )
 }
@@ -1342,7 +1354,7 @@ function openJobDialog(preloaded = false) {
     jobForm.baseModel = 'yolo11n.pt'
   }
   jobDialog.value = true
-  loadDatasets()
+  if (!preloaded) loadJobDatasets()
   loadBaseModels()
 }
 
@@ -1766,8 +1778,12 @@ onMounted(async () => {
       ElMessage.warning('基座版本不可用，请返回模型管理重新选择')
       return
     }
+    await loadJobDatasets()
     openJobDialog(true)
     chooseSeries(key)
+    if (datasetId && readyDatasets.value.some(d => String(d.id) === datasetId)) {
+      jobForm.datasetId = Number(datasetId)
+    }
     jobForm.device = '0'
     router.replace({ path:route.path, query:{ tab:'job' } })
   }
