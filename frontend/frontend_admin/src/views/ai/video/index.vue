@@ -107,7 +107,7 @@
           </div>
         </div>
         <div class="video-wrap">
-          <video v-if="outputUrl" :src="outputUrl" controls class="result-video" :style="videoRotateStyle(outputRotation)" />
+          <video v-if="outputUrl" ref="resultPlayer" :src="outputUrl" controls class="result-video" :style="videoRotateStyle(outputRotation)" />
         </div>
 
         <div class="stat-row">
@@ -140,6 +140,7 @@
           <el-button type="primary" :icon="Download" @click="downloadResult">下载结果视频</el-button>
         </div>
 
+        <ReplayReview v-if="result.se5Replay && outputUrl" :data="result.se5Replay" @seek="seekFrame" />
         <el-table :data="classRows" size="small" border class="cls-table">
           <el-table-column type="index" label="#" width="56" />
           <el-table-column prop="name" label="目标类别" min-width="160" />
@@ -157,6 +158,7 @@ import { UploadFilled, VideoPlay, VideoCamera, Refresh, Download, RefreshLeft, R
 
 import { modelApi } from '../../../api/ai'
 import SelectedModelGuide from '../components/SelectedModelGuide.vue'
+import ReplayReview from './ReplayReview.vue'
 import {
   filterWorkbenchModels,
   ensureModelInList,
@@ -193,6 +195,13 @@ const rotateOutput = (delta) => { outputRotation.value = normalizeRotation(outpu
 const detecting = ref(false)
 const result = ref(null)
 const outputUrl = ref('')
+const resultPlayer = ref(null)
+function seekFrame(frame) {
+  if (!resultPlayer.value || !result.value?.fps) return
+  resultPlayer.value.pause()
+  resultPlayer.value.currentTime = frame / result.value.fps
+  resultPlayer.value.scrollIntoView({ block: 'center' })
+}
 const processed = ref(0)
 const total = ref(0)
 
@@ -356,7 +365,7 @@ const poll = (jobId) => {
         if (alertSupported.value && alertEnabled.value) {
           const overlay = d.stats.alertOverlayFrames ?? 0
           const persons = d.stats.maxPersonPerFrame ?? 0
-          if (overlay <= 0) {
+          if (overlay <= 0 && !d.stats.se5Replay) {
             ElMessage.warning(
               persons > 0
                 ? `未触发人员聚集叠加：单帧最多 ${persons} 人，视频叠加需 ≥3 人；请确认使用含 person 的通用检测模型。`

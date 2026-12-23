@@ -3,6 +3,12 @@ from typing import NamedTuple
 
 # SHA-256 of the original adapted ONNX -> (model key, width, height, class channels)
 GRAPHS = {
+    "96f8202ac369e8f887c1e685cbc10d669515102066a14794f68f1e76c3b9b5ef": ("bm-metro-black-screen", 832, 480, 2),
+    "76e02892df5c4a1de7db6136bf476dcbbb724a0b41a240782a090c4f92d29590": ("bm-traffic-falling", 960, 544, 1),
+    "211adcff3b80b28b9e3ff889d0aa5a6a832bcc9335b9bc1549c0a0a0d79054b7": ("bm-student-behavior", 768, 448, 6),
+    "57dc8e52565fc625c5603c89ff1f3ebb5bbf6f3a8897931259800d9590bb737c": ("bm-cover-broken", 1280, 768, 1),
+    "d89630d0227d72c0814e3d218be42da3d37f97654a59b5b433006b9f947f0943": ("bm-minor-multi-rope", 320, 320, 4),
+    "45c93eb7596fd1574d8a5ac7d3ec3c8889f6bdcc4d1abb3eaa50a0bb5b712321": ("bm-miner-lamp", 256, 256, 4),
     "7f9364c77189bccdc0eb4d82c254f725f3c88b3f5cf351d0d396f0d9433f88fc": ("bm-animal-v2", 960, 544, 11),
     "95038b856ba4a09148e58440584b53070150674e377c7b86a13f7ba583aa3873": ("bm-behavior", 256, 256, 5),
     "746a2548e632c3e6069fb115105d44b9609a02ba07e5b85b0b14d7403348d9f2": ("bm-behavior-v2", 224, 224, 5),
@@ -98,6 +104,14 @@ class Scene(NamedTuple):
 # Original SE5 1.0.71 decoder order. A trained head may reorder these labels.
 # Video duration and interval are in seconds. Do not infer a fault from context.
 SCENES = {
+    # Local trial policies. Never infer absence of PPE from a missing detection.
+    "bm-metro-black-screen": Scene(("亮屏", "黑屏候选"), (None, .55), 3, 30),
+    "bm-traffic-falling": Scene(("路面遗留物候选",), (.45,), 10, 60),
+    "bm-student-behavior": Scene(("讨论", "举手", "站立", "教师讲话", "低头", "书写"),
+                                 (None, .50, None, None, None, None), 1, 1),
+    "bm-cover-broken": Scene(("盖板破损候选",), (.60,), 2, 30),
+    "bm-minor-multi-rope": Scene(("安全绳", "绳扣", "安全带", "腰扣"), (None,) * 4),
+    "bm-miner-lamp": Scene(("矿灯", "头部正面", "头部背面", "未佩戴候选"), (None,) * 4),
     "bm-stall": Scene(("摊位", "遮阳伞"), (.50, .50)),
     "bm-banners": Scene(("横幅",), (.50,), interval=10),
     "bm-construction-waste": Scene(("堆物", "建筑垃圾"), (.50, .50), interval=60),

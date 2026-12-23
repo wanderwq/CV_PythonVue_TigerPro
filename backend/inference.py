@@ -465,7 +465,7 @@ def _video_alert_ctx(alert_rules, source_key, line=None, region=None):
     }
 
 
-def _apply_frame_video_alerts(plotted, detections, ctx, frames, fps, *, line=None, region=None):
+def _apply_frame_video_alerts(plotted, detections, ctx, frames, fps, *, line=None, region=None, media_sec=None):
     """对单帧应用告警叠加并累计统计。
 
     line: 可选归一化警戒线，供 line_crossing 规则使用（追踪视频）。
@@ -487,9 +487,12 @@ def _apply_frame_video_alerts(plotted, detections, ctx, frames, fps, *, line=Non
     frame_token = f"{ctx.get('source_key', 'video')}-{frames}-{uuid.uuid4().hex[:8]}"
     alert_line = line if line is not None else ctx.get("line")
     alert_region = region if region is not None else ctx.get("region")
+    from services.se5_cascade import WORKFLOWS
+    # A candidate cannot paint an alarm before the object's duration check.
+    pending = any(d.get("se5Model") in WORKFLOWS for d in detections)
     overlay_style = active_overlay_style(
         ctx["rule_objs"],
-        detections,
+        [d for d in detections if d.get("se5Model") not in WORKFLOWS] if pending else detections,
         video=True,
         frame_width=fw,
         frame_height=fh,
@@ -502,7 +505,7 @@ def _apply_frame_video_alerts(plotted, detections, ctx, frames, fps, *, line=Non
         plotted = _apply_alert_center_overlay(plotted, overlay_style, fw, fh)
         ctx["overlay_frames"] += 1
 
-    now_ts = float(ctx["start_ts"]) + (frames / float(fps) if fps else 0.0)
+    now_ts = float(ctx["start_ts"]) + (media_sec if media_sec is not None else frames / float(fps) if fps else 0.0)
     triggered = evaluate_rules(
         ctx["rule_objs"],
         detections,
@@ -515,6 +518,11 @@ def _apply_frame_video_alerts(plotted, detections, ctx, frames, fps, *, line=Non
         region=alert_region,
         frame_token=frame_token,
     )
+    if pending and triggered and not overlay_style:
+        style = triggered[0].get("overlay")
+        if style and style.get("enabled", True):
+            plotted = _apply_alert_center_overlay(plotted, style, fw, fh)
+            ctx["overlay_frames"] += 1
     for t in triggered:
         ctx["triggered_frames"].append({
             "frame": frames,
@@ -1568,6 +1576,8 @@ def detect_video(
     from services import se5_detection
     special = se5_detection.detector(abs_path, model_key)
     model = None if special else _get_model(abs_path)
+    from services.se5_replay import Replay
+    review = Replay(model_key) if special and model_key in se5_detection.SCENES else None
     class_names = [] if special else _model_class_names(model)
     is_rocket = _is_rocket_tracking_model(model_key=model_key, class_names=class_names)
 
@@ -1596,8 +1606,13 @@ def detect_video(
                 break
             if not special:
                 r = model.predict(frame, **_yolo_predict_kwargs(conf=conf, imgsz=yolo_imgsz))[0]
+            media_sec = None
             if special:
-                frame_dets_for_alert, _ = special.predict(frame, conf)
+                frame_dets_for_alert, info = special.predict(frame, conf)
+                if review:
+                    pts = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+                    media_sec = pts if np.isfinite(pts) and pts > 0 else frames / fps
+                    review.observe(frame_dets_for_alert, info, frames, media_sec)
                 for d in frame_dets_for_alert:
                     name = d["className"]
                     class_counts[name] = class_counts.get(name, 0) + 1
@@ -1633,7 +1648,8 @@ def detect_video(
                         })
                 plotted = _safe_plot(r, frame)
 
-            plotted = _apply_frame_video_alerts(plotted, frame_dets_for_alert, alert_ctx, frames, fps)
+            plotted = _apply_frame_video_alerts(plotted, frame_dets_for_alert, alert_ctx, frames, fps,
+                                                media_sec=media_sec)
 
             _write_bgr(writer, plotted, ew, eh)
             frames += 1
@@ -1653,6 +1669,8 @@ def detect_video(
         "height": eh,
     }
     result.update(_video_alert_stats(alert_ctx))
+    if review:
+        result["se5Replay"] = review.stats()
     return _attach_rocket_telemetry_stats(result, speed_samples, is_rocket)
 
 

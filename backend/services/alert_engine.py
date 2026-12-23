@@ -10,6 +10,8 @@ import time
 from typing import Any
 
 from services.kyeeai_profiles import SCENES
+from services.se5_cascade import WORKFLOWS
+from services.se5_replay import Tracks
 
 # (rule_id, source_key) -> { streak, last_fire_ts, centroids, crossed,
 #                            fall_tracks, fall_frame_token, fall_frame_detail }
@@ -225,10 +227,9 @@ def _eval_class_presence(rule, cfg: dict, detections: list[dict]) -> dict | None
     }
 
 
-def _scene_presence(st, cfg, detections, now):
-    """Time each SE5 class separately per rule and video source, under _lock."""
-    previous = st.pop("scene_since", {})
-    current, ready, intervals = {}, [], []
+def _scene_presence(st, cfg, detections, now, consecutive):
+    """Match within one source and rule. Never add time across different objects."""
+    candidates, ready, intervals, confirmed = [], [], [], []
     for d in _filter_dets(detections, float(cfg.get("min_confidence", 0.35))):
         key = d.get("se5Model")
         scene = SCENES.get(key) if isinstance(key, str) else None
@@ -238,20 +239,25 @@ def _scene_presence(st, cfg, detections, now):
         if not _matches_detection(d, cfg.get("classes") or []):
             continue
         if scene.duration:
-            channel = (key, d["classId"])
-            start, last = previous.get(channel, (now, now))
-            # A missed frame, stalled feed or timestamp rewind breaks continuity.
-            if not 0 <= now - last <= 2:
-                start = now
-            current[channel] = (start, now)
-            if now - start < scene.duration:
-                continue
+            candidates.append(d)
+            continue
         ready.append(d)
         if scene.interval is not None:
             intervals.append(scene.interval)
-    if current:
-        st["scene_since"] = current
-    return ready, max(intervals, default=30)
+    tracks = st.setdefault("tracks", Tracks())
+    for d, track in tracks.advance(candidates, now):
+        key = d["se5Model"]
+        scene = SCENES[key]
+        if now-track["since"] + 1e-6 < scene.duration or track["count"] < consecutive:
+            continue
+        if key in WORKFLOWS:
+            if track["emitted"]:
+                continue
+            confirmed.append(track)
+        ready.append(d)
+        if scene.interval is not None:
+            intervals.append(scene.interval)
+    return ready, max(intervals, default=30), confirmed
 
 
 def _eval_count_threshold(rule, cfg: dict, detections: list[dict]) -> dict | None:
@@ -1273,14 +1279,17 @@ def evaluate_rules(
 
         with _lock:
             st = _runtime.setdefault(
-                key, {"streak": 0, "last_fire_ts": 0.0, "centroids": {}, "crossed": set()}
+                key, {"streak": 0, "last_fire_ts": float("-inf"), "centroids": {}, "crossed": set()}
             )
             default_cooldown = 30
+            confirmed = []
             if timed:
-                ready, default_cooldown = _scene_presence(st, cfg, detections, now)
+                if now < st["last_fire_ts"]:
+                    st.update(last_fire_ts=float("-inf"), streak=0)
+                ready, default_cooldown, confirmed = _scene_presence(st, cfg, detections, now, consecutive)
                 detail = _eval_class_presence(rule, cfg, ready)
             else:
-                st.pop("scene_since", None)
+                st.pop("tracks", None)
             cooldown = float(cfg.get("cooldown_sec", cfg.get("cooldownSec", default_cooldown)))
             if detail:
                 st["streak"] += 1
@@ -1297,11 +1306,13 @@ def evaluate_rules(
                 st["miss_streak"] = 0
                 continue
 
-            if st["streak"] < consecutive:
+            if not confirmed and st["streak"] < consecutive:
                 continue
             if now - st["last_fire_ts"] < cooldown:
                 continue
             st["last_fire_ts"] = now
+            for track in confirmed:
+                track["emitted"] = True
             st["streak"] = 0
             st["miss_streak"] = 0
 

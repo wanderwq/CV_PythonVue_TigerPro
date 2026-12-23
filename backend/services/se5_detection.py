@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from services.kyeeai_profiles import GRAPHS, SCENES
+from services import se5_cascade as cascade
 
 BOAT = "bm-boat"
 HATCH = "bm-boat-hatch"
@@ -39,10 +40,12 @@ LABELS.update({key: scene.labels for key, scene in SCENES.items()})
 # turn an unrelated head or bicycle into a lower-scoring electric bike.
 TARGETS = {NET: (0,), "bm-hotwork": (0,), "bm-swimming": (0,), "bm-fishing": (1,)}
 TARGETS.update({"bm-ebike": (0,), "bm-corridor-heap": (0,)})
+TARGETS[cascade.CLASSROOM] = (1,)
 DIGESTS = {v[0]: sha for sha, v in GRAPHS.items()}
 DIGESTS[BRIDGE] = "7af26ed6f7d70302b5585c584ae635fdf797cb9caa8ca79c48a1d091260fe6f9"
 ROOT = Path(__file__).resolve().parents[1]
-AUX = {k: ROOT / "uploads" / "models" / k / (k + ".onnx") for k in (BOAT, PEOPLE)}
+AUX = {k: ROOT / "uploads" / "models" / k / (k + ".onnx")
+       for k in (BOAT, PEOPLE, cascade.HEAD, cascade.LID, cascade.VEHICLE)}
 AUX[BRIDGE] = ROOT / "runtime" / "se5" / (BRIDGE + ".onnx")
 _LOCK = RLock()
 
@@ -172,6 +175,8 @@ def _related(a, b, minimum=.5):
 
 def _cascade(key, image, run, iou):
     """Spatial evidence only. A missed child never constitutes a violation."""
+    if key in cascade.WORKFLOWS:
+        return cascade.cascade(key, image, run, iou)
     info = dict(regions=0, workflow="整图检测")
     if key == NET:
         # Original minor model expects a gangway crop, not an arbitrary boat.
@@ -245,12 +250,12 @@ class Detector:
                 return _predict(self.session, frame, threshold, overlap, TARGETS.get(key))
             path = AUX[model]
             if not verified(path, model):
-                if key == NET:
-                    raise RuntimeError(f"安全网前置模型 {model} 缺失或校验失败")
+                if key == NET or key in cascade.WORKFLOWS:
+                    raise RuntimeError(f"前置模型 {model} 缺失或校验失败")
                 missing.add(model)
                 return []
             return _predict(_session(path, model), frame, .30 if model == BRIDGE else .4, .45,
-                            None if model == BOAT else (0,), 32)
+                            None if model in (BOAT, cascade.LID, cascade.VEHICLE) else (0,), 32)
 
         if key == NET and not verified(AUX[BRIDGE], BRIDGE):
             raise RuntimeError("舷梯定位权重缺失或校验失败")
@@ -270,7 +275,7 @@ class Detector:
             if scene:
                 d["se5Model"] = key
                 floor = scene.floors[i]
-                d["alarmEligible"] = floor is not None and d["confidence"] >= floor
+                d["alarmEligible"] = d.get("alarmEligible", True) and floor is not None and d["confidence"] >= floor
             d.update(className=LABELS[key][i], rawClassName=key[3:].replace("-", "_")+"_"+str(i),
                      confidence=round(d["confidence"], 4), bbox=[round(v, 1) for v in d["bbox"]])
             d.setdefault("stage", "整图")

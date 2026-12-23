@@ -126,6 +126,9 @@ def _scene_frame(monkeypatch, key, ids, score=.8):
         return [box([10, 5, 25, 20], cid, score) for cid in ids if not allow or cid in allow]
 
     monkeypatch.setattr(se, "_predict", predict)
+    if key in se.cascade.WORKFLOWS:
+        # Test the raw channel contract separately from the real spatial filters.
+        monkeypatch.setattr(se, "_cascade", lambda k, image, run, iou: (run(k, image), {}))
     return detector.predict(np.zeros((32, 32, 3), np.uint8), .25)[0]
 
 

@@ -424,9 +424,12 @@ class Graph:
                     modelKey=model,
                     detectionId=f"{key}-{len(boxes)}",
                 )
-                if "cropBox" in item:
-                    cl, ct, cr, cb = item["cropBox"]
-                    item["cropBox"] = [cl * sx + x, ct * sy + y, cr * sx + x, cb * sy + y]
+                for field in ("cropBox", "parentBox"):
+                    if field in item:
+                        cl, ct, cr, cb = item[field]
+                        item[field] = [cl * sx + x, ct * sy + y, cr * sx + x, cb * sy + y]
+                if "parentBox" in item and item.get("se5Model"):
+                    item["associationBox"] = item["parentBox"]
                 for attr in ("points", "contour", "obb"):
                     if attr in item:
                         item[attr] = [[pt[0] * sx + x, pt[1] * sy + y, *pt[2:]] for pt in item[attr]]
