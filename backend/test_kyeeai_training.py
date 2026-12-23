@@ -149,3 +149,37 @@ def test_version_parameters_and_dataset_links(workspace, monkeypatch):
     assert linked() == [dict(family=model.id, number=2, jobId=job.id, name="对照")]
     monkeypatch.setattr("security.has_perm", lambda user, perm: perm != "ai:model:query")
     assert linked() == []
+
+
+def test_still_review_opt_in_does_not_affect_camera_or_other_sources(workspace, monkeypatch):
+    client, folder, _ = workspace
+    model, _ = original(workspace)
+    model.task, model.library = "object-detection", "ultralytics"
+    db.session.commit()
+    url = f"/api/ai/model/{model.id}/detect"
+    image = (folder / "images/val/1.jpg").read_bytes()
+    calls = []
+
+    def predict(path, raw, *, conf, draw, model_key):
+        import cv2
+        import numpy as np
+        h, w = cv2.imdecode(np.frombuffer(raw, np.uint8), 1).shape[:2]
+        calls.append((conf, draw, model_key))
+        return dict(count=1, detections=[dict(classId=1, bbox=[0, 0, w, h], confidence=.65)])
+
+    monkeypatch.setattr("inference.detect_image", predict)
+
+    def post(**kwargs):
+        calls.clear()
+        result = client.post(url, data=dict(file=(BytesIO(image), "x.jpg"), conf=".4", **kwargs))
+        assert result.status_code == 200
+        return result.json["data"]
+
+    assert "stability" not in post() and len(calls) == 1
+    assert "stability" not in post(stability="1", draw="0") and len(calls) == 1
+    row = post(stability="1")["detections"][0]
+    assert row["reviewMatches"] == 2 and row["confidence"] == .65
+    assert calls == [(.4, draw, "bm-fire") for draw in (True, False, False)]
+    model.source_url = "other"
+    db.session.commit()
+    assert "stability" not in post(stability="1") and len(calls) == 1

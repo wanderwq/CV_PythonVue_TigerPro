@@ -100,3 +100,26 @@ def test_fixed_image_shape_and_nms(tmp_path, monkeypatch):
     det.smart_predict(weight, img, dict(det.DEFAULTS, mode="smart"), draw=False)
     assert load.call_args.args[-1] == "smart"
     assert "rect" not in model.predict.call_args.kwargs
+
+
+def test_stability_matches_same_class_once_per_probe_and_rescales():
+    import cv2
+    import numpy as np
+    raw = cv2.imencode(".png", np.full((100, 100, 3), 100, np.uint8))[1].tobytes()
+    result = dict(detections=[dict(classId=c, bbox=[0, 0, 20, 20], confidence=.6) for c in [0, 0, 1]])
+    seen = []
+
+    def predict(data):
+        img = cv2.imdecode(np.frombuffer(data, np.uint8), 1)
+        seen.append((img.shape[0], int(img[0, 0, 0])))
+        side = img.shape[0] // 5
+        return dict(detections=[dict(classId=0, bbox=[0, 0, side, side])])
+
+    det.check_stability(raw, result, predict)
+    assert seen == [(100, 75), (80, 112)]
+    assert result["stability"] == dict(repeated=1, partial=0, missed=2, probes=2)
+    assert result["detections"][-1]["reviewMatches"] == 0
+    assert all(r["confidence"] == .6 for r in result["detections"])
+    empty = dict(detections=[])
+    det.check_stability(raw, empty, predict)
+    assert empty["stability"]["probes"] == 0 and len(seen) == 2

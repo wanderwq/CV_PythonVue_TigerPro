@@ -372,12 +372,20 @@
           <el-button type="primary" :icon="UploadFilled" :loading="detecting">选择图片并检测</el-button>
         </el-upload>
         <el-button v-if="lastTestFile" :disabled="detecting || !testSettings?.ready" @click="runDetect({ file: lastTestFile })">重新检测</el-button>
+        <el-checkbox v-if="testModel.reviewable" v-model="checkStability" :disabled="detecting">
+          光照和缩放复核
+        </el-checkbox>
         <template v-if="testSettings?.ready && !testSettings.supported">
           <span class="conf-label">置信度阈值</span>
           <el-slider v-model="testConf" :min="0.05" :max="0.95" :step="0.05" style="width: 180px;" />
         </template>
       </div>
       <DetectionSummary :result="testResult" />
+      <el-alert v-if="testResult?.stability" :closable="false" :type="testResult.stability.missed ? 'warning' : 'info'"
+        :title="testResult.count
+          ? `两次都检出 ${testResult.stability.repeated} 个 · 仅一次 ${testResult.stability.partial} 个 · 均未复现 ${testResult.stability.missed} 个`
+          : '原图没有检出目标，未执行复核'"
+        description="对原图的框分别用暗图、缩小提亮图复核。同类框重叠度达到 50% 记一次。次数只表示稳定性，不能判断对错。" />
       <el-alert v-if="testResult?.se5" :closable="false"
         :type="testResult.se5.review || testResult.se5.truncated ? 'warning' : 'info'"
         :title="[testResult.se5.workflow, testResult.se5.regions ? '局部区域 ' + testResult.se5.regions : '',
@@ -413,6 +421,9 @@
                 <template #default="{ row, $index }">
                   <span class="cls-dot" :style="{ background: tBoxColor($index) }"></span>
                   {{ row.className }}
+                  <small v-if="row.reviewMatches != null" :style="{ color: row.reviewMatches ? 'inherit' : 'var(--el-color-warning-dark-2)' }">
+                    复核 {{ row.reviewMatches }}/2
+                  </small>
                   <small v-if="row.rawClassName">（{{ row.stage }} · #{{ row.classId }}）</small>
                 </template>
               </el-table-column>
@@ -911,7 +922,8 @@ const testSettings = ref(null);
 const lastTestFile = ref(null);
 const detecting = ref(false);
 const testConf = ref(0.25);
-const testModel = reactive({ id: null, modelName: "" });
+const testModel = reactive({ id: null, modelName: "", reviewable: false });
+const checkStability = ref(false);
 const testResult = ref(null);
 const testImgSrc = ref("");
 const tStageEl = ref(null);
@@ -1034,7 +1046,9 @@ const openTest = (row) => {
   const se5Defaults = { "bm-hotwork": 0.35, "bm-fishing": 0.35, "bm-swimming": 0.30,
     "bm-boat-life-jacket": 0.30, "bm-uav-people-vehicle": 0.35 };
   testConf.value = (row.hub === "kyeeai" && se5Defaults[row.modelKey]) || 0.25;
-  Object.assign(testModel, { id: row.id, modelName: row.modelName });
+  checkStability.value = false;
+  Object.assign(testModel, { id: row.id, modelName: row.modelName,
+    reviewable: row.hub === "kyeeai" && row.task === "object-detection" && (row.library || "ultralytics") === "ultralytics" });
   testDialog.value = true;
 };
 
@@ -1065,6 +1079,7 @@ const runDetect = async (opt) => {
   detecting.value = true;
   try {
     fd.append("file", opt.file);
+    if (testModel.reviewable && checkStability.value) fd.append("stability", "1");
     if (!testSettings.value.supported) fd.append("conf", testConf.value);
     if (testImgSrc.value) URL.revokeObjectURL(testImgSrc.value);
     testImgSrc.value = URL.createObjectURL(opt.file);
@@ -1128,6 +1143,7 @@ onBeforeUnmount(() => {
   border: none;
 }
 .test-bar {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 14px;

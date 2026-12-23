@@ -1952,7 +1952,21 @@ def detect(mid):
     classes = request.form.get("classes")
     prompt = (request.form.get("prompt") or "").strip()
     try:
-        if options and options["mode"] in ("smart", "fixed"):
+        configured = options and options["mode"] in ("smart", "fixed")
+        if (draw and not publish and request.form.get("stability") == "1"
+                and (m.source_url or "").strip().lower() == "kyeeai"
+                and lib == "ultralytics" and m.task == "object-detection"):
+            from inference import detect_image
+
+            def predict(data, render=False):
+                if configured:
+                    return image_detection.smart_predict(abs_path, data, options, draw=render)
+                return detect_image(abs_path, data, conf=conf, draw=render, model_key=m.model_key)
+
+            raw = file.read()
+            result = predict(raw, True)
+            image_detection.check_stability(raw, result, predict)
+        elif configured:
             result = image_detection.smart_predict(abs_path, file.read(), options, draw=draw)
         elif lib == "vlm-fo1":
             from inference import detect_image_vlm_fo1

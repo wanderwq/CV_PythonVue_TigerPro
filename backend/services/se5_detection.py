@@ -98,10 +98,14 @@ def _prepare(image, width, height):
     ratio = min(width / w, height / h)
     rw, rh = max(1, round(w * ratio)), max(1, round(h * ratio))
     left, top = (width - rw) // 2, (height - rh) // 2
-    pad = np.full((height, width, 3), 114, np.uint8)
-    pad[top:top+rh, left:left+rw] = cv2.resize(image, (rw, rh))
-    tensor = np.ascontiguousarray(pad[:, :, ::-1].transpose(2, 0, 1)[None], dtype=np.float32)
-    return tensor / 255, (rw / w, rh / h), left, top
+    resized = cv2.resize(image, (rw, rh)) if (rw, rh) != (w, h) else image
+    # Write the RGB planes directly into the final allocation, including for non-contiguous ROIs.
+    tensor = np.empty((1, 3, height, width), dtype=np.float32)
+    if rw != width or rh != height:
+        tensor.fill(114)
+    tensor[0, :, top:top+rh, left:left+rw] = resized[:, :, ::-1].transpose(2, 0, 1)
+    tensor /= 255
+    return tensor, (rw / w, rh / h), left, top
 
 
 def _nms(rows, iou, limit, *, shared=False):
@@ -125,18 +129,23 @@ def _predict(session, img, conf, iou, allow=None, limit=300):
     pred = session.run(None, {"images": tensor})[0][0].T
     if not np.isfinite(pred).all():
         raise ValueError("SE5 模型返回了非有限数值")
-    ids = pred[:, 4:].argmax(axis=1)
-    scores = pred[np.arange(len(ids)), 4+ids]
+    # Class channels are contiguous. Skip decoding anchors below the requested threshold.
+    scores = pred[:, 4:].max(axis=1)
     pick = scores >= max(conf, 1e-6)
+    if not pick.any():
+        return []
+    pred, scores = pred[pick], scores[pick]
+    ids = pred[:, 4:].argmax(axis=1)
     if allow is not None:
-        pick &= np.isin(ids, allow)
-    centers = pred[pick, :2] - [left, top]
-    offsets = pred[pick, 2:4] / 2
+        keep = np.isin(ids, allow)
+        pred, ids, scores = pred[keep], ids[keep], scores[keep]
+    centers = pred[:, :2] - [left, top]
+    offsets = pred[:, 2:4] / 2
     boxes = np.column_stack((centers-offsets, centers+offsets)) / (*scales, *scales)
     h, w = img.shape[:2]
     boxes = boxes.clip(0, [w, h, w, h])
     rows = [dict(classId=int(i), confidence=float(c), bbox=b.tolist())
-            for b, i, c in zip(boxes, ids[pick], scores[pick]) if b[2] > b[0] and b[3] > b[1]]
+            for b, i, c in zip(boxes, ids, scores) if b[2] > b[0] and b[3] > b[1]]
     return _nms(rows, iou, limit)
 
 
@@ -230,6 +239,15 @@ def detector(path, key):
     return Detector(path, key)
 
 
+def _uniform_frame(image):
+    # Cheap rejection on real video. Only an exact full-frame match can skip detection.
+    h, w = image.shape[:2]
+    sample = image[::max(1, h//8), ::max(1, w//8)]
+    if np.any(sample != image[0, 0]):
+        return False
+    return not np.any(image != image[0, 0])
+
+
 class Detector:
     def __init__(self, path, key):
         self.key = key
@@ -259,7 +277,10 @@ class Detector:
 
         if key == NET and not verified(AUX[BRIDGE], BRIDGE):
             raise RuntimeError("舷梯定位权重缺失或校验失败")
-        rows, info = _cascade(key, img, run, overlap)
+        if _uniform_frame(img):
+            rows, info = [], dict(workflow="画面检查", regions=0, review="画面为纯色，无法判断目标是否存在")
+        else:
+            rows, info = _cascade(key, img, run, overlap)
         if missing:
             info["missing"] = sorted(missing)
             info["review"] = "辅助模型不可用，仅执行整图检测"

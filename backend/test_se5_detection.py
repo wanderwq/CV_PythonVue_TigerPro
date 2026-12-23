@@ -129,7 +129,32 @@ def _scene_frame(monkeypatch, key, ids, score=.8):
     if key in se.cascade.WORKFLOWS:
         # Test the raw channel contract separately from the real spatial filters.
         monkeypatch.setattr(se, "_cascade", lambda k, image, run, iou: (run(k, image), {}))
-    return detector.predict(np.zeros((32, 32, 3), np.uint8), .25)[0]
+    frame = np.zeros((32, 32, 3), np.uint8)
+    frame[0, 0] = 1  # A dark frame with detail must still reach the model.
+    return detector.predict(frame, .25)[0]
+
+
+def test_blank_frame_is_inconclusive(monkeypatch):
+    monkeypatch.setattr(se, "_session", lambda *args: SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"]))
+    model = se.Detector("example", "bm-banners")
+    for value in (0, 114, 255):
+        rows, meta = model.predict(np.full((32, 32, 3), value, np.uint8), .25)
+        assert not rows and "无法判断" in meta["review"]
+
+
+def test_dark_frame_with_detail_outside_the_sample_is_not_blank():
+    img = np.zeros((128, 128, 3), np.uint8)
+    img[111, 111] = 1
+    assert not se._uniform_frame(img)
+
+
+def test_tensor_matches_original_rgb_normalization_for_views():
+    source = np.random.default_rng(42).integers(0, 256, (8, 18, 3), dtype=np.uint8)
+    image = source[:, 1:17]
+    actual, _, _, _ = se._prepare(image, 16, 16)
+    expected = np.full((16, 16, 3), 114, np.uint8)
+    expected[4:12] = image
+    np.testing.assert_array_equal(actual, expected[:, :, ::-1].transpose(2, 0, 1)[None].astype(np.float32)/255)
 
 
 def _rule(classes):

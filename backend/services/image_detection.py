@@ -130,6 +130,47 @@ def _iou(a, b):
     return area / union if union > 0 else 0
 
 
+def check_stability(raw, result, predict):
+    """Two optional still-image probes. Keep original scores, boxes and count intact."""
+    import cv2
+    import numpy as np
+
+    rows = result["detections"]
+    counts = [0] * len(rows)
+    if rows:
+        image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        if image is None:
+            raise ValueError("无法解析复核图片")
+        height, width = image.shape[:2]
+        for scale, brightness in ((1., .75), (.8, 1.12)):
+            view = image if scale == 1 else cv2.resize(
+                image, (max(1, round(width*scale)), max(1, round(height*scale))),
+                interpolation=cv2.INTER_AREA)
+            ok, encoded = cv2.imencode(".png", cv2.convertScaleAbs(view, alpha=brightness))
+            if not ok:
+                raise ValueError("复核图片编码失败")
+            other = predict(encoded.tobytes())["detections"]
+            sx, sy = width/view.shape[1], height/view.shape[0]
+            pairs = []
+            for j, item in enumerate(other):
+                box = [v*s for v, s in zip(item["bbox"], (sx, sy, sx, sy))]
+                for i, row in enumerate(rows):
+                    if row["classId"] == item["classId"]:
+                        score = _iou(row["bbox"], box)
+                        if score >= .5:
+                            pairs.append((score, i, j))
+            used, taken = set(), set()
+            for _, i, j in sorted(pairs, reverse=True):
+                if i not in used and j not in taken:
+                    counts[i] += 1
+                    used.add(i)
+                    taken.add(j)
+    for row, count in zip(rows, counts):
+        row["reviewMatches"] = count
+    result["stability"] = dict(repeated=counts.count(2), partial=counts.count(1),
+                               missed=counts.count(0), probes=2 if rows else 0)
+
+
 def select_boxes(predict, options):
     """predict(size, threshold) returns xyxy, confidence, class rows in original pixels."""
     sizes = [options["mainSize"], *options["fallbackSizes"]]
