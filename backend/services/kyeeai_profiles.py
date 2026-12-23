@@ -3,6 +3,38 @@ from typing import NamedTuple
 
 # SHA-256 of the original adapted ONNX -> (model key, width, height, class channels)
 GRAPHS = {
+    "dcd7c983c297e08bbf1847c270e03b3978742bcbde049049a76756552c54ac4c": ("bm-blq-box", 512, 512, 11),
+    "04a9fa9bbef9ad7491de609e0443ac25a74de01a20aa3394e44cb730c52bf2a4": ("bm-boat-sprinkler", 640, 384, 1),
+    "d2502bb9ba9466163aaf5bf92ae9bc37623d2645ac6ed267da6328d507c2beee": ("bm-bolt-defect", 960, 544, 7),
+    "44c2da736c641fc4e1c4aa5d8f3527023acb41a0cb3e83d60dd3036d5bfeda27": ("bm-chat-secretly", 768, 448, 2),
+    "1f01e186f748820a9547a89f0b57d64709db40eb15a462ad9a065227a24ddd50": ("bm-coal-other", 832, 576, 1),
+    "6a6e69b0d3890fc23c1ad071c60f7873e0306f6265413ea0e973371e8509dec9": ("bm-construction-smoke", 768, 448, 2),
+    "5ad0dc88ed83f08d0024164197242d669f1bd16fd2a235913ab13c593c90d206": ("bm-ele-bwq", 960, 576, 4),
+    "f2534b8a916e045fcb82cb296e6a4c48a71d0fffe9c7d2c1d87ec7bf0a525349": ("bm-ele-jdx", 832, 480, 2),
+    "095087e8c63489835810f48a6fa3bce9d4a9a7efccb4256d41b0de07f194847b": ("bm-electric-oil", 832, 576, 2),
+    "2383f0643185fa05b176f7cbea941f46462ace87f9a381f3c26090d6e27c3fb4": ("bm-electric-spacer", 960, 544, 1),
+    "478897b804ce2d1c9a9f5699ae44fe3575113b567acee0684d9670ab2ba96f96": ("bm-electric-spacer-defect", 448, 448, 2),
+    "66ee34667574cfeb8813bbb1cd7daae7712581a5733f8a0022281bfdc5075c81": ("bm-illegal-building", 960, 544, 1),
+    "ba56e0a12fc1efee895dab9e4c7c5d52337bd4601509296a2d169b612c77d81c": ("bm-isolator-det", 832, 576, 7),
+    "cea2c42cf67b4213f36179a4687156dce9759f2d8573291cad9cda3ece3025b0": ("bm-lump-coal", 832, 480, 2),
+    "d6e8d0c1d5862b5a3d6288eb7b21ebe8bbf2e78a6c06668410bc74e612e91d49": ("bm-minor-aid-kit", 256, 256, 1),
+    "d1a165e086b30d9d8ab0d76e5d7aff146e79b2d0ba5b148e411cbd7bacf7da59": ("bm-minor-pin", 256, 256, 2),
+    "085a31078752e41753ee1abf42b129fb4e502c38ce17151d42c25c9ee3ce0b9c": ("bm-minor-shoplift", 256, 256, 1),
+    "969f5a48aa1bff66da7b0dc3c6bb1dc24e6ef7192d8ee3ce460afda8013844f9": ("bm-oil-level", 640, 384, 1),
+    "5802bb62715e37392c5423fc6b983af2f3746999f84f0671aa8efd407ea1989d": ("bm-oil-uploading", 832, 480, 13),
+    "b34bd35abb2f1ca39bc31d6be0f817d272879d1907795f1db605d83432779b59": ("bm-pull-belt", 640, 384, 3),
+    "2c4174d5dd452b5fc021fd0fe92f589c8ef00b96d36567aec4a8cd5b5c852968": ("bm-shop-staff-behavior", 832, 480, 8),
+    "174ac1c99f3c7e0e4be09a44a5bfd4499fe91cbe53a51462bb285e3c0cd40ec1": ("bm-sludge-machine", 768, 448, 5),
+    "6cab1d5c2be5a14c0d137b33310b6dfa021257145705789ba2b92918f3fad586": ("bm-snapshot-spy", 768, 448, 1),
+    "5424e556a63795d5b96f337cdba6951cdc4ca0317d8d33fa4191053d78b81883": ("bm-solar-panel-defect-vision", 960, 544, 8),
+    "13f90cec2c5035f2fb9d3090eb405938c212baccc5263c4db6c5159b5d5c5bd8": ("bm-tired", 256, 256, 3),
+    "4953e20c66b3e0c0f0157821889e765467cece9bf76d940d4a88b50b1a56219c": ("bm-touch-brake", 640, 384, 2),
+    "0f65a9fba0cfecd4e5f08ef6e0ac9027afc296288dfca7c4ca6e3a1e3cf302b0": ("bm-traffic-accident", 768, 448, 1),
+    "4c74a121e7e6191f10911e99ce5688b60363db0d6f9a97e34a4a8fca42205274": ("bm-vehicle-dumper-truck", 768, 480, 1),
+    "01385deb58760f86878519d62d167a677bdc51a32c01032a43e9df1f771e5b65": ("bm-weapon", 256, 256, 2),
+    "d56f097142bd9325583d7beca4683b1414592290f095ddadda358b5fead9652d": ("bm-wire-broken", 832, 480, 2),
+    "02a7edd64eb1559cf7995ec70cd1c8097c6605bf800b80828c9686f57cdd0d24": ("bm-wire-multi-defect", 1280, 768, 18),
+    "b588c516604dbea3535e2dc05badff905dc53855a3cdd1345d2e30e868c678b7": ("bm-wire-pin", 960, 960, 2),
     "96f8202ac369e8f887c1e685cbc10d669515102066a14794f68f1e76c3b9b5ef": ("bm-metro-black-screen", 832, 480, 2),
     "76e02892df5c4a1de7db6136bf476dcbbb724a0b41a240782a090c4f92d29590": ("bm-traffic-falling", 960, 544, 1),
     "211adcff3b80b28b9e3ff889d0aa5a6a832bcc9335b9bc1549c0a0a0d79054b7": ("bm-student-behavior", 768, 448, 6),
@@ -123,6 +155,59 @@ SCENES = {
     "bm-conveyor-move": Scene(("输送带托辊",), (None,)),
     "bm-flammable": Scene(("动火作业", "可燃物"), (.50, .50), 3, 0),
     "bm-waterdrop": Scene(("水滴",), (.50,)),
+}
+
+
+def _numbered(name, count):
+    """Keep channel identity when the SDK does not establish a reliable order."""
+    return tuple(f"{name}·通道{i}" for i in range(count))
+
+
+# These models are available for detection and training. No live alert policy.
+_PREVIEW_LABELS = {
+    "bm-blq-box": ("表框", "数字0", "数字1", "数字2", "数字3", "数字4", "数字5", "数字6", "数字7", "数字8", "数字9"),
+    "bm-boat-sprinkler": ("喷淋候选",),
+    "bm-bolt-defect": _numbered("螺栓状态", 7),
+    "bm-chat-secretly": _numbered("交谈候选", 2),
+    "bm-coal-other": ("煤流异物候选",),
+    "bm-construction-smoke": _numbered("扬尘候选", 2),
+    "bm-ele-bwq": ("变位器开", "变位器关", "已储能", "未储能"),
+    "bm-ele-jdx": _numbered("接地线状态", 2),
+    "bm-electric-oil": _numbered("油污候选", 2),
+    "bm-electric-spacer": ("间隔棒",),
+    "bm-electric-spacer-defect": ("正常间隔棒", "间隔棒缺陷候选"),
+    "bm-illegal-building": ("建筑物候选",),
+    "bm-isolator-det": ("刀闸", "刀闸异常候选", "刀闸通道2", "刀闸通道3", "刀闸通道4", "刀闸通道5", "刀闸通道6"),
+    "bm-lump-coal": ("锚杆候选", "大煤块候选"),
+    "bm-minor-aid-kit": ("急救箱",),
+    "bm-minor-pin": ("正常销钉", "销钉缺陷候选"),
+    "bm-minor-shoplift": ("取物行为候选",),
+    "bm-oil-level": ("液位候选",),
+    "bm-oil-uploading": ("灭火器", "油管", "自行车", "客车", "汽车", "轮挡", "摩托车", "人员", "条带", "线缆", "锥桶", "货车", "油罐车"),
+    "bm-pull-belt": _numbered("拉扯动作候选", 3),
+    "bm-shop-staff-behavior": ("抽屉关闭", "抽屉打开", "店铺二维码", "扫码器扫码", "手机扫码", "现金", "人员", "收银台"),
+    "bm-sludge-machine": _numbered("刮泥工况", 5),
+    "bm-snapshot-spy": ("拍摄动作候选",),
+    "bm-solar-panel-defect-vision": _numbered("光伏板状态", 8),
+    "bm-tired": ("闭眼", "张嘴", "未确认通道2"),
+    "bm-touch-brake": _numbered("副刹状态", 2),
+    "bm-traffic-accident": ("事故候选",),
+    "bm-vehicle-dumper-truck": ("渣土车候选",),
+    "bm-weapon": ("刀具候选", "枪支候选"),
+    "bm-wire-broken": _numbered("导线状态", 2),
+    "bm-wire-multi-defect": _numbered("输电设备", 18),
+    "bm-wire-pin": _numbered("线路销钉", 2),
+}
+SCENES.update({key: Scene(names, (None,) * len(names)) for key, names in _PREVIEW_LABELS.items()})
+
+# The six cascades keep their event thresholds for offline replay only.
+REVIEW_ONLY = frozenset(_PREVIEW_LABELS) | {
+    "bm-cover-broken",
+    "bm-metro-black-screen",
+    "bm-miner-lamp",
+    "bm-minor-multi-rope",
+    "bm-student-behavior",
+    "bm-traffic-falling",
 }
 
 

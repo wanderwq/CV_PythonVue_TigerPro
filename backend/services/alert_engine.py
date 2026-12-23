@@ -1110,6 +1110,11 @@ def _video_overlay_cfg(cfg: dict) -> dict:
     return c
 
 
+def _live_detections(detections):
+    # Keep offline replay candidates out of live events, including geometry rules.
+    return [d for d in detections or () if not d.get("reviewOnly")]
+
+
 def active_overlay_style(
     rules,
     detections,
@@ -1128,6 +1133,7 @@ def active_overlay_style(
     source_type 透传给跌倒判定：图片模式（"image"）豁免冷启动门控，
     见 _eval_fall_detection 内注释。
     """
+    detections = _live_detections(detections)
     eval_ctx = {
         "source_key": source_key,
         "frame_width": frame_width,
@@ -1236,6 +1242,7 @@ def evaluate_rules(
     见 _eval_fall_detection 内注释。图片模式下连续帧确认强制为 1（单帧独立
     判定，否则默认 consecutive_frames=8 永远无法触发事件）。
     """
+    detections = _live_detections(detections)
     now = float(now_ts) if now_ts is not None else time.time()
     triggered = []
     src = source_key or "default"

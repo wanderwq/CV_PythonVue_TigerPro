@@ -9,7 +9,7 @@ from threading import RLock
 import cv2
 import numpy as np
 
-from services.kyeeai_profiles import GRAPHS, SCENES
+from services.kyeeai_profiles import GRAPHS, REVIEW_ONLY, SCENES
 from services import se5_cascade as cascade
 
 BOAT = "bm-boat"
@@ -267,6 +267,9 @@ class Detector:
             info["review"] = "存在低于 35% 的动火候选，请人工复核"
         info.update(confidence=threshold, nms=overlap, provider=self.session.get_providers()[0])
         scene = SCENES.get(key)
+        if key in REVIEW_ONLY:
+            info.update(reviewOnly=True)
+            info.setdefault("review", "测试版，仅供定位和回放复核，不触发正式告警")
         if scene:
             info.update(alarmFloors=list(scene.floors), durationSec=scene.duration,
                         intervalSec=scene.interval)
@@ -274,6 +277,8 @@ class Detector:
             i = d["classId"]
             if scene:
                 d["se5Model"] = key
+                if key in REVIEW_ONLY:
+                    d["reviewOnly"] = True
                 floor = scene.floors[i]
                 d["alarmEligible"] = d.get("alarmEligible", True) and floor is not None and d["confidence"] >= floor
             d.update(className=LABELS[key][i], rawClassName=key[3:].replace("-", "_")+"_"+str(i),

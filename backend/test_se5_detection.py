@@ -211,3 +211,34 @@ def test_scene_defaults_respect_explicit_rule_cooldown(monkeypatch):
         assert ae.evaluate_rules([rule], rows, src, now_ts=160)
     finally:
         ae.reset_runtime(src)
+
+
+def test_preview_heads_expose_labels_without_enabling_new_alarm_channels():
+    assert set(se.cascade.WORKFLOWS) <= se.REVIEW_ONLY <= set(se.SCENES)
+    for key in se.REVIEW_ONLY - se.cascade.WORKFLOWS.keys():
+        assert all(floor is None for floor in se.SCENES[key].floors)
+    assert se.LABELS["bm-ele-jdx"] == ("接地线状态·通道0", "接地线状态·通道1")
+    assert len(se.LABELS["bm-wire-multi-defect"]) == 18
+
+
+def test_preview_detections_can_be_replayed_but_do_not_trigger_live_rules(monkeypatch):
+    from services import alert_engine as ae
+    from services.se5_replay import Replay
+
+    key = se.cascade.CLASSROOM
+    rows = _scene_frame(monkeypatch, key, [1])
+    assert rows[0]["reviewOnly"] is True
+    replay = Replay(key)
+    rule = _rule(["举手", "横幅"])
+    source = "trial-model"
+    try:
+        for t in range(3):
+            replay.observe(rows, {}, t, t)
+            assert not ae.evaluate_rules([rule], rows, source, now_ts=t)
+        assert replay.stats()["eventCount"] == 1
+        assert not ae.active_overlay_style([rule], rows)
+        assert not ae.evaluate_rules([rule], rows, source, source_type="image")
+        stable = _scene_frame(monkeypatch, "bm-banners", [0])
+        assert ae.evaluate_rules([rule], rows + stable, source, source_type="image")
+    finally:
+        ae.reset_runtime(source)
