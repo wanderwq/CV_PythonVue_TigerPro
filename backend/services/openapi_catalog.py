@@ -335,7 +335,7 @@ def scopes_for_all_bridgeable_domains() -> list[str]:
 
 def all_scopes() -> list[str]:
     """管理端可选 Scope：域级 + 细粒度 + 旧别名 + 超管通配。"""
-    scopes = {"*:*:*", "*", *OWN_SCOPES.values()}
+    scopes = {"*:*:*", "*", "vl:read", "vl:analyze", "vl:review", *OWN_SCOPES.values()}
     for d in list_domains():
         scopes.add(d["domainScope"])
         for s in d["scopes"]:

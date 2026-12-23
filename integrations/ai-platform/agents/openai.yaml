@@ -1,4 +1,4 @@
 interface:
   display_name: "大小模型协同平台"
-  short_description: "上传和标注数据，管理训练、评估及模型版本，创建并测试应用"
+  short_description: "使用 Qwen-VL 分析画面、复核告警，管理数据、训练模型并测试应用"
   default_prompt: "使用 $ai-platform 检查授权，上传指定数据集，展示预标注效果供我确认，先不启动训练。"

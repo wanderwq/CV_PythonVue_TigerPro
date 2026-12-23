@@ -168,7 +168,8 @@ def test_workbuddy_preset_covers_skill_without_wildcards(transport, monkeypatch)
 
     preset = Path(__file__).parents[1] / "frontend/frontend_admin/src/views/system/openApp/workbuddyScopes.json"
     scopes = [s for group in json.loads(preset.read_text()).values() for s in group]
-    assert len(scopes) == len(set(scopes)) == 15
+    assert len(scopes) == len(set(scopes)) == 18
+    assert {"vl:read", "vl:analyze", "vl:review"} <= set(scopes)
     assert set(scopes) <= set(all_scopes())
     assert all("*" not in s and not s.startswith("domain:") for s in scopes)
     assert {"vision:detect", "vision:ocr", "jobs:read", "water:read", "ai:model:list"} <= set(scopes)

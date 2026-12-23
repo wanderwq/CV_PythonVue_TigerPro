@@ -8,6 +8,7 @@ import re
 import sys
 
 sys.dont_write_bytecode = True
+import visual
 import workflow
 from client import Client, Error, read_image, save_result, setup
 
@@ -18,6 +19,7 @@ WAIT = {"type": "integer", "minimum": 0, "maximum": 120, "default": 0, "descript
 OCR = {"file": FILE, "det": dict(MODEL, description="文字检测模型 ID"), "rec": dict(MODEL, description="文字识别模型 ID")}
 TOOLS = {
     **workflow.TOOLS,
+    **visual.TOOLS,
     "health": ("检查平台 Open API 连通性，无需密钥", {}, []),
     "capabilities": ("核验当前应用凭据并查询授权范围", {}, []),
     "models": ("按关键字查已启用的模型及编号，列表包含多种任务", {
@@ -80,6 +82,8 @@ def run(name, args):
     if name == "actions":
         return workflow.details()
     client = Client()
+    if name in visual.TOOLS:
+        return visual.execute(client, name, params)
     if name == "workflow":
         return workflow.execute(client, **params)
     if name == "health":
@@ -144,7 +148,7 @@ def dispatch(msg):
         versions = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
         v = params.get("protocolVersion")
         result = {"protocolVersion": v if v in versions else versions[0],
-                  "serverInfo": {"name": "ai-platform", "version": "2.2.0"}, "capabilities": {"tools": {}}}
+                  "serverInfo": {"name": "ai-platform", "version": "2.3.0"}, "capabilities": {"tools": {}}}
     elif method == "ping":
         result = {}
     elif method == "tools/list":

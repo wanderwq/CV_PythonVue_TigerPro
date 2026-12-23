@@ -32,3 +32,24 @@ class VLRecord(db.Model):
     )
     revision = db.Column(db.Integer, nullable=False)
     __mapper_args__: ClassVar = {"version_id_col": revision}
+
+
+class OpenVLRecord(db.Model):
+    """One durable reservation per credential and submission, including failures."""
+
+    __tablename__ = "open_vl_record"
+    __table_args__ = (db.UniqueConstraint("owner", "submission_id"),)
+    id = db.Column(db.Integer, primary_key=True)
+    owner = db.Column(db.String(68), nullable=False)
+    submission_id = db.Column(db.String(32), nullable=False)
+    digest = db.Column(db.String(64), nullable=False)
+    created = db.Column(db.DateTime, default=datetime.now, nullable=False)
+    state = db.Column(db.String(12), nullable=False, default="pending")
+    snapshot = db.Column(db.JSON, nullable=False)
+    result = db.Column(db.JSON, nullable=False, default=dict)
+    reviews = db.Column(db.JSON, nullable=False, default=dict)
+    image = db.deferred(
+        db.Column(db.LargeBinary().with_variant(MEDIUMBLOB(), "mysql"), nullable=False)
+    )
+    revision = db.Column(db.Integer, nullable=False)
+    __mapper_args__: ClassVar = {"version_id_col": revision}

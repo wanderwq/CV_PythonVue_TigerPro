@@ -3,7 +3,6 @@
 import base64
 import json
 import re
-import threading
 import time
 from datetime import datetime
 
@@ -27,7 +26,7 @@ from services.organization_auth import current_context
 from services.vl_catalog import BUILTINS, GROUPS
 
 vl_bp = Blueprint("vl", __name__, url_prefix="/api/ai/vl")
-slots = threading.BoundedSemaphore(3)
+slots = engine.slots
 
 
 @vl_bp.errorhandler(HTTPException)

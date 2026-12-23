@@ -43,6 +43,57 @@ _RATE_LIMIT_RESPONSE = {
 }
 
 
+_VL_TOKEN = {"type": "string", "pattern": "^[a-f0-9]{32}$"}
+_VL_ID = [{"in": "path", "name": "submission", "required": True, "schema": _VL_TOKEN}]
+_VL_TASK = {"type": "object", "example": {"scenes": [{"code": "VL_HELMET_001"}], "logic": "OR"},
+            "description": "从目录选 1–4 项 scenes，可附 params。也可用 extra 提问。roi 为千分制左上右下坐标。"}
+_VL_OK = {"200": {"description": "成功。记录按 API Key 隔离，框坐标相对于分析区域，单位为千分之一。"},
+          "403": {"description": "需显式授予相应 vl 权限，通配符无效"}}
+_VL_PATHS = {
+    "/vl/catalog": {"get": {"summary": "Qwen-VL 内置算法和可选参数 · vl:read", "responses": _VL_OK}},
+    "/vl/preview": {"post": {
+        "summary": "校验并预览任务，不调用云端 · vl:read",
+        "requestBody": {"required": True, "content": {"application/json": {"schema": _VL_TASK}}},
+        "responses": _VL_OK,
+    }},
+    "/vl/analyze": {"post": {
+        "summary": "提交单帧进行云端分析 · vl:analyze",
+        "description": "用户明确确认后再提交，增强与复核可能产生多次费用。超时先按 submissionId 查询，勿自动换号重试。",
+        "requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
+            "type": "object", "required": ["submissionId", "task", "file", "confirm"],
+            "properties": {
+                "submissionId": _VL_TOKEN,
+                "task": {"type": "string", "description": "预览接口的输入 JSON 字符串",
+                         "example": '{"scenes":[{"code":"VL_HELMET_001"}]}'},
+                "file": {"type": "string", "format": "binary", "description": "JPEG、PNG 或 WebP，最大 12 MiB"},
+                "confirm": {"type": "string", "enum": ["yes"]},
+            },
+        }}}},
+        "responses": {**_VL_OK, "409": {"description": "编号冲突、处理中或已失败，请查询原记录"}},
+    }},
+    "/vl/records": {"get": {
+        "summary": "本密钥的分析记录 · vl:read",
+        "parameters": [{"in": "query", "name": "before", "schema": {"type": "integer", "minimum": 1}}],
+        "responses": _VL_OK,
+    }},
+    "/vl/records/{submission}": {"get": {
+        "summary": "查询记录、结果与带框图 · vl:read", "parameters": _VL_ID, "responses": _VL_OK,
+    }},
+    "/vl/records/{submission}/review": {"put": {
+        "summary": "提交人工复核 · vl:review", "parameters": _VL_ID,
+        "requestBody": {"required": True, "content": {"application/json": {"schema": {
+            "type": "object", "required": ["revision", "index", "decision", "confirm"],
+            "properties": {
+                "revision": {"type": "integer", "minimum": 1},
+                "index": {"type": "integer", "minimum": 0, "description": "目标下标从 0 起，无目标时为 0"},
+                "decision": {"type": "string", "enum": ["确认判断", "判断有误", "无法判断"]},
+                "note": {"type": "string", "maxLength": 500}, "confirm": {"type": "boolean", "enum": [True]},
+            },
+        }}}},
+        "responses": {**_VL_OK, "409": {"description": "版本已变化或分析未完成"}},
+    }},
+}
+
 OPENAPI_SPEC = {
     "openapi": "3.0.3",
     "info": {
@@ -81,6 +132,7 @@ OPENAPI_SPEC = {
     },
     "security": [{"ApiKeyHeader": [], "AppIdHeader": []}],
     "paths": {
+        **_VL_PATHS,
         "/health": {
             "get": {
                 "summary": "存活探测",

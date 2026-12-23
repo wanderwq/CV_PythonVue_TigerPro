@@ -25,6 +25,7 @@ from services.model_scenario_readiness import scenario_with_readiness
 from services.model_scenarios import get_scenario, list_scenarios
 from services.object_store import store_upload
 from services.openapi_bridge import register_bridge_routes
+from services.openapi_vl import register_vl_routes
 from services.openapi_catalog import (
     app_allows_endpoint,
     catalog_stats,
@@ -33,6 +34,7 @@ from services.openapi_catalog import (
 
 openapi_v1_bp = Blueprint("openapi_v1", __name__, url_prefix="/openapi/v1")
 register_bridge_routes(openapi_v1_bp)
+register_vl_routes(openapi_v1_bp)
 
 
 @openapi_v1_bp.get("/health")

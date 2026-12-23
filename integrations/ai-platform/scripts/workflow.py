@@ -9,6 +9,7 @@ import re
 from urllib.parse import quote, urlencode
 import zipfile
 
+from visual import SCOPES as VL_SCOPES
 from client import Error, image_type, read_image, save_result
 
 ROOT = "/x/ai/"
@@ -303,7 +304,8 @@ def execute(client, action, params=None, confirm=False):
             for endpoint in domain["endpoints"]:
                 rule = re.sub(r"<[^>]+>", "{}", endpoint["openPath"])
                 permissions[endpoint["method"], rule] = endpoint
-        missing, unavailable = {}, []
+        missing = {k: v for k, v in VL_SCOPES.items() if k not in catalog["scopes"]}
+        unavailable = []
         for name, operation in OPS.items():
             if name == "access":
                 continue

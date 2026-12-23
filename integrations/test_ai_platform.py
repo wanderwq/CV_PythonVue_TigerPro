@@ -50,6 +50,46 @@ class Offline(unittest.TestCase):
             change.start()
             self.addCleanup(change.stop)
 
+    @patch.object(client, "connect")
+    def test_cloud_requires_consent_and_does_not_retry(self, connect):
+        args = {"file": self.file, "task": {"extra": "检查画面"}, "submission": JOB}
+        with self.assertRaisesRegex(client.Error, "确认"):
+            api.run("vl_analyze", args)
+        with self.assertRaisesRegex(client.Error, "确认"):
+            api.run("vl_review", {"submission": JOB, "revision": 2, "index": 0, "decision": "判断有误"})
+        connect.assert_not_called()
+        conn = connect.return_value
+        conn.request.side_effect = TimeoutError()
+        with self.assertRaisesRegex(client.Error, JOB):
+            api.run("vl_analyze", dict(args, confirm=True))
+        conn.request.assert_called_once()
+        self.assertEqual(parts(conn)["submissionId"], JOB.encode())
+        self.assertEqual(parts(conn)["file"], IMAGE)
+
+    @patch.object(client, "connect")
+    def test_qwen_mcp(self, connect):
+        conn = connection({"scenes": []})
+        connect.return_value = conn
+        msg = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "platform_vl_preview", "arguments": {"task": {"extra": "图中有什么？"}}}}
+        self.assertFalse(api.dispatch(msg)["result"]["isError"])
+        self.assertEqual(conn.request.call_args.args[:2], ("POST", "/openapi/v1/vl/preview"))
+        msg["params"] = {"name": "platform_vl_record", "arguments": {"submission": "../"}}
+        self.assertTrue(api.dispatch(msg)["result"]["isError"])
+        conn.request.assert_called_once()
+
+    @patch.object(client, "connect")
+    def test_vl_frame_only(self, connect):
+        conn = connection({"state": "completed", "result": {"targets": []}})
+        connect.return_value = conn
+        with patch.object(api.visual, "_frame", return_value=IMAGE):
+            api.run("vl_analyze", {"task": {"extra": "检查画面"}, "at": 0,
+                                   "file": "/sample/video.mp4", "confirm": True})
+        fields = parts(conn)
+        self.assertEqual(fields["file"], IMAGE)
+        self.assertEqual(json.loads(fields["task"])["source"], "video")
+        self.assertNotIn(b"/sample/", conn.request.call_args.args[2])
+
     def test_setup(self):
         with patch.dict(client.os.environ, {}, clear=True), patch.object(client, "connect") as connect, \
                 patch("builtins.input", return_value="test"), patch.object(client.getpass, "getpass", return_value="dummy"):
@@ -144,7 +184,7 @@ class Offline(unittest.TestCase):
     @patch.object(client, "connect")
     def test_mcp(self, connect):
         msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
-        self.assertEqual(len(api.dispatch(msg)["result"]["tools"]), 10)
+        self.assertEqual(len(api.dispatch(msg)["result"]["tools"]), 16)
         msg.update(method="tools/call", params={"name": "platform_job", "arguments": {"id": "../"}})
         self.assertTrue(api.dispatch(msg)["result"]["isError"])
         connect.assert_not_called()

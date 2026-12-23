@@ -41,7 +41,7 @@
                 :title="problem || '平台缺少必要权限，请核对接口目录'" :description="missing.join('、')" />
       <el-alert v-else type="warning" :closable="false" show-icon
                 title="请仅用于可信工具"
-                description="每人单独签发一把密钥。只能修改和删除本密钥创建的数据集与模型。编排权限另含启动、发布和删除应用。" />
+                description="每把密钥均可将指定画面发送到云端，可能产生费用。分析记录按密钥隔离。只能修改和删除本密钥创建的数据集与模型。编排权限另含启动、发布和删除应用。" />
     </template>
     <template #footer>
       <el-button v-if="issued" type="primary" @click="visible = false">已保存，关闭</el-button>
