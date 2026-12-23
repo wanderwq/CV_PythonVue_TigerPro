@@ -24,3 +24,18 @@
 图片结果的 `se5` 提供流程、辅助区域、阈值和运行设备。检测项的 `className` 为中文，`rawClassName` 保留旧名称，`classId` 不变。原有客户端若按字符串匹配应兼容此变化。EVA 类别过滤和告警匹配支持原名称。裁剪检测的 `bbox` 和 `cropBox` 均已投影回输入图片。
 
 回归检查在 backend 目录运行 `python -m pytest -q test_se5_detection.py test_eva_plugins.py test_image_detection.py`。现场启用前应另取带标注的独立数据和连续视频复核误报、漏检与定位。
+
+### 工业模型离线微调与留出评测
+
+在 backend 目录运行。仅加载可信的本地权重。准备单类 YOLO 数据，按原视频、设备或采集批次分组后再裁剪。每组只能进入一个划分。images 与 labels 下分别放置 train、val、test 三个目录，图片使用 .jpg，同名 .txt 中负样本留空。根目录 manifest.json 为记录数组，每项包含 image 文件名、group 来源组、split 划分、sha256 图片摘要及 label 标注文件的 SHA-256。验证器检查组隔离、重复图片、文件清单与框边界。近重复和跨机位泛化仍需人工核查。
+
+```bash
+python -m industrial.finetune DATASET original.onnx runs/exp-b --name target --phase B --device 0
+python -m industrial.evaluate DATASET runs/exp-b/weights/best.onnx --split val --device 0
+python -m industrial.finetune DATASET yolo11n.pt runs/exp-c --name target --phase C --device 0
+python -m industrial.evaluate DATASET runs/exp-c/run/weights/best.pt --split val --device 0
+```
+
+每次使用新输出目录。A、B 只对已登记结构的原厂权重微调检测头，B 使用多位置匹配。C、D、E 分别从 YOLO11n 独立开始全量训练，D 重复采样训练集，E 用于已补充负样本的新数据集。各阶段均不自动发布。
+
+在验证集上按 0.50 × F1 + 0.30 × AP50 + 0.20 × AP50–95 选定候选，再使用同一清单和 `--split test` 对比原版和候选。整图单次定位将多通道合并，置信度 0.25，NMS IoU 0.40，匹配 IoU 至少 0.50。结果只衡量框的位置。工况分类、视频连续误报与告警需单独评审。若据此再调参，应另留新测试组。

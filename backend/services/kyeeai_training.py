@@ -219,7 +219,7 @@ def device_for(name):
     return torch.device(name)
 
 
-def fit(base, folder, run, dest, hp, check, progress, log):
+def fit(base, folder, run, dest, hp, check, progress, log, *, loss_fn=loss):
     names, channels = hp["classes"], hp["channelMap"]
     device = device_for(hp["device"])
     train, val = samples(folder, "train"), samples(folder, "val")
@@ -259,7 +259,7 @@ def fit(base, folder, run, dest, hp, check, progress, log):
                 positives += len(gt)
             optimizer.zero_grad(set_to_none=True)
             boxes, logits = model(features)
-            terms = torch.stack([loss(b, c, t, model.centers) for b, c, t in zip(boxes, logits, targets)]).mean(0)
+            terms = torch.stack([loss_fn(b, c, t, model.centers) for b, c, t in zip(boxes, logits, targets)]).mean(0)
             objective = terms[0] + .6*terms[1]
             if not torch.isfinite(objective):
                 raise ValueError("检测头损失异常，请检查标注")
