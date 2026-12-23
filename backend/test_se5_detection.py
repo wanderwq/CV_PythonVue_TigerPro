@@ -267,3 +267,37 @@ def test_preview_detections_can_be_replayed_but_do_not_trigger_live_rules(monkey
         assert ae.evaluate_rules([rule], rows + stable, source, source_type="image")
     finally:
         ae.reset_runtime(source)
+
+
+def test_coal_review_requires_exact_artifact(tmp_path, monkeypatch):
+    p = tmp_path / "sample.pt"
+    p.write_bytes(b"sample")
+    with pytest.raises(ValueError, match="校验"):
+        se.detector(p, se.cascade.COAL)
+    assert se.detector(p, "unrelated") is None
+    monkeypatch.setattr(se, "_COAL_V6", se.hashlib.sha256(b"sample").hexdigest())
+    assert isinstance(se.detector(p, se.cascade.COAL), se._CoalReview)
+    p.write_bytes(b"replacement")
+    with pytest.raises(ValueError, match="校验"):
+        se.detector(p, se.cascade.COAL)
+
+
+def test_coal_mirror_is_one_to_one_and_review_only(monkeypatch):
+    review = se._CoalReview("stub")
+    results = iter([[box([5, 4, 35, 19], score=.6), box([10, 5, 35, 20], score=.9)],
+                    [box([65, 5, 90, 20])]])
+    monkeypatch.setattr(review, "_run", lambda *_: (next(results), "cpu"))
+    rows, info = review.predict(np.zeros((40, 100, 3), np.uint8), .25)
+    assert [d["replayEligible"] for d in rows] == [False, True]
+    assert info["reviewOnly"] and all(d["reviewOnly"] and not d["alarmEligible"] for d in rows)
+    assert rows[1]["bbox"] == [10, 5, 35, 20]
+
+
+def test_coal_low_score_skips_second_pass(monkeypatch):
+    review = se._CoalReview("stub")
+    once = iter([([box([1, 1, 3, 3], score=.31)], "cpu")])
+    monkeypatch.setattr(review, "_run", lambda *_: next(once))
+    rows, _ = review.predict(np.zeros((4, 4, 3), np.uint8), .25)
+    assert not rows[0]["replayEligible"]
+    with pytest.raises(ValueError):
+        review.predict(None, float("nan"))

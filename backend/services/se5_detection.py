@@ -1,4 +1,4 @@
-"""SE5 1.0.71 inference for verified originals only. No changes to trained descendants."""
+"""SE5 inference for verified originals and explicitly qualified review weights."""
 import hashlib
 import math
 import os
@@ -234,10 +234,76 @@ def _cascade(key, image, run, iou):
     return whole, info
 
 
+# This single-class native model has a separate decoder from the SE5 graphs.
+# Only the exact evaluated artifact may use the industrial review profile.
+_COAL_V6 = "9d074fa997d9abd92caf51945ebdee14bd710523fff844f3b493dcf7461ff494"
+
+
 def detector(path, key):
+    if key == cascade.COAL and Path(path).suffix.lower() == ".pt":
+        st = os.stat(path)
+        stamp = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        if _digest(str(path), stamp) != _COAL_V6:
+            raise ValueError("煤流复核权重校验不通过，请核对模型版本")
+        return _CoalReview(str(path))
+    if key == "bm-coal-other-v1" and verified(path, cascade.COAL):
+        key = cascade.COAL
     if key not in LABELS or not verified(path, key):
         return None
     return Detector(path, key)
+
+
+@lru_cache(1)
+def _coal_model(path):
+    from ultralytics import YOLO
+    return YOLO(path, task="detect")
+
+
+class _CoalReview:
+    """Retain full-frame localizations. Only corroborated boxes enter replay."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def _run(self, image, threshold, nms):
+        from inference import _yolo_predict_kwargs
+        from industrial.evaluate import visible_predictions
+        kwargs = _yolo_predict_kwargs(conf=max(threshold, .001), imgsz=640,
+                                      iou=nms, rect=False, max_det=300)
+        with _LOCK:
+            result = _coal_model(self.path).predict(image, **kwargs)[0]
+            return list(visible_predictions(result.boxes.data.tolist())), str(result.boxes.data.device)
+
+    def predict(self, img, conf, iou=None):
+        key = cascade.COAL
+        threshold, nms = float(conf), .4 if iou is None else float(iou)
+        if not (0 <= threshold <= 1 and 0 <= nms <= 1):
+            raise ValueError("置信度和 NMS 阈值必须在 0 到 1 之间")
+        rows, device = self._run(img, threshold, nms)
+        floor, duration, interval = cascade.PREVIEWS[key]
+        mirrors = []
+        if any(row["confidence"] >= floor for row in rows):
+            flipped, _ = self._run(cv2.flip(img, 1), max(threshold, floor), nms)
+            w = img.shape[1]
+            for item in flipped:
+                x, y, r, b = item["bbox"]
+                mirrors.append([w-r, y, w-x, b])
+        for row in sorted(rows, key=lambda d: d["confidence"], reverse=True):
+            matched = False
+            if mirrors and row["confidence"] >= floor:
+                score, idx = max((cascade.overlap(row["bbox"], box), j)
+                                 for j, box in enumerate(mirrors))
+                if score >= .5:
+                    mirrors.pop(idx)
+                    matched = True
+            row.update(classId=0, className=LABELS[key][0], rawClassName="coal_other_0",
+                       se5Model=key, stage="整图与镜像一致" if matched else "整图",
+                       viewCount=2 if matched else 1, replayEligible=matched,
+                       reviewOnly=True, alarmEligible=False)
+        return rows, dict(workflow="煤流整图定位 → 镜像复核", confidence=threshold,
+                          provider=device, nms=nms, rawCount=len(rows), reviewOnly=True,
+                          durationSec=duration, intervalSec=interval, alarmFloors=[None],
+                          review="仅供煤流异物定位和回放复核，不触发正式告警")
 
 
 def _uniform_frame(image):
