@@ -5,7 +5,10 @@
       <el-tag type="info">离线预览</el-tag>
       <el-button link type="primary" @click="save">导出 JSON</el-button>
     </div>
-    <p>{{ data.workflow }} · 整图候选 {{ data.rawBoxes }} 框 · 最终 {{ data.finalBoxes }} 框</p>
+    <p>{{ data.workflow }} · 整图候选 {{ data.rawBoxes }} 框<span v-if="data.previewOnly"> · 局部候选 {{ data.localBoxes }} 框</span> · 最终 {{ data.finalBoxes }} 框</p>
+    <el-alert v-if="data.previewOnly" :closable="false" type="warning"
+      title="仅回放候选，不能据此认定违规、事故或设备故障。"
+      :description="`跨视野复现且置信度达到 ${data.reviewThreshold} 的候选共 ${data.eligibleBoxes} 框。同一目标须连续出现至少 3 帧并满足持续时间，漏检后重新计时。`" />
     <template v-if="data.targets.length">
       <p>按模型默认条件模拟，持续 {{ data.duration }} 秒，间隔 {{ data.interval }} 秒，共 {{ data.eventCount }} 次。结果独立于告警中心，不发送通知。</p>
       <el-table :data="data.events" size="small" max-height="245" empty-text="没有达到持续条件的事件">

@@ -193,14 +193,14 @@ _PREVIEW_LABELS = {
     "bm-touch-brake": _numbered("副刹状态", 2),
     "bm-traffic-accident": ("事故候选",),
     "bm-vehicle-dumper-truck": ("渣土车候选",),
-    "bm-weapon": ("刀具候选", "枪支候选"),
+    "bm-weapon": _numbered("疑似持物", 2),
     "bm-wire-broken": _numbered("导线状态", 2),
     "bm-wire-multi-defect": _numbered("输电设备", 18),
     "bm-wire-pin": _numbered("线路销钉", 2),
 }
 SCENES.update({key: Scene(names, (None,) * len(names)) for key, names in _PREVIEW_LABELS.items()})
 
-# The six cascades keep their event thresholds for offline replay only.
+# Preview heads never participate in live alerts.
 REVIEW_ONLY = frozenset(_PREVIEW_LABELS) | {
     "bm-cover-broken",
     "bm-metro-black-screen",

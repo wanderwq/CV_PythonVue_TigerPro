@@ -45,7 +45,8 @@ DIGESTS = {v[0]: sha for sha, v in GRAPHS.items()}
 DIGESTS[BRIDGE] = "7af26ed6f7d70302b5585c584ae635fdf797cb9caa8ca79c48a1d091260fe6f9"
 ROOT = Path(__file__).resolve().parents[1]
 AUX = {k: ROOT / "uploads" / "models" / k / (k + ".onnx")
-       for k in (BOAT, PEOPLE, cascade.HEAD, cascade.LID, cascade.VEHICLE)}
+       for k in (BOAT, PEOPLE, cascade.HEAD, cascade.HAND, cascade.LID,
+                 cascade.VEHICLE, cascade.INSULATOR)}
 AUX[BRIDGE] = ROOT / "runtime" / "se5" / (BRIDGE + ".onnx")
 _LOCK = RLock()
 
