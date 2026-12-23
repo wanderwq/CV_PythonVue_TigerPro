@@ -12,6 +12,7 @@ import requests
 from PIL import Image, ImageOps, UnidentifiedImageError
 from werkzeug.exceptions import BadGateway, BadRequest, ServiceUnavailable
 
+from services import vl_rules as rules
 from services.vl_catalog import GROUPS
 
 SYSTEM = (
@@ -107,6 +108,7 @@ def compile_task(data, resolve, defaults):
     if roi is not None and not valid_box(roi):
         raise BadRequest("选区无效")
     checks = []
+    hints = []
     for item in selected:
         code = string(mapping(item).get("code"), 48, "算法编码")
         if code in [c["code"] for c in checks]:
@@ -131,37 +133,77 @@ def compile_task(data, resolve, defaults):
                 "params": {k: values.get(k, v[0]) for k, v in fields.items()},
             }
         )
-    instructions = [
-        f"{s['code']}（{s['name']} {s['version']}） {s['prompt']}\n参数 "
-        + "，".join(f"{k}={v}" for k, v in s["params"].items())
-        for s in checks
-    ]
+        if rules.builtin(scene):
+            if code in rules.SCHEMAS or code in rules.PPE:
+                checks[-1]["ruleVersion"] = rules.VERSION
+            if fmt != "JSON" and code in rules.LOCATORS:
+                hints.append(code + " " + rules.LOCATORS[code])
+    instructions = []
+    templates = []
+    for scene in checks:
+        code = scene["code"]
+        instructions.append(
+            f"{code}（{scene['name']} {scene['version']}） {scene['prompt']}\n参数 "
+            + "，".join(f"{k}={v}" for k, v in scene["params"].items())
+        )
+        entry = {"code": code}
+        if "ruleVersion" in scene:
+            instructions.append(rules.guidance(code))
+            entry["facts"] = (
+                {key: "人数" for key in rules.PPE[code]}
+                if code in rules.PPE
+                else {key: ["填写选项"] for key in rules.SCHEMAS[code]}
+            )
+        else:
+            entry["status"] = "待填写"
+        entry["evidence"] = "简明证据及统计或读数"
+        templates.append(entry)
     instructions.append("补充要求 " + (extra or "无"))
-    instructions.append(
-        "按各算法分别判断，"
-        + ("全部命中" if logic == "AND" else "任一命中")
-        + "时整体命中。"
-    )
+    instructions.extend(hints)
+    has_facts = any("facts" in item for item in templates)
+    if has_facts:
+        instructions.append(
+            "含 facts 的检查项只填写画面事实，不输出告警结论，由平台按参数判断。"
+        )
+        if any("status" in item for item in templates):
+            instructions.append(
+                "对含 status 的检查项分别填写命中、未命中、无法判断之一。"
+            )
+    else:
+        instructions.append(
+            "按各算法分别判断，"
+            + ("全部命中" if logic == "AND" else "任一命中")
+            + "时整体命中。"
+        )
+    if hints:
+        instructions.append(
+            "已识别出对象时必须在 targets 列出相应目标并填写 bbox 的四个数字，不能只在 checks 描述。"
+        )
     template = {
-        "checks": [
-            {"code": s["code"], "status": "待填写", "evidence": "简明证据及统计或读数"}
-            for s in checks
+        "checks": templates,
+        "targets": [
+            {
+                "label": "中文名称",
+                "evidence": "逐项状态和依据",
+                "bbox": ["左", "上", "右", "下"] if hints else None,
+            }
         ],
-        "targets": [{"label": "中文名称", "evidence": "逐项状态和依据", "bbox": None}],
     }
+    box_instruction = (
+        "bbox 按输入图像归一化至 0 到 1000，格式 [左,上,右,下]，无法定位时为 null。"
+    )
+    if hints:
+        box_instruction += "每个可定位的目标给一个紧贴外缘的框，不得用全图占位。"
     instructions.append(
         "只返回一个 JSON 对象。逐字保留以下模板中每一个 code，禁止改写、增删或自行编号。"
-        "status 必须替换为命中、未命中、无法判断之一，evidence 填实际证据。"
-        "targets 同一个人或物合并为一个目标，没有目标时为空数组。"
-        + (
-            "bbox 留空。"
-            if fmt == "JSON"
-            else "bbox 按输入图像归一化至 0 到 1000，格式 [左,上,右,下]，无法定位时为 null。"
-        )
+        + ("" if has_facts else "status 必须替换为命中、未命中、无法判断之一，")
+        + "evidence 填实际证据。targets 同一个人或物合并为一个目标，没有目标时为空数组。"
+        + ("bbox 留空。" if fmt == "JSON" else box_instruction)
     )
     instructions.append(json.dumps(template, ensure_ascii=False))
     return {
         "scenes": checks,
+        "boxVersion": "xyxy-v2",
         "extra": extra,
         "logic": logic,
         "format": fmt,
@@ -239,6 +281,34 @@ def provider():
     return url, model, key
 
 
+def _same_box(a, b):
+    # Only suppress near-identical locations for the same label.
+    overlap = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(
+        0, min(a[3], b[3]) - max(a[1], b[1])
+    )
+    area = sum((r[2] - r[0]) * (r[3] - r[1]) for r in (a, b))
+    return overlap >= 0.95 * (area - overlap)
+
+
+def _locate(target, box, previous):
+    if box is None:
+        return
+    if not valid_box(box):
+        target["boxIssue"] = "坐标无效"
+    elif box == [0, 0, 1000, 1000]:
+        target["boxIssue"] = "全图占位"
+    elif any(
+        t["bbox"] and t["label"] == target["label"] and _same_box(box, t["bbox"])
+        for t in previous
+    ):
+        target["boxIssue"] = "重复框"
+    else:
+        target["bbox"] = box
+        return
+    if valid_box(box):
+        target["originalBox"] = box
+
+
 def normalize(obj, task):
     bad = BadGateway("模型返回不符合约定，请检查提示词或重试")
     if not isinstance(obj, dict) or not isinstance(obj.get("checks"), list):
@@ -249,36 +319,46 @@ def normalize(obj, task):
             raise bad
         return v.strip()[:2000]
 
-    pending = {s["code"]: s["name"] for s in task["scenes"]}
+    pending = {s["code"]: s for s in task["scenes"]}
     checks = []
     for item in obj["checks"]:
-        if not isinstance(item, dict) or item.get("status") not in STATES:
+        if not isinstance(item, dict):
             raise bad
         code = text(item.get("code"))
         if code not in pending:
             raise bad
-        checks.append(
-            {
-                "code": code,
-                "name": pending.pop(code),
-                "status": item["status"],
-                "evidence": text(item.get("evidence")),
-            }
-        )
+        scene = pending.pop(code)
+        check = {
+            "code": code,
+            "name": scene["name"],
+            "evidence": text(item.get("evidence")),
+        }
+        if scene.get("ruleVersion") == rules.VERSION:
+            facts = item.get("facts")
+            status, reason = rules.decide(scene, facts)
+            check.update(
+                status=status, facts=facts, ruleVersion=rules.VERSION, reason=reason
+            )
+            check["evidence"] = f"【{reason}】" + check["evidence"]
+        elif item.get("status") in STATES:
+            check["status"] = item["status"]
+        else:
+            raise bad
+        checks.append(check)
     if pending or not isinstance(obj.get("targets"), list) or len(obj["targets"]) > 200:
         raise bad
     targets = []
     for row in obj["targets"]:
         if not isinstance(row, dict):
             raise bad
-        box = row.get("bbox")
-        targets.append(
-            {
-                "label": text(row.get("label"))[:60],
-                "evidence": text(row.get("evidence")),
-                "bbox": box if task["format"] != "JSON" and valid_box(box) else None,
-            }
-        )
+        target = {
+            "label": text(row.get("label"))[:60],
+            "evidence": text(row.get("evidence")),
+            "bbox": None,
+        }
+        if task["format"] != "JSON":
+            _locate(target, row.get("bbox"), targets)
+        targets.append(target)
     first, other = STATES[:2] if task["logic"] == "OR" else STATES[1::-1]
     states = {s["status"] for s in checks}
     verdict = (

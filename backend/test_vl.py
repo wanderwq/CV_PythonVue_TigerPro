@@ -173,8 +173,26 @@ def test_cloud_request_and_private_history(api, monkeypatch):
     data = task(CODE, SCENES[1]["code"])
     result = {
         "checks": [
-            {"code": s["code"], "status": status, "evidence": "示例"}
-            for s, status in zip(data["scenes"], ["命中", "无法判断"])
+            {
+                "code": CODE,
+                "facts": {
+                    "已戴安全帽": 0,
+                    "未戴安全帽": 1,
+                    "颜色不符": 0,
+                    "无法判断": 0,
+                },
+                "evidence": "示例",
+            },
+            {
+                "code": SCENES[1]["code"],
+                "facts": {
+                    "已穿反光衣": 0,
+                    "未穿反光衣": 0,
+                    "颜色不符": 0,
+                    "无法判断": 1,
+                },
+                "evidence": "示例",
+            },
         ],
         "targets": [{"label": "目标", "evidence": "示例", "bbox": [0, 0, 1001, 100]}],
     }
@@ -271,3 +289,244 @@ def test_prompt_contains_exact_selected_codes(api):
     example["checks"][0].update(code="算法001", status="命中")
     with pytest.raises(BadGateway):
         engine.normalize(example, preview)
+
+
+def compiled(code, params=None, fmt="JSON + BBox"):
+    return engine.compile_task(
+        {
+            "scenes": [{"code": code, "params": params or {}}],
+            "format": fmt,
+            "extra": "检查目标",
+        },
+        lambda key, version: dict(BUILTINS[key], version="V1.0"),
+        engine.DEFAULTS,
+    )
+
+
+@pytest.mark.parametrize(
+    "scene,params,facts,expected",
+    [
+        (
+            "HELMET",
+            {},
+            {"已戴安全帽": 1, "未戴安全帽": 0, "颜色不符": 0, "无法判断": 0},
+            "未命中",
+        ),
+        (
+            "HELMET",
+            {},
+            {"已戴安全帽": 0, "未戴安全帽": 1, "颜色不符": 0, "无法判断": 0},
+            "命中",
+        ),
+        (
+            "HELMET",
+            {"最少违规人数": "2"},
+            {"已戴安全帽": 1, "未戴安全帽": 1, "颜色不符": 0, "无法判断": 0},
+            "未命中",
+        ),
+        (
+            "HELMET",
+            {"最少违规人数": "2"},
+            {"已戴安全帽": 0, "未戴安全帽": 1, "颜色不符": 0, "无法判断": 1},
+            "无法判断",
+        ),
+        (
+            "HELMET",
+            {"安全帽颜色": "黄色"},
+            {"已戴安全帽": 0, "未戴安全帽": 0, "颜色不符": 1, "无法判断": 0},
+            "命中",
+        ),
+        (
+            "VEST",
+            {},
+            {"已穿反光衣": 2, "未穿反光衣": 0, "颜色不符": 0, "无法判断": 0},
+            "未命中",
+        ),
+        (
+            "VEST",
+            {},
+            {"已穿反光衣": 1, "未穿反光衣": 1, "颜色不符": 0, "无法判断": 1},
+            "命中",
+        ),
+        (
+            "VEST",
+            {},
+            {"已穿反光衣": 0, "未穿反光衣": 0, "颜色不符": 0, "无法判断": 0},
+            "未命中",
+        ),
+        ("VEST", {}, {"已穿反光衣": 1}, "无法判断"),
+        (
+            "VEST",
+            {},
+            {"已穿反光衣": 1, "未穿反光衣": -1, "颜色不符": 0, "无法判断": 0},
+            "无法判断",
+        ),
+        (
+            "HELMET",
+            {},
+            {"已戴安全帽": 0, "未戴安全帽": True, "颜色不符": 0, "无法判断": 0},
+            "无法判断",
+        ),
+        ("HELMET", {}, None, "无法判断"),
+        (
+            "HELMET",
+            {},
+            {"已戴安全帽": "0", "未戴安全帽": "17", "颜色不符": "0", "无法判断": "0"},
+            "命中",
+        ),
+        (
+            "VEST",
+            {},
+            {"已穿反光衣": "2", "未穿反光衣": "0", "颜色不符": "0", "无法判断": "0"},
+            "未命中",
+        ),
+        (
+            "VEST",
+            {},
+            {"已穿反光衣": "2", "未穿反光衣": "1人", "颜色不符": "0", "无法判断": "0"},
+            "无法判断",
+        ),
+        ("FIRE", {}, {"火焰来源": ["火炬喷口"], "烟雾来源": ["火炬伴生烟"]}, "未命中"),
+        ("FIRE", {}, {"火焰来源": ["火炬喷口", "独立明火"], "烟雾来源": []}, "命中"),
+        (
+            "FIRE",
+            {"工业火炬": "一并报告"},
+            {"火焰来源": ["火炬喷口"], "烟雾来源": []},
+            "命中",
+        ),
+        (
+            "FIRE",
+            {"检查类型": "仅烟雾"},
+            {"火焰来源": ["独立明火"], "烟雾来源": ["雾或水蒸气"]},
+            "未命中",
+        ),
+        (
+            "FIRE",
+            {"海雾和水蒸气": "不排除"},
+            {"火焰来源": [], "烟雾来源": ["雾或水蒸气"]},
+            "命中",
+        ),
+        ("FIRE", {}, {"火焰来源": ["水面反光"], "烟雾来源": ["无法判断"]}, "无法判断"),
+        (
+            "FIRE",
+            {"水面反光": "一并报告"},
+            {"火焰来源": ["水面反光"], "烟雾来源": []},
+            "命中",
+        ),
+        ("FIGHT", {}, {"普通场景动作": [], "体育运动动作": ["击打"]}, "无法判断"),
+        (
+            "FIGHT",
+            {"运动场景": "一并报告"},
+            {"普通场景动作": [], "体育运动动作": ["击打"]},
+            "命中",
+        ),
+        ("FIGHT", {}, {"普通场景动作": ["推搡"], "体育运动动作": ["击打"]}, "命中"),
+        (
+            "FIGHT",
+            {"动作": "仅击打"},
+            {"普通场景动作": ["推搡"], "体育运动动作": []},
+            "未命中",
+        ),
+    ],
+)
+def test_rule_decision(scene, params, facts, expected):
+    code = f"VL_{scene}_001"
+    selected = compiled(code, params)
+    item = {
+        "code": code,
+        "status": "未命中" if expected == "命中" else "命中",
+        "facts": facts,
+        "evidence": "示例",
+    }
+    result = engine.normalize({"checks": [item], "targets": []}, selected)
+    assert result["status"] == expected
+    assert result["checks"][0]["reason"] in result["checks"][0]["evidence"]
+
+
+def test_duplicate_and_placeholder_boxes():
+    code = "VL_CROWD_001"
+    box = [10, 20, 410, 320]
+    pair = [11, 20, 410, 320]
+    response = {
+        "checks": [{"code": code, "status": "命中", "evidence": "示例"}],
+        "targets": [
+            {"label": label, "bbox": coords, "evidence": "示例"}
+            for label, coords in [
+                ("人群", box),
+                ("人群", pair),
+                ("其他", box),
+                ("人群", [0, 0, 1000, 1000]),
+                ("人群", [11, 12, 11, 30]),
+                ("人群", [100, 20, 500, 320]),
+            ]
+        ],
+    }
+    targets = engine.normalize(response, compiled(code))["targets"]
+    assert [t["bbox"] for t in targets] == [
+        box,
+        None,
+        box,
+        None,
+        None,
+        [100, 20, 500, 320],
+    ]
+    assert targets[1]["originalBox"] == pair
+    assert targets[3]["boxIssue"] == "全图占位"
+    assert targets[4]["boxIssue"] == "坐标无效"
+    plain = engine.normalize(response, compiled(code, fmt="JSON"))
+    assert all(t["bbox"] is None and "originalBox" not in t for t in plain["targets"])
+
+
+def test_custom_prompt_keeps_original_contract():
+    selected = engine.compile_task(
+        task(CODE),
+        lambda key, version: dict(BUILTINS[key], prompt="查验其他情况", version="V2"),
+        engine.DEFAULTS,
+    )
+    assert "facts" not in selected["prompt"]
+    obj = {
+        "checks": [{"code": CODE, "status": "命中", "evidence": "示例"}],
+        "targets": [],
+    }
+    assert engine.normalize(obj, selected)["status"] == "命中"
+
+
+@pytest.mark.parametrize("logic,expected", [("OR", "命中"), ("AND", "未命中")])
+def test_mixed_scene_rules_and_legacy_status(logic, expected):
+    other = "VL_CROWD_001"
+    selected = engine.compile_task(
+        dict(task(CODE, other), logic=logic),
+        lambda key, version: dict(BUILTINS[key], version="V1.0"),
+        engine.DEFAULTS,
+    )
+    schema = json.loads(selected["prompt"].splitlines()[-1])["checks"]
+    assert "status" not in schema[0] and "facts" not in schema[1]
+    obj = {
+        "checks": [
+            {"code": other, "status": "命中", "evidence": "三人"},
+            {
+                "code": CODE,
+                "facts": {
+                    "已戴安全帽": 1,
+                    "未戴安全帽": 0,
+                    "颜色不符": 0,
+                    "无法判断": 0,
+                },
+                "evidence": "已戴",
+            },
+        ],
+        "targets": [],
+    }
+    assert engine.normalize(obj, selected)["status"] == expected
+
+
+def test_roi_and_plain_json_hints():
+    selected = engine.compile_task(
+        task("VL_ZONE_001"),
+        lambda key, version: dict(BUILTINS[key], version="V1.0"),
+        engine.DEFAULTS,
+    )
+    assert "整张输入即区域" in selected["prompt"]
+    plain = compiled("VL_DIGITAL_001", fmt="JSON")
+    assert "紧贴数字显示窗" not in plain["prompt"]
+    assert json.loads(plain["prompt"].splitlines()[-1])["targets"][0]["bbox"] is None
