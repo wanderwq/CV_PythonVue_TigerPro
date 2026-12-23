@@ -76,3 +76,27 @@ class ImageDetectionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_fixed_image_shape_and_nms(tmp_path, monkeypatch):
+    import cv2
+    import numpy as np
+    from unittest.mock import Mock
+
+    weight = tmp_path / "best.pt"
+    weight.touch()
+    img = cv2.imencode(".jpg", np.zeros((64, 128, 3), dtype=np.uint8))[1].tobytes()
+    model = Mock(task="detect")
+    model.predict.return_value = [SimpleNamespace(boxes=SimpleNamespace(data=np.empty((0, 6))))]
+    load = Mock(return_value=model)
+    monkeypatch.setattr(det, "_load_pt", load)
+    opts = det.validate(dict(det.DEFAULTS, mode="fixed", mainSize=640, confidence=.5, iou=.4))
+    result = det.smart_predict(weight, img, opts, draw=False)
+    assert result["count"] == result["suspectCount"] == 0
+    assert result["inference"]["sizes"] == [640]
+    assert model.predict.call_count == 1
+    assert model.predict.call_args.kwargs == dict(imgsz=640, conf=.5, iou=.4, rect=False, verbose=False)
+    assert load.call_args.args[-1] == "fixed"
+    det.smart_predict(weight, img, dict(det.DEFAULTS, mode="smart"), draw=False)
+    assert load.call_args.args[-1] == "smart"
+    assert "rect" not in model.predict.call_args.kwargs

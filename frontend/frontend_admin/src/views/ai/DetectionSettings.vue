@@ -5,6 +5,7 @@
     <div class="bar">
       <el-radio-group v-model="opts.mode" size="small" aria-label="推理模式">
         <el-radio-button value="standard">标准模式</el-radio-button>
+        <el-radio-button value="fixed">固定尺寸</el-radio-button>
         <el-radio-button value="smart">智能补检</el-radio-button>
       </el-radio-group>
       <el-button v-if="smart" link type="primary" @click="expanded = !expanded">{{ expanded ? '收起参数' : '推理参数' }}</el-button>
@@ -12,19 +13,24 @@
         :disabled="!!error || !dirty" :loading="saving" @click="save">保存为默认</el-button>
     </div>
     <div class="hint">
-      {{ smart ? [opts.mainSize, ...opts.fallbackSizes].join(' → ') + ' · 整图无检出时依次补检' : '使用模型原有输入尺寸' }}
+      {{ smart ? [opts.mainSize, ...opts.fallbackSizes].join(' → ') + ' · 整图无检出时依次补检' : fixed ? '按指定边长等比缩放并补边，单次检测，按类别抑制重叠框' : '使用模型原有输入尺寸' }}
       <span v-if="dirty"> · 本次修改尚未保存</span>
     </div>
     <div class="grid">
       <label>正常阈值
         <el-input-number v-model="opts.confidence" size="small" :min="0.02" :max="1" :step="0.01" :precision="2" />
       </label>
-      <template v-if="smart && expanded">
+      <template v-if="fixed || (smart && expanded)">
         <label>主检测尺寸
           <el-select v-model="opts.mainSize" size="small">
             <el-option v-for="s in sizes" :key="s" :value="s" :label="String(s)" />
           </el-select>
         </label>
+        <label v-if="fixed">NMS IoU
+          <el-input-number v-model="opts.iou" size="small" :min="0.01" :max="1" :step="0.05" :precision="2" />
+        </label>
+      </template>
+      <template v-if="smart && expanded">
         <label class="wide">补检顺序
           <el-select v-model="opts.fallbackSizes" multiple :multiple-limit="3" size="small" placeholder="依次选择 1 至 3 个尺寸">
             <el-option v-for="s in sizes" :key="s" :value="s" :label="String(s)" :disabled="s === opts.mainSize" />
@@ -59,6 +65,7 @@ const saving = ref(false)
 const failed = ref(false)
 const expanded = ref(false)
 const sizes = Array.from({ length: 31 }, (_, i) => 320 + i * 32)
+const fixed = computed(() => opts.value?.mode === 'fixed')
 const smart = computed(() => opts.value?.mode === 'smart')
 const dirty = computed(() => JSON.stringify(opts.value) !== saved.value)
 const error = computed(() => {
@@ -66,7 +73,7 @@ const error = computed(() => {
   if (!o) return ''
   if (!Number.isFinite(o.confidence)) return '请填写正常阈值'
   if (![o.suspectConfidence, o.iou].every(Number.isFinite)) return '请填写所有阈值'
-  if (!o.fallbackSizes.length || o.fallbackSizes.includes(o.mainSize)) return '请选择至少一个与主检测尺寸不同的补检尺寸'
+  if (smart.value && (!o.fallbackSizes.length || o.fallbackSizes.includes(o.mainSize))) return '请选择至少一个与主检测尺寸不同的补检尺寸'
   if (smart.value && o.showSuspects && o.suspectConfidence >= o.confidence) return '请展开推理参数，将疑似阈值设得比正常阈值低'
   return ''
 })

@@ -1952,7 +1952,7 @@ def detect(mid):
     classes = request.form.get("classes")
     prompt = (request.form.get("prompt") or "").strip()
     try:
-        if options and options["mode"] == "smart":
+        if options and options["mode"] in ("smart", "fixed"):
             result = image_detection.smart_predict(abs_path, file.read(), options, draw=draw)
         elif lib == "vlm-fo1":
             from inference import detect_image_vlm_fo1

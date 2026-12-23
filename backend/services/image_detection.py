@@ -36,7 +36,7 @@ def defaults_for(owner):
 def validate(options):
     if not isinstance(options, dict) or set(options) != set(DEFAULTS):
         raise ValueError("图片推理参数不完整或包含未知字段")
-    if options["mode"] not in ("standard", "smart"):
+    if options["mode"] not in ("standard", "smart", "fixed"):
         raise ValueError("不支持的图片推理模式")
     sizes = options["fallbackSizes"]
     if not isinstance(sizes, list) or not 1 <= len(sizes) <= 3:
@@ -44,7 +44,7 @@ def validate(options):
     sizes = [options["mainSize"], *sizes]
     if any(type(v) is not int or not 320 <= v <= 1280 or v % 32 for v in sizes):
         raise ValueError("尺寸必须为 320 至 1280 之间的 32 的倍数")
-    if len(set(sizes)) != len(sizes):
+    if len(set(sizes[1:])) != len(sizes[1:]) or (options["mode"] == "smart" and sizes[0] in sizes[1:]):
         raise ValueError("主检测与各补检尺寸不能重复")
     for field in ("confidence", "suspectConfidence", "iou"):
         v = options[field]
@@ -160,7 +160,7 @@ _predict_lock = threading.Lock()
 
 
 @lru_cache(maxsize=1)
-def _load_pt(path, mtime_ns):
+def _load_pt(path, mtime_ns, mode):
     from ultralytics import YOLO
     return YOLO(path)
 
@@ -209,17 +209,25 @@ def smart_predict(weight, image_bytes, options, draw=True):
     result = None
     rows = None
 
+    fixed = options["mode"] == "fixed"
+
     def predict(size, conf):
         nonlocal result, rows
-        result = model.predict(img, imgsz=size, conf=conf, verbose=False)[0]
+        kwargs = dict(rect=False, iou=options["iou"]) if fixed else {}
+        result = model.predict(img, imgsz=size, conf=conf, verbose=False, **kwargs)[0]
         rows = result.boxes.data.tolist()
         return rows
 
     with _predict_lock:
-        model = _load_pt(str(path), path.stat().st_mtime_ns)
+        model = _load_pt(str(path), path.stat().st_mtime_ns, options["mode"])
         if model.task != "detect":
             raise ValueError("智能补检仅支持目标检测权重")
-        ids, pending, sizes, removed = select_boxes(predict, options)
+        if fixed:
+            # One square input, per-class NMS. No fallback pass or suspect labels.
+            boxes = predict(options["mainSize"], options["confidence"])
+            ids, pending, sizes, removed = list(range(len(boxes))), [], [options["mainSize"]], 0
+        else:
+            ids, pending, sizes, removed = select_boxes(predict, options)
 
     def describe(i):
         row = rows[i]
@@ -240,5 +248,5 @@ def smart_predict(weight, image_bytes, options, draw=True):
     return dict(detections=[describe(i) for i in ids], count=len(ids),
                 suspects=suspects, suspectCount=len(suspects), imageBase64=image,
                 width=img.shape[1], height=img.shape[0],
-                inference=dict(mode="smart", sizes=sizes, removed=removed,
+                inference=dict(mode=options["mode"], sizes=sizes, removed=removed,
                                confidence=options["confidence"]))

@@ -1280,7 +1280,7 @@ def test_job(jid):
     weight_abs = _upload_root() / job.output_weight_path
     try:
         options = image_detection.for_request(_upload_root(), job, request.form)
-        if options["mode"] == "smart" and job.framework != HEAD_TRAINING:
+        if options["mode"] in ("smart", "fixed") and job.framework != HEAD_TRAINING:
             data = image_detection.smart_predict(weight_abs, file.read(), options)
         else:
             data = test_predict(weight_abs, file.read(), conf=options["confidence"])
