@@ -186,7 +186,19 @@ def list_datasets():
         q = q.filter(TrainingDataset.name.like(f"%{name}%"))
     total = q.count()
     rows = q.order_by(TrainingDataset.id.desc()).offset((page - 1) * size).limit(size).all()
-    return jsonify(code=0, data={"rows": [dict(r.to_dict(), projectId=projects.get(r.id)) for r in rows], "total": total})
+    linked = {}
+    user = security.current_user()
+    if rows and all(security.has_perm(user, perm) for perm in ("ai:model:query", "ai:training:query")):
+        # Project releases use their own access rules and history.
+        ids = [r.id for r in rows if r.id not in projects]
+        refs = db.session.query(TrainingJob.dataset_id, ModelRevision.family, ModelRevision.number,
+                                TrainingJob.id, TrainingJob.job_name).join(
+            ModelRevision, ModelRevision.job_id == TrainingJob.id
+        ).filter(TrainingJob.dataset_id.in_(ids)).order_by(TrainingJob.id.desc())
+        for did, family, number, jid, name in refs:
+            linked.setdefault(did, []).append(dict(family=family, number=number, jobId=jid, name=name))
+    return jsonify(code=0, data={"rows": [dict(r.to_dict(), projectId=projects.get(r.id),
+                                              revisions=linked.get(r.id, [])) for r in rows], "total": total})
 
 
 @training_bp.get("/datasets/<int:did>")

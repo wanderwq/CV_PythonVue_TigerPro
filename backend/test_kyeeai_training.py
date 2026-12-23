@@ -120,3 +120,32 @@ def test_real_head_worker(workspace, monkeypatch, standalone):
     version = client.get(url).json["data"]["versions"][0]
     assert version["trainable"] and version["headProfile"]["names"] == ["ship"]
     assert model_versions.digest(path) == before
+
+
+def test_version_parameters_and_dataset_links(workspace, monkeypatch):
+    client, _, _ = workspace
+    model, _ = original(workspace)
+    url = f"/api/ai/model/{model.id}/versions"
+    assert client.post(url, json={"name": "火焰"}).status_code == 200
+    assert client.post(JOBS, json=dict(jobName="对照", datasetId=1, baseModel="yolo11s.pt",
+                                       revisionFamily=model.id, nextNumber=2)).status_code == 200
+    job = TrainingJob.query.one()
+    job.set_hyperparams(dict(imgsz=768, optimizer="AdamW", lr0=0.00045, freeze=0, amp=False,
+                             seed=428, hsv_v=0.35, private_setting="hidden"))
+    db.session.commit()
+    v, base = client.get(url).json["data"]["versions"]
+    assert v["parameters"] == dict(imgsz=768, optimizer="AdamW", lr0=0.00045, freeze=0,
+                                   amp=False, seed=428, hsv_v=0.35)
+    assert v["datasetAvailable"] and not v["datasetChanged"]
+    assert "parameters" not in base
+    job.dataset.name = "修改后的数据"
+    db.session.commit()
+    changed = client.get(url).json["data"]["versions"][0]
+    assert changed["datasetChanged"] and changed["dataset"]["name"] == "ships"
+
+    def linked():
+        return client.get("/api/ai/training/datasets").json["data"]["rows"][0]["revisions"]
+
+    assert linked() == [dict(family=model.id, number=2, jobId=job.id, name="对照")]
+    monkeypatch.setattr("security.has_perm", lambda user, perm: perm != "ai:model:query")
+    assert linked() == []

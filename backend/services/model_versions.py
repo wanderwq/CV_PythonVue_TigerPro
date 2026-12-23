@@ -201,6 +201,17 @@ def trainable(model, details=None):
     return ext == ".pt" or (ext == ".onnx" and bool(kyeeai_profiles.profile(details or {})))
 
 
+# Training jobs also contain paths, ownership and provider configuration.
+# Only pass displayable training options to the version inspector.
+DISPLAY_PARAMETERS = (
+    "imgsz", "height", "batch", "device", "workers", "patience", "optimizer",
+    "lr0", "box_lr", "lrf", "weight_decay", "warmup_epochs", "cos_lr", "freeze",
+    "resumeEpoch", "seed", "amp", "mosaic", "close_mosaic", "mixup", "copy_paste",
+    "scale", "fliplr", "flipud", "degrees", "translate", "hsv_h", "hsv_s",
+    "hsv_v", "perspective", "shear", "erasing",
+)
+
+
 def history(model):
     ref = ModelRevision.query.filter_by(model_id=model.id).first()
     if not ref:
@@ -227,8 +238,13 @@ def history(model):
             item.update(jobName=job.job_name, status=job.status, base=job.base_model,
                         started=job.create_time.isoformat(), epoch=job.current_epoch, epochs=job.total_epochs,
                         framework=job.framework, validation=latest.get("metrics/mAP50(B)"),
-                        parameters={k: hp[k] for k in ("imgsz", "batch", "device", "workers", "patience",
-                                    "optimizer", "lr0", "resumeEpoch", "mosaic", "mixup", "freeze") if k in hp})
+                        parameters={k: hp[k] for k in DISPLAY_PARAMETERS if hp.get(k) is not None})
+            snapshot_data = item.get("dataset") or {}
+            if snapshot_data.get("id"):
+                item["datasetAvailable"] = bool(job.dataset and job.dataset.id == snapshot_data["id"]
+                                                and job.dataset.format != "import")
+                if item["datasetAvailable"] and snapshot_data.get("updated"):
+                    item["datasetChanged"] = job.dataset.update_time.isoformat() != snapshot_data["updated"]
         versions.append(item)
     decisions = RevisionDecision.query.filter_by(family=ref.family).order_by(RevisionDecision.id.desc()).all()
     return dict(family=ref.family, name=rows[-1].details["name"], versions=versions,

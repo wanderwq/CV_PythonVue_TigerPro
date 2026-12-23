@@ -22,7 +22,7 @@
         </header>
         <div class="grid">
           <table>
-            <thead><tr><th>调优版次</th><th>训练来源</th><th>训练 / 验证图</th><th>训练轮次</th><th>测试 mAP50</th><th>模型库</th></tr></thead>
+            <thead><tr><th>调优版次</th><th>训练来源</th><th>训练 / 验证图</th><th>训练轮次</th><th>测试 F1</th><th>测试 mAP50</th><th>模型库</th></tr></thead>
             <tbody>
               <tr v-for="v in rows" :key="v.number" :class="{ selected: current.number === v.number }" @click="select(v)">
                 <td><button class="version-link" :aria-pressed="current.number === v.number">V{{ v.number }}</button>
@@ -31,6 +31,7 @@
                 <td>{{ source(v) }}</td>
                 <td>{{ v.dataset ? v.dataset.train + ' / ' + v.dataset.val : '—' }}</td>
                 <td>{{ v.jobId ? v.epoch + ' / ' + v.epochs : '—' }}</td>
+                <td>{{ pct(v.test?.f1) }}</td>
                 <td>{{ pct(v.test?.mAP50) }}</td>
                 <td><el-tag size="small" :type="v.modelId && v.enabled ? 'success' : 'info'">{{ state(v) }}</el-tag></td>
               </tr>
@@ -53,12 +54,18 @@
             <dl>
               <dt>训练来源</dt><dd>{{ source(current) }} · {{ current.framework || '外部导入' }} · {{ current.format || '尚未产出' }}</dd>
               <template v-if="current.dataset">
-                <dt>数据集</dt><dd>#{{ current.dataset.id }} {{ current.dataset.name }} · 训练 {{ current.dataset.train }} 张 / 验证 {{ current.dataset.val }} 张</dd>
+                <dt>数据集</dt><dd>#{{ current.dataset.id }} {{ current.dataset.name }} · 训练 {{ current.dataset.train }} 张 / 验证 {{ current.dataset.val }} 张
+                  <el-button v-if="current.datasetAvailable" type="primary" link
+                    @click="router.push({ path:'/ai/training', query:{ tab:'annotate', datasetId:current.dataset.id } })">
+                    查看标注
+                  </el-button>
+                  <p v-if="current.datasetChanged">数据集信息已更新。上方为训练时记录，查看标注将打开当前数据集。</p>
+                </dd>
                 <dt>类别</dt><dd>{{ current.dataset.classes.join('、') || '未记录' }}</dd>
                 <template v-if="current.channelMap">
                   <dt>分类通道</dt><dd>{{ current.channelMap.map((c,i) => current.dataset.classes[i] + ' ← ' + (c === -1 ? '新建' : '通道 ' + c)).join('、') }}</dd>
                 </template>
-                <dt>训练参数</dt><dd>{{ params(current.parameters) }}</dd>
+                <dt>训练参数</dt><dd><el-button type="primary" link @click="tab='parameters'">查看训练与测评参数</el-button></dd>
                 <dt>训练结果</dt><dd>{{ status[current.status] || current.status }} · {{ current.epoch }} / {{ current.epochs }} 轮
                   <span v-if="current.bestEpoch"> · 最佳第 {{ current.bestEpoch }} 轮</span> · 末轮验证 mAP50 {{ pct(current.validation) }}</dd>
               </template>
@@ -70,16 +77,38 @@
               <p>{{ current.test.protocol }}</p>
               <div class="grid">
                 <table>
-                  <thead><tr><th>类别</th><th>精确率</th><th>召回率</th><th>AP50</th><th>AP50–95</th><th>命中 / 误检 / 漏检</th></tr></thead>
+                  <thead><tr><th>类别</th><th>精确率</th><th>召回率</th><th>F1</th><th>AP50</th><th>AP50–95</th><th>命中 / 误检 / 漏检</th></tr></thead>
                   <tbody><tr v-for="part in [current.test, ...current.test.classes]" :key="part.category || 'all'">
                     <td>{{ part.category || '总体' }}</td><td>{{ pct(part.precision) }}</td><td>{{ pct(part.recall) }}</td>
-                    <td>{{ pct(part.AP50 ?? part.mAP50) }}</td><td>{{ pct(part.AP5095 ?? part.mAP5095) }}</td>
+                    <td>{{ pct(part.f1) }}</td><td>{{ pct(part.AP50 ?? part.mAP50) }}</td><td>{{ pct(part.AP5095 ?? part.mAP5095) }}</td>
                     <td>{{ part.TP }} / {{ part.FP }} / {{ part.FN }}</td>
                   </tr></tbody>
                 </table>
               </div>
             </template>
             <p v-else>暂无独立测试报告。训练验证指标仅用于观察本次训练。</p>
+          </el-tab-pane>
+          <el-tab-pane label="模型参数" name="parameters">
+            <h3>V{{ current.number }} · {{ source(current) }}</h3>
+            <dl>
+              <dt>权重格式</dt><dd>{{ current.format || '未产出' }} · {{ current.framework || '外部导入' }}</dd>
+              <dt>输入尺寸</dt><dd>{{ current.evaluation?.input || (current.headProfile
+                ? current.headProfile.width + ' × ' + current.headProfile.height : current.parameters?.imgsz ?? '未记录') }}</dd>
+              <dt>模型参数量</dt><dd>{{ current.evaluation?.paramCount?.toLocaleString('zh-CN') ?? '未记录' }}</dd>
+              <template v-if="current.dataset">
+                <dt>训练数据</dt><dd>#{{ current.dataset.id }} {{ current.dataset.name }} · {{ current.dataset.classes.join('、') }}</dd>
+                <dt>轮次</dt><dd>实际 {{ current.epoch }} / 计划 {{ current.epochs }}<span v-if="current.bestEpoch"> · 最佳第 {{ current.bestEpoch }} 轮</span></dd>
+              </template>
+              <template v-if="current.evaluation">
+                <dt>独立测试设置</dt><dd>置信度 {{ current.test?.threshold ?? '—' }} · NMS IoU {{ current.evaluation.iou }} · {{ current.test?.count }} 张</dd>
+                <dt v-if="current.evaluation.tuned">验证集选阈值</dt><dd v-if="current.evaluation.tuned">
+                  置信度 {{ current.evaluation.tuned.threshold }} · 独立测试 F1 {{ pct(current.evaluation.tuned.f1) }} · 仅供参考
+                </dd>
+              </template>
+            </dl>
+            <TrainingParameters v-if="current.jobId" :values="current.parameters" />
+            <p v-else>来自外部权重，原始训练参数未知。</p>
+            <p v-if="current.evaluation">测评设置仅描述本次实验。应用运行时仍使用各自的配置。</p>
           </el-tab-pane>
           <el-tab-pane label="版本对比" name="compare">
             <div class="actions">
@@ -122,6 +151,7 @@
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import TrainingParameters from '../TrainingParameters.vue'
 import { modelApi } from '../../../api/ai'
 
 const emit = defineEmits(['change', 'test'])
@@ -137,8 +167,6 @@ const status = { pending:'待启动', running:'训练中', failed:'失败', done
 const source = v => v.parent ? '基于 V' + v.parent + ' 微调' : v.jobId ? v.base : '导入基准'
 const state = v => v.modelId ? (v.enabled ? '已登记 #' : '已停用 #') + v.modelId : v.status === 'done' ? '候选 · 未登记' : status[v.status]
 const pct = n => Number.isFinite(n) ? (n * 100).toFixed(2) + '%' : '—'
-const labels = { imgsz:'尺寸', device:'设备', workers:'加载进程', resumeEpoch:'续训起点', patience:'早停', optimizer:'优化器' }
-const params = p => Object.entries(p || {}).map(([k,v]) => (labels[k] || k) + ' ' + v).join(' · ') || '未记录'
 const formatTime = time => new Date(time + 'Z').toLocaleString('zh-CN', {hour12:false})
 
 function select(v) {
@@ -211,11 +239,14 @@ const comparisons = computed(() => {
     ['训练来源', source(a), source(b),'—'],
     ['数据集', a.dataset?.name || '—', b.dataset?.name || '—','—'],
     ['实际训练轮次', a.epoch ?? '—', b.epoch ?? '—','—'],
-    ['训练输入尺寸', a.parameters?.imgsz ?? '—', b.parameters?.imgsz ?? '—','—']
+    ...Object.entries({imgsz:'训练输入尺寸', batch:'Batch', optimizer:'优化器', lr0:'初始学习率', freeze:'冻结层数', mosaic:'Mosaic', scale:'缩放幅度'})
+      .filter(([key]) => a.parameters?.[key] != null || b.parameters?.[key] != null)
+      .map(([key, label]) => [label, a.parameters?.[key] ?? '—', b.parameters?.[key] ?? '—', '—'])
   ]
   if (matched.value) {
-    for (const [k,label] of Object.entries({mAP50:'mAP50',mAP5095:'mAP50–95',precision:'精确率',recall:'召回率',FP:'误检数',FN:'漏检数'})) {
+    for (const [k,label] of Object.entries({mAP50:'mAP50',mAP5095:'mAP50–95',precision:'精确率',recall:'召回率',f1:'F1',FP:'误检数',FN:'漏检数'})) {
       const x = a.test[k], y = b.test[k], count = ['FP','FN'].includes(k)
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue
       const change = (x > y ? '+' : '') + (count ? x-y : ((x-y)*100).toFixed(2) + ' 个百分点')
       result.push([label, count ? x : pct(x), count ? y : pct(y),change])
     }

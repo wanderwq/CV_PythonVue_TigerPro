@@ -57,6 +57,17 @@
               <span v-else class="class-empty">—</span>
             </template>
           </el-table-column>
+          <el-table-column label="关联模型版本" min-width="168">
+            <template #default="{ row }">
+              <span v-if="!row.revisions?.length">—</span>
+              <div v-for="rev in row.revisions" :key="rev.jobId">
+                <el-button link type="primary" :title="rev.name"
+                  @click="router.push({ path:'/ai/model', query:{ versions:rev.family, number:rev.number } })">
+                  系列 #{{ rev.family }} · V{{ rev.number }}
+                </el-button>
+              </div>
+            </template>
+          </el-table-column>
           <el-table-column label="样本" width="120">
             <template #default="{ row }">{{ row.trainCount }} / {{ row.valCount }}</template>
           </el-table-column>
@@ -519,6 +530,9 @@
 
         <!-- 分区内容 -->
         <el-tabs v-model="monitorTab" class="monitor-tabs">
+          <el-tab-pane label="训练参数" name="parameters">
+            <TrainingParameters :values="detailJob.hyperparams" />
+          </el-tab-pane>
           <el-tab-pane label="训练曲线" name="charts">
             <div v-if="chartUrls.length" class="chart-grid">
               <div v-for="c in chartUrls" :key="c.name" class="chart-item">
@@ -733,6 +747,7 @@ import { useUserStore } from '../../../store/user'
 import { modelApi, trainingApi } from '../../../api/ai'
 import DetectionSettings from '../DetectionSettings.vue'
 import DetectionSummary from '../DetectionSummary.vue'
+import TrainingParameters from '../TrainingParameters.vue'
 import TrainingGuide from './TrainingGuide.vue'
 import AnnotateToolsPanel from './annotateTools.vue'
 import QualityPanel from './quality.vue'
@@ -1758,9 +1773,15 @@ onMounted(async () => {
   }
   if (tab === 'annotate' && datasetId) {
     await datasetLoad
-    const row = datasets.value.find(item => String(item.id) === datasetId)
-    if (row) openAnnotate(row)
-    else ElMessage.warning('请重新选择数据集')
+    if (!/^[1-9][0-9]*$/.test(datasetId)) return
+    try {
+      const row = datasets.value.find(item => String(item.id) === datasetId)
+        || (await trainingApi.getDataset(datasetId)).data
+      if (row && row.format !== 'import') openAnnotate(row)
+      else ElMessage.warning('该数据集不支持在线标注')
+    } catch {
+      ElMessage.warning('数据集不存在或没有访问权限')
+    }
   }
   if (route.query.preset === 'badminton') {
     await applyBadmintonPreset()
