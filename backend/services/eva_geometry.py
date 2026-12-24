@@ -274,6 +274,23 @@ def apply(kind, cfg, p, img, info):
     return p
 
 
+def _caption(rect, label, shape, taken):
+    """Use a free corner of the box, keeping the caption inside the preview."""
+    x, y, r, b = rect
+    h, w = shape[:2]
+    (tw, th), baseline = cv2.getTextSize(label, 0, 0.5, 1)
+    dx, dy = tw + 8, th + baseline + 6
+    if dx > w or dy > h:
+        return None
+    for row in (y - dy, b, y, b - dy, y - 2 * dy, b + dy):
+        top = min(max(0, row), h - dy)
+        for col in (x, r - dx):
+            left = min(max(0, col), w - dx)
+            if all(left + dx <= x0 or left >= x1 or top + dy <= y0 or top >= y1 for x0, y0, x1, y1 in taken):
+                return left, top, left + dx, top + dy
+    return None
+
+
 def preview(kind, packet, img):
     if kind not in KINDS or not packet.ready:
         return None
@@ -291,6 +308,7 @@ def preview(kind, packet, img):
             cv2.putText(canvas, str(i + 1), tuple((a + b) // 2), 0, 0.65, (0, 255, 255), 2)
         centers = edges.mean(axis=1).astype(np.int32)
         cv2.arrowedLine(canvas, centers[0], centers[-1], (100, 255, 90), 2)
+    captions = {}
     for obj in packet.measured or []:
         result = obj["relativeSize"]
         color = {"通过": (90, 240, 60), "低于阈值": (170, 170, 170), "待复核": (30, 170, 255)}[
@@ -301,6 +319,12 @@ def preview(kind, packet, img):
             a, z = np.rint(result["section"]).astype(np.int32)
             cv2.line(canvas, a, z, color, 1)
         cv2.rectangle(canvas, (x, y), (r, b), color, 2)
-        label = "N/A" if result["percent"] is None else f"{result['percent']:.1f}%"
-        cv2.putText(canvas, label, (x, max(16, y - 4)), 0, 0.55, color, 2)
+        if len(captions) < 32:
+            label = "N/A" if result["percent"] is None else f"{result['percent']:.1f}%"
+            rect = _caption((x, y, r, b), label, canvas.shape, captions)
+            if rect:
+                captions[rect] = label, color
+    for (x, y, r, b), (label, color) in captions.items():
+        cv2.rectangle(canvas, (x, y), (r - 1, b - 1), (18, 27, 33), -1)
+        cv2.putText(canvas, label, (x + 4, b - 8), 0, 0.5, color, 1, cv2.LINE_AA)
     return canvas

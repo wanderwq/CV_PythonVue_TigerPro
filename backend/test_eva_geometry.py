@@ -167,6 +167,17 @@ def test_invalid_pipeline(steps):
         chain(*steps)
 
 
+def test_measurement_labels_stay_visible_on_overlapping_boxes():
+    taken = []
+    for box in [(158, 211, 324, 474), (170, 211, 252, 385), (630, 3, 640, 42)]:
+        rect = geo._caption(box, "46.2%", (640, 640), taken)
+        x, y, r, b = rect
+        assert 0 <= x < r <= 640 and 0 <= y < b <= 640
+        for left, top, right, bottom in taken:
+            assert x >= right or y >= bottom or r <= left or b <= top
+        taken.append(rect)
+
+
 def test_template_preview_nodes():
     from services.pipeline_preview import Preview
     from services.pipeline_runtime import PipelineSession
