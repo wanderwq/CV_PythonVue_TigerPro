@@ -322,6 +322,14 @@
             <el-form-item v-if="selectedNodeType === 'sink.overlay'" label="显示区域"
               ><el-switch v-model="editConfig.drawRegion" @change="applyEditConfig"
             /></el-form-item>
+            <BeltEditor v-if="selectedNodeType === 'logic.belt'" :key="selectedId" :image="sampleUrl"
+              :sections="editConfig.sections" @file="loadSample" @change="setField('sections', $event)" />
+            <p v-if="selectedNodeType === 'logic.relative_size'" class="geometry-help">
+              类别用逗号分隔。仅测量保留所有框。筛选只输出绿色通过项，橙色待复核和灰色低于阈值仅供查看。单类煤流模型请保持仅测量。
+            </p>
+            <p v-else-if="['logic.rotate', 'logic.orient'].includes(selectedNodeType)" class="geometry-help">
+              {{ describe(metaOf(selectedNodeType)) }}
+            </p>
             <ConfigFields :fields="metaOf(selectedNodeType).params" :config="editConfig" @set="setField" />
             <details :key="selectedId" v-if="Object.keys(metaOf(selectedNodeType).advanced || {}).length">
               <summary>高级配置</summary>
@@ -354,6 +362,7 @@
                   :src="'data:' + (preview.mime || 'image/jpeg') + ';base64,' + preview.image"
                   alt="节点输出"
                 />
+                <GeometryResult :stats="preview.nodes[selectedId]" />
                 <small>{{ preview.nodes[selectedId]?.ms }} ms · {{ preview.boxes.length }} 个目标</small>
                 <details>
                   <summary>查看结果与耗时</summary>
@@ -575,6 +584,8 @@ import {
   ArrowRight,
 } from '@element-plus/icons-vue'
 import ConfigFields from './ConfigFields.vue'
+import BeltEditor from './BeltEditor.vue'
+import GeometryResult from './GeometryResult.vue'
 import { VueFlow, useVueFlow } from '@vue-flow/core'
 import { Background, BackgroundVariant } from '@vue-flow/background'
 
@@ -678,25 +689,30 @@ async function livePreview() {
   clearLive()
   liveUrl.value = URL.createObjectURL(blob)
 }
-function previewFile(e) {
+function loadSample(e) {
+  preview.value = null
   sample.value = e.target.files[0]
   e.target.value = ''
   if (sampleUrl.value) URL.revokeObjectURL(sampleUrl.value)
   sampleUrl.value = sample.value ? URL.createObjectURL(sample.value) : null
+}
+function previewFile(e) {
+  loadSample(e)
   if (sample.value) previewNode()
 }
 async function previewNode() {
   const dag = graphToDag(),
     key = selectedId.value
   const body = new FormData()
-  body.append('file', sample.value)
+  const file = sample.value
+  body.append('file', file)
   if (reference.value && needsReference.value) body.append('reference', reference.value)
   body.append('node', key)
   body.append('dag', JSON.stringify(dag))
   testing.value = true
   try {
     const res = await request.post('/ai/pipeline/preview', body, { timeout: 0 })
-    if (key === selectedId.value && JSON.stringify(dag) === JSON.stringify(graphToDag()))
+    if (file === sample.value && key === selectedId.value && JSON.stringify(dag) === JSON.stringify(graphToDag()))
       preview.value = res.data
   } finally {
     testing.value = false
@@ -1017,6 +1033,7 @@ function makeFlowNode(id, type, config = {}, position = { x: 80, y: 160 }, extra
           'logic.roi',
           'logic.count',
           'logic.region_crop',
+          'logic.belt',
           'logic.cross',
           'logic.gray',
           'logic.pixels',
@@ -1805,6 +1822,7 @@ onBeforeUnmount(() => {
   background: #f1f6fc;
   border-radius: 7px;
 }
+.geometry-help { font-size:13px; line-height:1.6; color:#47657e; margin:0 0 14px }
 .debug img,
 .debug input {
   width: 100%;

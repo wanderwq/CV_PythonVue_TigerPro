@@ -3,7 +3,7 @@ defineProps({ fields: Object, config: Object })
 defineEmits(['set'])
 </script>
 <template>
-  <div v-for="(spec, key) in fields" :key="key" class="eva-field">
+  <div v-for="(spec, key) in fields" :key="key" v-show="key !== 'bearing' || config.direction === '自定义'" class="eva-field">
     <label v-if="typeof spec.default === 'boolean'" class="boolean">
       <el-switch :model-value="config[key]" :aria-label="spec.label" @change="$emit('set', key, $event)" />{{
         spec.label
@@ -53,7 +53,7 @@ defineEmits(['set'])
   display: flex;
   align-items: center;
   gap: 10px;
-  color: #ececf0;
+  color: var(--el-text-color-primary, #172e48);
   line-height: 1.4;
   margin-bottom: 8px;
   font-size: 14px;

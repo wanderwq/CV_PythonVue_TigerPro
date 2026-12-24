@@ -22,6 +22,11 @@ const state = computed(() => {
     return props.data.config.releaseId || props.data.config.modelKey || props.data.config.modelId
       ? '已选择模型'
       : '未选择模型'
+  const c = props.data.config
+  if (kind.value === 'logic.belt') return c.sections?.length >= 2 ? c.sections.length + ' 对带边' : '待标定'
+  if (kind.value === 'logic.rotate') return c.angle + '°'
+  if (kind.value === 'logic.orient') return c.target
+  if (kind.value === 'logic.relative_size') return c.policy + ' · ' + c.percent + '%'
   if (hasRegion.value) return props.data.config.region?.length ? '已绘制 ROI' : '未绘制 ROI'
   if (props.data.remote) return props.data.config.service ? '服务已选' : '待接入'
   return ''

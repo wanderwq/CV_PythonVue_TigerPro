@@ -41,7 +41,7 @@ test('单图推理仅补测最后选择的节点，停止时静默，服务错�
     name: 'test.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64'),
   })
   const button = (name) => page.getByRole('button', { name, exact: true })
-  const state = (text) => page.locator('.stage .state', { hasText: text }).waitFor()
+  const state = (text) => page.locator('.preview-header [role=status]', { hasText: text }).waitFor()
   const nextFrame = async (action) => {
     let resolve
     const frame = new Promise((done) => { resolve = done })
@@ -51,7 +51,7 @@ test('单图推理仅补测最后选择的节点，停止时静默，服务错�
     await sent
     return frame
   }
-  const success = { image: png, mime: 'image/png', frame: 1, ready: true, boxes: [], nodes: {} }
+  const success = { image: png, mime: 'image/png', frame: 1, ready: true, boxes: [], nodes: { detect: { ready: true, count: 0, ms: 1, angle: 90, width: 160, height: 240 } } }
   const first = await nextFrame(() => button('开始测试').click())
   await page.locator('.nodes button').first().click()
   await page.locator('.setting', { hasText: '预览节点' }).locator('.el-select').click()
@@ -61,8 +61,9 @@ test('单图推理仅补测最后选择的节点，停止时静默，服务错�
   await reply(latest, success)
   await state('已完成')
   await page.getByAltText('测试结果').waitFor()
-  await page.locator('.nodes button.chosen').click()
-  assert.equal(await page.locator('.stage .state').innerText(), '已完成')
+  await page.locator('.geo-summary', { hasText: '逆时针 90°' }).waitFor()
+  await page.locator('.nodes button[aria-pressed="true"]').click()
+  assert.equal(await page.locator('.preview-header [role=status]').innerText(), '已完成')
 
   const pending = await nextFrame(() => button('重新测试').click())
   const canceled = page.waitForEvent('requestfailed', (request) => request === pending.request())

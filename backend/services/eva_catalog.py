@@ -341,6 +341,21 @@ add(
     fov=num("水平视场角", 90, 170, 10),
     width=num("输出宽度", 960, 2048, 64),
 )
+group = "工业视觉"
+add("logic.rotate", "图像旋转", "正角逆时针，负角顺时针。扩展画布并将下游检测结果映回原图。",
+    angle=number("旋转角度（°）", 90, -180, 180, 0.1), preview=preview)
+add("logic.belt", "皮带区域标定", "在原图沿输送方向依次标注成对带边。仅保存参照系，不裁剪画面。",
+    preview=preview)
+add("logic.orient", "输送方向归一化", "按标定首尾中心连线或指定方向旋转，检测结果自动回映。",
+    direction=option("原图输送方向", "自动（按标定）", "自动（按标定）", "向右", "向左", "向上", "向下", "自定义"),
+    bearing=number("自定义角度（从向右顺时针，°）", 0, -180, 180, 0.1),
+    target=option("统一朝向", "向上", "向上", "向下", "向左", "向右"), preview=preview)
+add("logic.relative_size", "目标相对尺寸判断", "以目标中心处标定横截面为基准，输出跨带比例。仅测量时保留全部目标。",
+    percent=number("尺寸阈值（%）", 30, 0.1, 100, 0.1),
+    policy=option("输出方式", "仅测量", "仅测量", "筛选"),
+    sizeLabels=text("按比例判断的类别或编号", "超大煤块,煤块候选,big_coal"),
+    exemptLabels=text("不受比例限制的类别或编号", "外来物,foreign object"),
+    margin=number("临界复核范围（±百分点）", 0, 0, 20, 0.1), preview=preview)
 group = "特定用途"
 add("logic.license_side", "驾驶证正反面识别", "按 OCR 文字判断正面或副页")
 add("logic.license_fields", "驾驶证字段解析", "从 OCR 文字中提取驾驶证字段")

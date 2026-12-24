@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from services import eva_io
+from services import eva_geometry, eva_io
 from services.eva_catalog import CATALOG, MODELS, REMOTE
 from services.eva_operations import (
     LINE_OPS,
@@ -56,6 +56,7 @@ def check_graph(nodes, edges, order):
     parents = {key: [] for key in nodes}
     levels = {}
     kinds = {}
+    spatial = {}
     tracked = set()
     for a, b in edges:
         if a in parents[b]:
@@ -70,6 +71,7 @@ def check_graph(nodes, edges, order):
         levels[key] = max((levels[n] + 1 for n in upstream), default=0)
         kinds[key] = kind
         validate_params(kind, cfg)
+        spatial[key] = eva_geometry.check_order(kind, cfg, upstream, kinds, spatial, MODELS)
         if kind in TRACK_OPS and not any(n in tracked for n in upstream):
             raise ValueError(f"{key} 需要上游目标跟踪")
         if kind == "track.bytetrack" or (kind not in MODELS and any(n in tracked for n in upstream)):
@@ -127,6 +129,7 @@ def check_graph(nodes, edges, order):
                 raise ValueError("视觉复核仅输出事件")
             if (
                 src in ("logic.crop", "logic.resize", "logic.region_crop")
+                and kind not in eva_geometry.ROTATIONS
                 and kind not in MODELS
                 and kind
                 not in (
@@ -192,6 +195,9 @@ class Packet:
     report: list | None = None
     image: bytes | None = None
     empty_event: bool = False
+    belt: object = None
+    view: eva_geometry.View | None = None
+    measured: list | None = None
 
 
 def merged(packets):
@@ -207,6 +213,8 @@ def merged(packets):
         next((p.report for p in active if p.report is not None), None),
         next((p.image for p in active if p.image is not None), None),
         any(p.empty_event for p in active),
+        belt=active[0].belt if len(packets) == 1 and active else None,
+        view=active[0].view if len(packets) == 1 and active else None,
     )
 
 
@@ -433,12 +441,14 @@ class Graph:
                 for attr in ("points", "contour", "obb"):
                     if attr in item:
                         item[attr] = [[pt[0] * sx + x, pt[1] * sy + y, *pt[2:]] for pt in item[attr]]
+                if p.view is not None and not eva_geometry.remap(item, p.view):
+                    continue
                 if parent:
                     item.update(parentId=parent["detectionId"], parentBox=parent["bbox"])
                 boxes.append(item)
         if cfg.get("tiled"):
             boxes = eva_io.suppress(boxes, cfg["nms"])
-        packet = Packet(boxes, frame=p.frame)
+        packet = Packet(boxes, frame=None if p.view is not None else p.frame, belt=p.belt)
         packet.targets = targets
         packet.cropped = bool(targets) or crops == []
         return packet
@@ -475,15 +485,22 @@ class Graph:
                         p = Packet(ready=False)
                     else:
                         state["at"] = now
-                        self.pending[key] = self.pool.submit(
-                            self.infer, key, p, encode(p.frame) if p.frame is not None else jpeg, detect
-                        )
+                        data = jpeg
+                        if p.view is not None:
+                            # In-process OpenCV input. Preserve the pixels without PNG compression or JPEG loss.
+                            if p.crops is None:
+                                data = cv2.imencode(".bmp", p.frame)[1].tobytes()
+                        elif p.frame is not None:
+                            data = encode(p.frame)
+                        self.pending[key] = self.pool.submit(self.infer, key, p, data, detect)
                         jobs[key] = (self.pending[key], start)
                         continue
                 else:
                     picture = p.frame if p.frame is not None else img
                     if kind in ("logic.result", "output.image"):
                         eva_io.output(kind, cfg, p, picture, state, now, self.regions, debug)
+                    elif kind in eva_geometry.KINDS:
+                        p = eva_geometry.apply(kind, cfg, p, picture, info)
                     elif kind in PLUGINS:
                         p = postprocess(kind, cfg, p, picture, state, info)
                     elif (

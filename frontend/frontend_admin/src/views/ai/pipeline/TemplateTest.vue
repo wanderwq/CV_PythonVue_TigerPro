@@ -182,6 +182,7 @@
             <span>推理耗时</span><b>{{ result?.ms ?? '—' }}<small v-if="result"> ms</small></b>
           </div>
         </div>
+        <GeometryResult :stats="stats(node)" />
         <section v-for="n in conditions" :key="n.id" class="condition-check">
           <strong>{{ label(n.id) }} · 模拟判断</strong>
           <div v-if="mode === 'image' && n.type !== 'logic.classes'">{{ result?.candidateView ? "画面仅展示候选框，未触发。" : "" }}单图只能检查位置，请用视频或摄像头验证时序。</div>
@@ -227,6 +228,7 @@
 </template>
 
 <script setup>
+import GeometryResult from './GeometryResult.vue'
 import { computed, ref, onBeforeUnmount } from 'vue'
 import {
   Picture,

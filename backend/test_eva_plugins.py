@@ -56,8 +56,13 @@ def pipeline(kind):
         cfg["classes"] = ["person"]
     if kind == "source.rtsp":
         nodes[0] = node("input", kind, cameraId=1)
+    if kind in ("logic.orient", "logic.relative_size"):
+        nodes.append(node("belt", "logic.belt", sections=[[[0, 0], [0, 1]], [[1, 0], [1, 1]]]))
+    if kind == "logic.belt":
+        cfg["sections"] = [[[0, 0], [0, 1]], [[1, 0], [1, 1]]]
     if (
-        kind not in MODELS
+        kind not in ("logic.orient", "logic.belt", "logic.rotate")
+        and kind not in MODELS
         and kind not in ("source.image", "source.rtsp", "detect.ocr", "logic.region_crop", "logic.resize")
         and not kind.startswith("detect.")
     ):
@@ -68,7 +73,7 @@ def pipeline(kind):
         nodes.append(node("json", "logic.result"))
     if not kind.startswith("source."):
         nodes.append(node("target", kind, **cfg))
-    if kind in ("logic.region_crop", "logic.crop", "logic.resize"):
+    if kind in ("logic.region_crop", "logic.crop", "logic.resize", "logic.orient", "logic.rotate"):
         nodes.append(node("inner", "detect.yolo"))
     if kind not in ("logic.result", "output.image") and not kind.startswith("sink."):
         nodes.append(node("out", "logic.result"))
@@ -90,7 +95,7 @@ def run(dag):
 
 
 def test_inventory():
-    assert Counter(m["section"] for m in CATALOG.values()) == {"输入": 2, "推理": 13, "后处理": 58, "输出": 6}
+    assert Counter(m["section"] for m in CATALOG.values()) == {"输入": 2, "推理": 13, "后处理": 62, "输出": 6}
     assert set(CATALOG) <= set(NODE_TYPES)
     assert len(set(v["label"] for v in CATALOG.values())) == len(CATALOG)
 
