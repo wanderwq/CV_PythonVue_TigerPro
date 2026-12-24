@@ -6,7 +6,11 @@
     </div>
     <el-tabs v-model="activeTab" type="border-card" :before-leave="beforeLeave">
       <el-tab-pane label="训练向导" name="guide" lazy>
-        <TrainingGuide v-if="activeTab==='guide'" ref="guide"
+        <el-empty v-if="route.query.project" description="项目训练使用固定版本。先上传和标注数据，再到项目中心选择数据版本。">
+          <el-button @click="activeTab = 'dataset'">上传与标注</el-button>
+          <el-button type="primary" @click="openProject()">选择项目数据版本</el-button>
+        </el-empty>
+        <TrainingGuide v-else-if="activeTab==='guide'" ref="guide" :key="route.query.datasetId" :requested="route.query.datasetId"
           @dataset="openDsDialog" @preview="previewDs" @extract="openExtractDialog"
           @job="configureGuidedJob" @monitor="openJobDetail" @resume="resumeJob"
           @changed="loadDatasets(); loadJobs()" />
@@ -16,10 +20,11 @@
         <el-alert class="workflow-alert" type="success" :closable="false"
           title="上传与标注 → 构建数据集 → 训练与评估 → 选择应用场景 → 注册到模型管理" />
         <div class="toolbar">
-          <el-input v-model="dsQuery.name" placeholder="数据集名称" clearable style="width:200px" @keyup.enter="loadDatasets" />
+          <el-input v-model="dsQuery.name" placeholder="数据集名称" clearable style="width:200px" @keyup.enter="searchDatasets" @clear="searchDatasets" />
+          <el-button @click="searchDatasets">查询</el-button>
           <el-button type="primary" :icon="Plus" @click="openDsDialog()">新建数据集</el-button>
-          <el-button @click="$router.push('/ai/projects')">项目版本管理</el-button>
-          <el-button type="warning" plain @click="applyBadmintonPreset">羽毛球自训预设</el-button>
+          <el-button @click="openProject()">项目版本管理</el-button>
+          <el-button v-if="!route.query.project" type="warning" plain @click="applyBadmintonPreset">羽毛球自训预设</el-button>
           <el-button :icon="Refresh" @click="loadDatasets">刷新</el-button>
         </div>
         <el-table :data="datasets" v-loading="dsLoading" border stripe>
@@ -68,7 +73,7 @@
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="样本" width="120">
+          <el-table-column label="训练 / 验证" width="120">
             <template #default="{ row }">{{ row.trainCount }} / {{ row.valCount }}</template>
           </el-table-column>
           <el-table-column label="状态" width="100">
@@ -77,7 +82,7 @@
             </template>
           </el-table-column>
           <el-table-column prop="createTime" label="创建时间" width="170" />
-          <el-table-column label="操作" width="460" fixed="right" class-name="col-actions">
+          <el-table-column label="操作" width="485" fixed="right" class-name="col-actions">
             <template #default="{ row }">
               <div class="row-actions">
                 <el-upload v-if="row.format !== 'import'" :show-file-list="false" :auto-upload="false" multiple
@@ -89,6 +94,9 @@
                 <el-button v-if="row.format !== 'import'" size="small" type="warning" @click="openAnnotate(row)">标注</el-button>
                 <el-button size="small" @click="previewDs(row)">预览</el-button>
                 <el-button size="small" type="success" :loading="row._building" @click="buildDs(row)">构建</el-button>
+                <el-button v-if="row.projectId" size="small" type="primary" plain @click="openProject(row.projectId)">项目版本</el-button>
+                <el-button v-else-if="row.status === 'ready'" size="small" type="primary" plain
+                  @click="router.push({path:route.path, query:{tab:'guide',datasetId:row.id}})">去训练</el-button>
                 <el-button size="small" :icon="Edit" @click="openDsDialog(row)">编辑</el-button>
                 <el-button size="small" type="danger" :icon="Delete" @click="removeDs(row)">删除</el-button>
               </div>
@@ -100,15 +108,15 @@
       </el-tab-pane>
 
       <!-- ── 数据标注 ── -->
-      <el-tab-pane label="数据标注" name="annotate">
-        <el-tabs v-model="annotateSubTab" type="card" class="annotate-sub-tabs">
+      <el-tab-pane label="数据标注" name="annotate" lazy>
+        <el-tabs v-model="annotateSubTab" :before-leave="checkAnnotation" type="card" class="annotate-sub-tabs">
           <el-tab-pane label="标注工具" name="canvas">
             <AnnotateToolsPanel ref="annotateRef" :initial-dataset-id="annotateDatasetId" />
           </el-tab-pane>
-          <el-tab-pane label="质量检测" name="quality">
+          <el-tab-pane label="质量检测" name="quality" lazy>
             <QualityPanel ref="qualityRef" :initial-dataset-id="annotateDatasetId" />
           </el-tab-pane>
-          <el-tab-pane label="格式转换" name="convert">
+          <el-tab-pane label="格式转换" name="convert" lazy>
             <ConvertPanel ref="convertRef" :initial-dataset-id="annotateDatasetId" />
           </el-tab-pane>
         </el-tabs>
@@ -125,7 +133,8 @@
             <el-option label="失败" value="failed" />
             <el-option label="已取消" value="cancelled" />
           </el-select>
-          <el-button type="primary" :icon="Plus" @click="openJobDialog()">新建任务</el-button>
+          <el-button v-if="route.query.project" type="primary" @click="openProject(route.query.project, 1)">项目训练配置</el-button>
+          <el-button v-else type="primary" :icon="Plus" @click="openJobDialog()">新建任务</el-button>
           <el-button :icon="Refresh" @click="loadJobs">刷新</el-button>
         </div>
         <el-table :data="jobs" v-loading="jobLoading" border stripe>
@@ -740,7 +749,7 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh, Edit, Delete, Upload, Document, VideoCamera, QuestionFilled } from '@element-plus/icons-vue'
 import { useUserStore } from '../../../store/user'
@@ -762,8 +771,22 @@ const ANNOTATION_DOC_URL = 'https://github.com/5758703/CV_PythonVue_TigerPro/blo
 
 const guide = ref(null)
 const guidedDataset = ref(null)
+function checkAnnotation() {
+  if (!annotateRef.value?.dirty) return true
+  ElMessage.warning('请先保存当前标注或还原修改后再离开')
+  return false
+}
 function beforeLeave() {
-  return guide.value?.canLeave() ?? true
+  return checkAnnotation() && (guide.value?.canLeave() ?? true)
+}
+onBeforeRouteLeave(checkAnnotation)
+onBeforeRouteUpdate(checkAnnotation)
+function openProject(project = route.query.project, tab = 0) {
+  router.push({ path: '/ai/projects', query: { project, tab } })
+}
+function searchDatasets() {
+  dsPage.value = 1
+  loadDatasets()
 }
 const activeTab = ref('dataset')
 const annotateSubTab = ref('canvas')
@@ -1324,7 +1347,7 @@ function fmtSize(n) {
 async function loadJobs() {
   jobLoading.value = true
   try {
-    const res = await trainingApi.listJobs({ pageNum: jobPage.value, pageSize: jobSize.value, status: jobQuery.status })
+    const res = await trainingApi.listJobs({ pageNum: jobPage.value, pageSize: jobSize.value, status: jobQuery.status, projectId:route.query.project })
     jobs.value = res.data.rows
     jobTotal.value = res.data.total
   } finally { jobLoading.value = false }
@@ -2182,7 +2205,7 @@ onMounted(async () => {
 .format-card-title { font-weight: 600; font-size: 15px; }
 .row-actions {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   white-space: nowrap;

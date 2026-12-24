@@ -124,8 +124,12 @@ def list_local_devices():
 
 def _apply(cam, data):
     cam.name = (data.get("name") or "").strip()
-    cam.source_type = data.get("sourceType") or "file"
-    cam.source = (data.get("source") or "").strip()
+    source_type = data.get("sourceType") or "file"
+    source = (data.get("source") or "").strip()
+    # A blank address only retains a previously stored network source.
+    if source or source_type != "rtsp" or cam.source_type != "rtsp" or not cam.id:
+        cam.source = source
+    cam.source_type = source_type
     cam.location = (data.get("location") or "").strip()
     cam.resolution = int(data.get("resolution") or 640)
     cam.fps = int(data.get("fps") or 15)

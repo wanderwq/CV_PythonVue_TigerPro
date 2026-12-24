@@ -118,7 +118,7 @@
       <el-main class="main" ref="main">
         <router-view v-slot="{ Component }">
           <transition name="fade" mode="out-in">
-            <component :is="Component" :key="`${$route.path}:${store.contextRevision}`" />
+            <component :is="Component" :key="`${$route.path}:${store.contextRevision}:${$route.name === 'aiTraining' ? $route.query.project || '' : ''}`" />
           </transition>
         </router-view>
       </el-main>

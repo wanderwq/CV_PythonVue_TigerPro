@@ -32,6 +32,16 @@ test('单图推理仅补测最后选择的节点，停止时静默，服务错�
         ],
       })
     }
+    if (path.endsWith('/projects/2')) return reply(route, { assets: [
+      { id: 6, project: 2, kind: 'model', info: { snapshotId: 5 } },
+      ...[9, 8, 7, 5].map(id => ({
+        id, kind: 'data', project: id === 9 ? 3 : 2, version: id, family: '项目验证',
+        rights: id === 8 ? ['use'] : ['use', 'download'], info: { counts: { val: 2, test: 10 } },
+      })),
+    ] })
+    if (path.endsWith('/projects/2/data/5/validation/1')) {
+      return route.fulfill({ contentType: 'image/png', body: Buffer.from(png, 'base64') })
+    }
     if (path.endsWith('/model/options')) return reply(route, [model])
     return route.abort()
   })
@@ -91,5 +101,17 @@ test('单图推理仅补测最后选择的节点，停止时静默，服务错�
   await reply(grade, { ...success, nodes: { grade: { ready: true, count: 1, review } } })
   await page.locator('.review-summary', { hasText: '嵌套复核优先' }).waitFor()
   await page.locator('.nodes button', { hasText: '输出 · 高分 · output' }).waitFor()
+  await page.goto(server.resolvedUrls.local[0] + 'tests/template-preview.html?project')
+  await page.locator('.samples .el-select').click()
+  await page.getByRole('option', { name: /项目验证 v5/ }).waitFor()
+  assert.equal(await page.getByRole('option', { name: /项目验证/ }).count(), 2)
+  await page.keyboard.press('Escape')
+  await button('载入验证图').click()
+  await page.getByText(/验证集 #5 · 第 1 张.png/).waitFor()
+  await page.getByAltText('测试原图').waitFor()
+  const fromProject = await nextFrame(() => button('开始测试').click())
+  assert.match(fromProject.request().postData(), /name="file"/)
+  await reply(fromProject, success)
+  await state('已完成')
   assert.deepEqual(errors, [])
 })

@@ -46,7 +46,9 @@
             <el-tag size="small" :type="srcTagType(row.sourceType)">{{ srcTagLabel(row.sourceType) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="source" label="来源" min-width="180" show-overflow-tooltip />
+        <el-table-column label="来源" min-width="160" show-overflow-tooltip>
+          <template #default="{ row }">{{ displaySource(row) }}</template>
+        </el-table-column>
         <el-table-column label="来源状态" width="96" align="center">
           <template #default="{ row }">
             <el-tag v-if="row.sourceType === 'file'" size="small" :type="row.sourceReady ? 'success' : 'danger'">
@@ -55,7 +57,7 @@
             <el-tag v-else-if="row.sourceType === 'device'" size="small" :type="row.sourceReady ? 'success' : 'info'">
               {{ row.sourceReady ? '已配置' : '未配置' }}
             </el-tag>
-            <span v-else class="muted-text">推流时可用</span>
+            <span v-else class="muted-text">{{ row.sourceReady ? '已配置' : '未配置' }}</span>
           </template>
         </el-table-column>
         <el-table-column prop="location" label="位置" width="120" show-overflow-tooltip />
@@ -213,7 +215,9 @@
           <div class="file-hint">仅当服务器与摄像头同机（本地部署）有效</div>
         </el-form-item>
         <el-form-item v-else label="RTSP 地址" prop="source">
-          <el-input v-model="form.source" placeholder="rtsp://localhost:8554/footballtrack" />
+          <el-input v-model="form.source" type="password" autocomplete="new-password" show-password
+            :placeholder="keepRtsp ? '留空保留现有连接' : 'rtsp://主机:端口/通道'" />
+          <div v-if="keepRtsp" class="file-hint">已保存的地址不会回显。仅更换视频源时填写完整地址。</div>
           <div class="file-hint muted">开发测试可参考表格下方「网络 RTSP 推流说明」</div>
         </el-form-item>
         <el-form-item label="位置">
@@ -285,7 +289,7 @@
         <el-tag size="small" :type="srcTagType(previewRow?.sourceType || 'file')">
           {{ srcTagLabel(previewRow?.sourceType || 'file') }}
         </el-tag>
-        <span v-if="previewRow?.source" class="preview-source">{{ previewRow.source }}</span>
+        <span v-if="previewRow" class="preview-source">{{ displaySource(previewRow) }}</span>
       </div>
       <div class="preview-stage">
         <div v-if="previewLoading && !previewErr" class="preview-loading">
@@ -379,20 +383,37 @@ const SRC_META = {
 const srcTagLabel = (t) => (SRC_META[t] || SRC_META.file).label
 const srcTagType = (t) => (SRC_META[t] || SRC_META.file).type
 
+const displaySource = row => row.sourceType === 'rtsp'
+  ? (row.sourceConfigured || row.sourceReady ? 'RTSP 地址已隐藏' : '未配置')
+  : row.sourceFileName || row.source || '—'
 const dialog = ref(false)
 const formRef = ref()
 const emptyForm = () => ({ id: null, name: '', sourceType: 'file', source: '', location: '', resolution: 640, fps: 15, status: '0' })
 const form = reactive(emptyForm())
+const savedRtsp = ref(false)
+const keepRtsp = computed(() => savedRtsp.value && form.sourceType === 'rtsp')
 const rules = {
   name: [{ required: true, message: '请输入名称', trigger: 'blur' }],
-  source: [{ required: true, message: '请提供来源（上传视频或填 RTSP 地址）', trigger: 'blur' }],
+  source: [{ trigger: 'blur', validator: (_, value, done) => {
+    if (!value?.trim() && !keepRtsp.value) return done(new Error('请提供视频来源'))
+    done()
+  } }],
 }
 const uploadedName = ref('')
-const resetForm = () => { Object.assign(form, emptyForm()); uploadedName.value = '' }
+const resetForm = () => {
+  savedRtsp.value = false
+  Object.assign(form, emptyForm())
+  uploadedName.value = ''
+  formRef.value?.clearValidate()
+}
 const openAdd = () => { resetForm(); dialog.value = true }
 const openEdit = (row) => {
   resetForm()
-  Object.assign(form, { ...row })
+  for (const key of Object.keys(emptyForm())) form[key] = row[key]
+  if (row.sourceType === 'rtsp') {
+    savedRtsp.value = !!(row.sourceConfigured || row.sourceReady)
+    form.source = ''
+  }
   uploadedName.value = row.sourceFileName || ''
   dialog.value = true
 }

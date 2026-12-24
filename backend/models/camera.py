@@ -26,7 +26,9 @@ class Camera(db.Model):
             "id": self.id,
             "name": self.name,
             "sourceType": self.source_type,
-            "source": self.source,
+            # Network addresses may contain both passwords and query credentials.
+            "source": "" if self.source_type == "rtsp" else self.source,
+            "sourceConfigured": bool(self.source),
             "location": self.location,
             "resolution": self.resolution,
             "fps": self.fps,

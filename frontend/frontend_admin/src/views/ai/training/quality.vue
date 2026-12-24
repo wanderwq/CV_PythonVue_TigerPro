@@ -161,6 +161,9 @@
 </template>
 
 <script setup>
+import { useRoute } from 'vue-router'
+import { allPages } from './flow.js'
+const projectId = useRoute().query.project
 import { ref, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { DataAnalysis, Download, QuestionFilled } from '@element-plus/icons-vue'
@@ -238,8 +241,8 @@ function loadHistory(h) {
 }
 
 async function loadDatasets() {
-  const res = await trainingApi.listDatasets({ pageNum: 1, pageSize: 100 })
-  datasetOptions.value = (res.data.rows || []).filter((d) => d.format !== 'import' || d.sourcePath)
+  const rows = await allPages(trainingApi.listDatasets, projectId)
+  datasetOptions.value = rows.filter((d) => d.format !== 'import' || d.sourcePath)
   if (props.initialDatasetId && !datasetId.value) {
     datasetId.value = props.initialDatasetId
   }

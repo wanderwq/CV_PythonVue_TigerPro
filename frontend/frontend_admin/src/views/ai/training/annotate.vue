@@ -430,8 +430,9 @@ onMounted(async () => {
   if (datasetId.value) await loadSamples()
 })
 
+const pendingChanges = computed(() => dirty.value || ruleChanged.value || ruleSaving.value || reviewSaving.value)
 function warnOnLeave(e) {
-  if (changed.value || saving.value) {
+  if (pendingChanges.value) {
     e.preventDefault()
     e.returnValue = ''
   }
@@ -443,7 +444,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', warnOnLeave)
 })
 
-defineExpose({ dirty, reload: loadSamples, setDatasetId: (id) => { datasetId.value = id; loadSamples() } })
+defineExpose({ dirty: pendingChanges, reload: loadSamples, setDatasetId: (id) => { datasetId.value = id; loadSamples() } })
 </script>
 
 <style scoped>

@@ -1,6 +1,7 @@
 """Project workspace, explicit lineage, controlled reuse and evaluation."""
 
 import hashlib
+import io
 import json
 import shutil
 import tempfile
@@ -476,6 +477,41 @@ def revoke(pid, gid):
     g = Grant.query.filter_by(id=gid, issuer=pid).first_or_404()
     g.revoked = True
     return audit(pid, "撤销授权", g.asset, grant=gid)
+
+
+@project_bp.get("/<int:pid>/data/<int:aid>/validation/<int:position>")
+@permission_required("ai:training:query")
+def validation_image(pid, aid, position):
+    """Fetch a single verified validation image. Never accept a client path or split."""
+    project_for(pid)
+    asset = rel.require(pid, aid, "download", "data")
+    if asset.project != pid or not has_perm(current_user(), "ai:pipeline:query"):
+        raise Forbidden("仅可使用当前项目的验证图")
+    folder = rel.root(asset).resolve()
+    if rel.storage() not in folder.parents:
+        raise ValueError("数据版本目录异常")
+    manifest = json.loads((folder / "manifest.json").read_text())
+    if rel.fingerprint(manifest) != asset.digest:
+        raise ValueError("数据版本清单校验失败")
+    images = sorted(
+        key for key in manifest["files"]
+        if Path(key).parent == Path("images/val") and Path(key).suffix.lower() in rel.IMG_EXTENSIONS
+    )
+    if not 1 <= position <= len(images):
+        raise ValueError("验证图序号超出范围")
+    key = images[position - 1]
+    path = folder / key
+    if path.resolve() != path or not path.is_file():
+        raise ValueError("验证图缺失或路径异常")
+    if path.stat().st_size > 12 * 1024 * 1024:
+        raise ValueError("验证图超过 12 MB，请换一张")
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != manifest["files"][key]:
+        raise ValueError("验证图内容与版本不一致")
+    response = send_file(io.BytesIO(raw), download_name=f"val-{aid}-{position}{path.suffix}")
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 @project_bp.get("/<int:pid>/download/<int:aid>")

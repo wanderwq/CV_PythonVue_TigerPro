@@ -23,7 +23,7 @@
         title="四套工具独立运行：Web 写 raw/labels；X-AnyLabeling / CVAT / Roboflow 各有 tools/<名>/labels 工作区。训练前请将外接工具结果「回灌」到 raw/labels。"
       />
 
-      <el-radio-group v-model="activeTool" class="tool-switch" @change="onToolChange">
+      <el-radio-group v-model="activeTool" :disabled="webRef?.dirty" class="tool-switch" @change="onToolChange">
         <el-radio-button value="web">内置 Web 画框</el-radio-button>
         <el-radio-button value="xanylabeling">X-AnyLabeling</el-radio-button>
         <el-radio-button value="cvat">CVAT</el-radio-button>
@@ -143,6 +143,9 @@
 </template>
 
 <script setup>
+import { useRoute } from 'vue-router'
+import { allPages } from './flow.js'
+const projectId = useRoute().query.project
 import { ref, computed, watch, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
@@ -169,8 +172,8 @@ const toolMap = computed(() => {
 })
 
 async function loadDatasets() {
-  const res = await trainingApi.listDatasets({ pageNum: 1, pageSize: 100 })
-  datasetOptions.value = (res.data.rows || []).filter((d) => d.format !== 'import')
+  const rows = await allPages(trainingApi.listDatasets, projectId)
+  datasetOptions.value = rows.filter((d) => d.format !== 'import')
 }
 
 async function reload() {
@@ -331,7 +334,7 @@ onMounted(async () => {
   }
 })
 
-defineExpose({ setDatasetId })
+defineExpose({ setDatasetId, dirty: computed(() => webRef.value?.dirty || busy.value) })
 </script>
 
 <style scoped>

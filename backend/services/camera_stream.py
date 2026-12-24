@@ -329,9 +329,17 @@ def probe_rtsp_mjpeg(camera, upload_folder=None, timeout=12):
         except Exception:  # noqa: BLE001
             pass
     err = b"".join(err_bucket).decode("utf-8", errors="ignore").strip()
-    if err:
-        lines = [ln.strip() for ln in err.splitlines() if ln.strip()]
-        return lines[-1] if lines else err
+    return _rtsp_probe_error(err)
+
+
+def _rtsp_probe_error(err):
+    # FFmpeg may quote a full URL or parts of it. Return known reasons only.
+    if "401" in err or "403" in err:
+        return "鉴权失败，请检查摄像头账号、密码和访问权限"
+    if "404" in err:
+        return "找不到视频流，请检查通道和路径"
+    if "connection refused" in err.lower():
+        return "连接被拒绝，请检查摄像头端口"
     return "无法连接 RTSP 或超时未收到画面"
 
 
@@ -487,7 +495,8 @@ class SharedMjpegHub:
                               "连接超时" if "timed out" in err.lower() else
                               "视频中断" if got else "未收到有效视频帧")
             if err:
-                self._warn_throttled("camera hub ffmpeg exit %s: %s", self.key, err.replace(self.source, "[camera]")[-300:])
+                detail = "RTSP 连接中断" if self.source_type == "rtsp" else err.replace(self.source, "[camera]")[-300:]
+                self._warn_throttled("camera hub ffmpeg exit %s: %s", self.key, detail)
             elif not got:
                 self._warn_throttled("camera hub no frame %s", self.key)
             # 无帧失败：结束当前 HTTP，等前端退避重连；切页后不再订阅

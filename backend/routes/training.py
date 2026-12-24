@@ -998,6 +998,11 @@ def list_jobs():
     hidden = [j.id for j in candidates if j.hyperparams_dict().get("projectId") not in visible]
     if hidden:
         q = q.filter(~TrainingJob.id.in_(hidden))
+    if request.args.get("projectId"):
+        pid = request.args.get("projectId", type=int)
+        q = q.filter(TrainingJob.id.in_([
+            job.id for job in candidates if pid in visible and job.hyperparams_dict().get("projectId") == pid
+        ]))
     if status:
         q = q.filter(TrainingJob.status == status)
     total = q.count()

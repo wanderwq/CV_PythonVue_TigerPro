@@ -17,3 +17,22 @@ export function scores(values = {}) {
     return [label,n!=null && Number.isFinite(Number(n)) ? Number(n).toFixed(4) : '—']
   })
 }
+
+// An explicit link must never silently substitute another dataset or an old job.
+export function guideStart(datasets, requested, saved) {
+  if (requested != null) {
+    const dataset = datasets.find(d => String(d.id) === requested && !d.projectId)
+    return { dataset, jobId: null, step: dataset?.status === 'ready' ? 2 : 0 }
+  }
+  const dataset = datasets.find(d => d.id === saved?.datasetId && !d.projectId)
+  return { dataset, jobId: dataset ? saved.jobId : null, step: dataset && Number.isInteger(saved.step) ? saved.step : 0 }
+}
+
+export async function allPages(list, projectId) {
+  const rows = []
+  for (let pageNum = 1; ; pageNum++) {
+    const { data } = await list({ pageNum, pageSize: 100, projectId })
+    rows.push(...data.rows)
+    if (!data.rows.length || rows.length >= data.total) return rows
+  }
+}

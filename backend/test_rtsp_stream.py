@@ -12,6 +12,12 @@ from services.squat_sessions import SessionError, SquatSessionManager
 
 
 class StreamTests(unittest.TestCase):
+    def test_probe_never_echoes_camera_address(self):
+        for error in ["401 Unauthorized", "404", "connection refused", "other"]:
+            message = stream._rtsp_probe_error(f"rtsp://operator:secret@host/video?key=test {error}")
+            self.assertNotIn("secret", message)
+            self.assertNotIn("key=", message)
+
     @patch.object(stream, "_rtsp_io_timeout_args", return_value=["-timeout", "5000000"])
     def test_rtsp_options_do_not_change_files(self, _):
         cmd = stream.build_ffmpeg_cmd("ffmpeg", "rtsp", "rtsp://camera", 1040, 15)

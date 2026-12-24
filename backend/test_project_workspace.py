@@ -122,6 +122,8 @@ def test_freeze_fork_train(workspace):
     assert call("data", datasetId=did, parent=a["id"])["id"] == b["id"]
     job = call("jobs", snapshotId=1)
     assert job["status"] == "pending"
+    for pid, total in [(1, 1), (2, 0), ("invalid", 0)]:
+        assert client.get(f"/api/ai/training/jobs?projectId={pid}").json["data"]["total"] == total
     ds, _ = releases.job_inputs(db.session.get(TrainingJob, job["id"]))
     assert Path(ds.yaml_path) == releases.root(frozen) / "data.yaml"
     (releases.root(frozen) / "labels/train/0.txt").write_text("tamper")
@@ -790,3 +792,33 @@ def test_revision_lineage_and_weight_guards(workspace, monkeypatch):
     monkeypatch.setattr("security.has_perm", lambda user, perm: perm != "ai:training:query")
     assert client.get(url2).status_code == 403
     assert client.post(jobs, json={**data, "nextNumber": 4}).status_code == 403
+
+
+def test_project_preview_only_verified_local_validation_images(workspace, monkeypatch):
+    client, folder, user = workspace
+    asset = client.post("/api/ai/projects/1/data", json=dict(datasetId=1)).json["data"]
+    aid = asset["id"]
+    url = f"/api/ai/projects/1/data/{aid}/validation/"
+    response = client.get(url + "1?split=test")
+    assert response.data == (folder / "images/val/1.jpg").read_bytes()
+    assert response.cache_control.no_store and response.mimetype == "image/jpeg"
+    assert client.get(url + "0").status_code == client.get(url + "2").status_code == 400
+    assert client.get(url.replace("projects/1", "projects/2") + "1").status_code == 403
+    user.is_admin = False
+    user.id = 9
+    assert client.get(url + "1").status_code == 403
+    user.id = 1
+    user.is_admin = True
+    with monkeypatch.context() as patch:
+        import sys
+        patch.setattr(sys.modules["routes.projects"], "has_perm", lambda _user, _perm: False)
+        assert client.get(url + "1").status_code == 403
+    stored = releases.root(db.session.get(Release, aid))
+    image = stored / "images/val/1.jpg"
+    image.write_bytes(b"changed")
+    assert client.get(url + "1").status_code == 400
+    image.unlink()
+    image.symlink_to(folder / "images/val/1.jpg")
+    assert client.get(url + "1").status_code == 400
+    (stored / "manifest.json").write_text("{}")
+    assert client.get(url + "1").status_code == 400

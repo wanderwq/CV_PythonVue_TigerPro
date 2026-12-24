@@ -100,6 +100,9 @@
 </template>
 
 <script setup>
+import { useRoute } from 'vue-router'
+import { allPages } from './flow.js'
+const projectId = useRoute().query.project
 import { ref, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { QuestionFilled, RefreshRight, Plus, Delete } from '@element-plus/icons-vue'
@@ -136,7 +139,7 @@ function selectType(v) {
 
 async function loadMeta() {
   const [dsRes, typesRes] = await Promise.all([
-    trainingApi.listDatasets({ pageNum: 1, pageSize: 100 }),
+    allPages(trainingApi.listDatasets, projectId),
     trainingApi.convertTypes(),
   ])
   datasetOptions.value = resRows(dsRes)
@@ -147,7 +150,7 @@ async function loadMeta() {
 }
 
 function resRows(res) {
-  return (res.data.rows || []).filter((d) => d.format !== 'import' || d.sourcePath)
+  return res.filter((d) => d.format !== 'import' || d.sourcePath)
 }
 
 async function runConvert() {

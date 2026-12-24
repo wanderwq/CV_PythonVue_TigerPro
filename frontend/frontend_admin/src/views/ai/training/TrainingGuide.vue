@@ -21,6 +21,7 @@
       <div v-if="step===0" class="source">
         <div class="form">
           <label>选择数据集</label>
+          <p>项目数据请到<router-link to="/ai/projects">项目中心</router-link>选择固定版本训练。</p>
           <div class="line">
             <el-select :model-value="dataset?.id" filterable :disabled="busy" placeholder="选择已有数据集" @change="selectDataset">
               <el-option v-for="d in datasets" :key="d.id" :label="d.name" :value="d.id" />
@@ -87,7 +88,7 @@
             <el-button icon="Refresh" :disabled="busy" @click="refreshJob">刷新</el-button>
           </div>
         </div>
-        <div v-else class="empty">还没有训练任务。先配置参数，保存后由你手动启动。</div>
+        <div v-else class="empty">{{ choices.length ? '可选择本数据集的历史任务，或配置新任务。' : '还没有训练任务。' }}新任务保存后由你手动启动。</div>
       </template>
 
       <template v-else-if="step===3">
@@ -135,8 +136,9 @@ import { useUserStore } from '../../../store/user'
 import DeploymentFields from './DeploymentFields.vue'
 import { deploymentForm, registrationPayload, registrationError } from './deployment.js'
 import Annotate from './annotate.vue'
-import { steps, statusLabel, maxStep, scores } from './flow.js'
+import { steps, statusLabel, maxStep, scores, guideStart, allPages } from './flow.js'
 
+const props = defineProps({ requested: String })
 const emit = defineEmits(['dataset','preview','extract','job','monitor','resume','changed'])
 const router = useRouter()
 const store = useUserStore()
@@ -179,26 +181,19 @@ function invalidate() {
   checking.value = false
 }
 onBeforeUnmount(invalidate)
-async function allPages(list) {
-  const rows = []
-  for (let pageNum=1; ;pageNum++) {
-    const {data} = await list({pageNum,pageSize:100})
-    rows.push(...data.rows)
-    if (!data.rows.length || rows.length >= data.total) return rows
-  }
-}
 async function init() {
   failed.value = false
   loading.value = true
   try {
     const [ds,js] = await Promise.all([allPages(trainingApi.listDatasets), allPages(trainingApi.listJobs)])
-    datasets.value = ds
-    jobs.value = js
+    datasets.value = ds.filter(d => !d.projectId)
+    jobs.value = js.filter(j => !j.projectId)
     let saved
     try { saved = JSON.parse(localStorage.getItem(key)) } catch {}
-    const prior = ds.find(d => d.id === saved?.datasetId)
-    selectDataset((prior || ds[0])?.id, prior ? saved.jobId : undefined)
-    if (prior && Number.isInteger(saved.step)) step.value = Math.max(0,Math.min(saved.step,limit.value))
+    const start = guideStart(datasets.value, props.requested, saved)
+    selectDataset(start.dataset?.id, start.jobId)
+    step.value = Math.max(0, Math.min(start.step, limit.value))
+    if (props.requested != null && !start.dataset) ElMessage.warning('所选数据集不可用。项目数据请到项目中心选择固定版本')
   } catch { failed.value = true }
   finally { loading.value = false }
 }

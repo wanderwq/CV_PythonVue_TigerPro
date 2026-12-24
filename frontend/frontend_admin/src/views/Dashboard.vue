@@ -24,7 +24,7 @@
           <div class="switch">
             <button v-for="name in ['训练任务','数据集']" :key="name" :aria-pressed="tab===name" @click="tab=name">{{ name }}</button>
           </div>
-          <router-link :to="showJobs ? jobPath : trainPath">查看全部 <el-icon><ArrowRight /></el-icon></router-link>
+          <router-link :to="showJobs ? jobPath : datasetPath">查看全部 <el-icon><ArrowRight /></el-icon></router-link>
         </header>
         <div v-if="!entries?.length" class="empty" role="status">
           {{ entries ? '暂无' + tab : loading ? '正在加载…' : tab + '加载失败' }}
@@ -119,6 +119,7 @@ import { vPointCloud } from '../../../shared/pointCloud'
 const store = useUserStore()
 const available = computed(() => new Set(menuLinks(store.routers).map(item => item.path)))
 const trainPath = '/ai/training'
+const datasetPath = trainPath + '?tab=dataset'
 const jobPath = trainPath + '?tab=job'
 const training = computed(() => available.value.has(trainPath))
 const library = computed(() => available.value.has('/ai/model'))
@@ -143,9 +144,9 @@ const states = { pending:'待训练', running:'训练中', cancelling:'取消中
 const stats = computed(() => {
   const unique = key => models.value && new Set(models.value.map(row => row[key]).filter(Boolean)).size
   return [
-    ['模型总数', models.value?.length, 'Box', '/ai/model'],
-    ['已有权重', models.value?.filter(row => row.filePath).length, 'CircleCheck', '/ai/model'],
-    ['训练数据集', datasets.value?.total, 'FolderOpened', trainPath],
+    ['全部模型（含停用）', models.value?.length, 'Box', '/ai/model'],
+    ['启用且有权重', models.value?.filter(row => row.status === '0' && row.filePath).length, 'CircleCheck', '/ai/model'],
+    ['训练数据集', datasets.value?.total, 'FolderOpened', datasetPath],
     ['训练任务', jobs.value?.total, 'TrendCharts', jobPath],
     ['任务种类', unique('task'), 'Cpu', '/ai/model'],
     ['模型分类', unique('category'), 'Collection', '/ai/model'],

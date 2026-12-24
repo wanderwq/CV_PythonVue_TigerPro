@@ -18,6 +18,8 @@
         <el-form-item label="检测模型">
           <el-select
             v-model="modelId"
+            :loading="modelsLoading"
+            :disabled="detecting || sampleLoading"
             placeholder="搜索名称 / 标识，如 omdet"
             filterable
             clearable
@@ -73,13 +75,18 @@
           >
             <el-button :icon="UploadFilled">选择图片</el-button>
           </el-upload>
+          <el-button v-if="examples[modelId]?.hasSample" plain type="primary" class="sample-btn"
+            :loading="sampleLoading" :disabled="detecting" @click="loadSample">载入工坊样图</el-button>
         </el-form-item>
         <el-form-item class="alert-action-item">
           <div class="alert-action-row">
-            <el-button type="primary" :icon="VideoPlay" :loading="detecting" :disabled="!modelId || !file || !imageSettings?.ready" @click="detect">开始检测</el-button>
-            <el-checkbox v-model="alertEnabled" :disabled="detecting" style="margin-left: 12px">启用告警</el-checkbox>
+            <el-button type="primary" :icon="VideoPlay" :loading="detecting" :disabled="sampleLoading || !modelId || !file || !imageSettings?.ready" @click="detect">开始检测</el-button>
+            <el-checkbox v-model="alertEnabled" :disabled="detecting || (isSample && !!file)" style="margin-left: 12px">启用告警</el-checkbox>
             <el-alert
-              v-if="alertEnabled && allModels.length && filteredModels.length"
+              v-if="isSample && file" type="info" :closable="false" class="alert-tip-inline"
+              title="工坊样图测试不写入告警" />
+            <el-alert
+              v-else-if="alertEnabled && allModels.length && filteredModels.length"
               type="info"
               :closable="false"
               show-icon
@@ -123,13 +130,17 @@
         title="当前分类下没有 OmDet。请将「模型分类」清空或选「开放词汇检测」，并在检测模型框中搜索 omdet。"
       />
       <el-alert
-        v-if="!allModels.length"
+        v-if="modelsFailed" type="error" :closable="false" title="模型列表加载失败">
+        <el-button link type="primary" @click="loadModels">重新加载</el-button>
+      </el-alert>
+      <el-alert
+        v-else-if="!modelsLoading && !allModels.length"
         type="warning"
         :closable="false"
         title="暂无可用模型：请先到「模型管理」上传或拉取权重，并保持启用状态。"
       />
       <el-alert
-        v-else-if="alertEnabled && !filteredModels.length"
+        v-else-if="!modelsLoading && alertEnabled && !filteredModels.length"
         type="warning"
         :closable="false"
         title="启用告警后无可用模型：请选用 YOLO / RF-DETR / transformers 目标检测权重。"
@@ -383,6 +394,11 @@ import html2canvas from 'html2canvas'
 import { syncContainCanvas, canvasOffsetToImageXY } from '../../../utils/containCanvas'
 
 const allModels = ref([])
+const modelsLoading = ref(true)
+const modelsFailed = ref(false)
+const examples = ref({})
+const sampleLoading = ref(false)
+const isSample = ref(false)
 const imageSettings = ref(null)
 const modelId = ref(null)
 const category = ref('')
@@ -676,9 +692,17 @@ const onImgLoad = () => syncCanvas()
 const onResize = () => syncCanvas()
 
 const loadModels = async () => {
-  const res = await modelApi.options({ task: 'object-detection' })
-  allModels.value = (res.data || []).filter((m) => m.filePath && m.status === '0')
-  syncModelSelection()
+  modelsLoading.value = true
+  modelsFailed.value = false
+  try {
+    const res = await modelApi.options({ task: 'object-detection' })
+    allModels.value = (res.data || []).filter((m) => m.filePath && m.status === '0')
+    syncModelSelection()
+  } catch {
+    modelsFailed.value = true
+  } finally {
+    modelsLoading.value = false
+  }
 }
 
 const clearResult = () => {
@@ -696,6 +720,8 @@ const onPick = (uploadFile) => {
     ElMessage.error('请选择图片文件')
     return
   }
+  clearResult()
+  isSample.value = false
   file.value = raw
   if (previewSrc.value) URL.revokeObjectURL(previewSrc.value)
   previewSrc.value = URL.createObjectURL(raw)
@@ -703,8 +729,25 @@ const onPick = (uploadFile) => {
   // 读取图片尺寸/大小
   imageInfo.value = { size: raw.size, width: 0, height: 0 }
   const im = new Image()
-  im.onload = () => { imageInfo.value = { size: raw.size, width: im.naturalWidth, height: im.naturalHeight } }
+  im.onload = () => { if (file.value === raw) imageInfo.value = { size: raw.size, width: im.naturalWidth, height: im.naturalHeight } }
   im.src = previewSrc.value
+}
+
+async function loadSample() {
+  const id = modelId.value
+  const previous = file.value
+  sampleLoading.value = true
+  try {
+    const blob = await modelApi.exampleImage(id, 'sample')
+    if (modelId.value !== id || previous !== file.value || !previewActive) return
+    onPick({ raw: new File([blob], '工坊样图.jpg', { type: blob.type }) })
+    isSample.value = true
+    alertEnabled.value = false
+  } catch {
+    // Request errors are displayed by the API interceptor.
+  } finally {
+    sampleLoading.value = false
+  }
 }
 
 const detect = async () => {
@@ -736,7 +779,7 @@ const detect = async () => {
     report.value = null
     activeIndex.value = -1
     activeClassName.value = ''
-    if (alertEnabled.value && res.data?.detections?.length) {
+    if (!isSample.value && alertEnabled.value && res.data?.detections?.length) {
       try {
         const ar = await alertApi.evaluate({
           detections: res.data.detections,
@@ -837,6 +880,7 @@ const clearAll = () => {
   if (progTimer) { clearInterval(progTimer); progTimer = null }
   if (previewSrc.value) URL.revokeObjectURL(previewSrc.value)
   file.value = null
+  isSample.value = false
   previewSrc.value = ''
   result.value = null
   imageInfo.value = null
@@ -852,17 +896,22 @@ const downloadResult = () => {
   a.click()
 }
 
-onMounted(async () => {
-  await loadModels()
+let previewActive = false
+onMounted(() => {
+  previewActive = true
+  loadModels()
+  modelApi.examples().then(res => { examples.value = res.data || {} }).catch(() => {})
   window.addEventListener('resize', onResize)
 })
 onBeforeUnmount(() => {
+  previewActive = false
   window.removeEventListener('resize', onResize)
   if (previewSrc.value) URL.revokeObjectURL(previewSrc.value)
 })
 </script>
 
 <style scoped>
+.sample-btn { margin-left: 8px; }
 /* ===== 设计令牌（深蓝公文 + 纸张）===== */
 .panel {
   --ink: #1a2433;

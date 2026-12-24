@@ -26,7 +26,7 @@
             v-for="s in modes"
             :key="s.key"
             :aria-pressed="mode === s.key"
-            :disabled="running"
+            :disabled="running || loadingSample"
             @click="switchMode(s.key)"
           >
             <el-icon><component :is="s.icon" /></el-icon>{{ s.label }}
@@ -34,7 +34,7 @@
         </div>
         <div class="picker">
           <template v-if="fileMode">
-            <el-button :icon="Upload" :disabled="running" @click="picker.click()">{{
+            <el-button :icon="Upload" :disabled="running || loadingSample" @click="picker.click()">{{
               mode === 'image' ? '选择图片' : '选择视频'
             }}</el-button>
             <input
@@ -80,6 +80,8 @@
             <el-option v-for="f in [1, 2, 5, 10, 15]" :key="f" :label="f + ' 帧/秒'" :value="f" />
           </el-select>
         </div>
+        <ValidationPicker v-if="visible && mode === 'image' && dag.projectId && user.hasPerm('ai:training:query') && user.hasPerm('ai:pipeline:query')"
+          :key="dag.projectId" :dag="dag" :disabled="running || loading" @pick="useFile" @busy="loadingSample = $event" />
         <div class="preview-panel">
           <div class="preview-header">
             <span>{{ result ? '识别画面' : '画面预览' }}</span>
@@ -230,6 +232,7 @@
 
 <script setup>
 import GeometryResult from './GeometryResult.vue'
+import ValidationPicker from './ValidationPicker.vue'
 import ReviewResult from './ReviewResult.vue'
 import { computed, ref, onBeforeUnmount } from 'vue'
 import {
@@ -306,9 +309,10 @@ const problem = computed(() => {
     return dag.value.projectId ? '项目中暂无可使用的模型版本' : '没有可用本地权重，请检查模型配置和权限'
   return ''
 })
+const loadingSample = ref(false)
 const canStart = computed(
   () =>
-    !loading.value &&
+    !loading.value && !loadingSample.value &&
     Object.keys(meta.value).length &&
     !problem.value &&
     node.value &&
@@ -435,7 +439,9 @@ async function switchMode(value) {
 function pick(event) {
   const item = event.target.files[0]
   event.target.value = ''
-  if (!item) return
+  if (item) useFile(item)
+}
+function useFile(item) {
   clearSource()
   reset()
   if (mode.value === 'image' && item.size > 12 * 1024 * 1024) {
@@ -461,7 +467,7 @@ function mediaError() {
 function changeNode(id) {
   if (id === node.value) return
   node.value = id
-  const repeat = !running.value && result.value && mode.value === 'image'
+  const repeat = !running.value && !loadingSample.value && result.value && mode.value === 'image'
   result.value = null
   if (!running.value) reset()
   if (repeat) start()

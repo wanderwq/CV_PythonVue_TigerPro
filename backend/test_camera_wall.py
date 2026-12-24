@@ -116,3 +116,27 @@ def test_live_and_release(api, monkeypatch):
     hub._idle_timer.cancel()
     hub.stop()
     stream._hubs.pop(hub.key)
+
+
+def test_rtsp_credentials_never_round_trip(api):
+    client, _ = api
+    url = "/api/camera"
+    source = "rtsp://operator:private@office:554/stream?token=temporary"
+    data = dict(name="example", sourceType="rtsp", source=source)
+    result = client.post(url, json=data)
+    assert result.status_code == 200
+    row = result.json["data"]
+    assert row["source"] == "" and row["sourceConfigured"] and row["sourceReady"]
+    endpoint = f"{url}/{row['id']}"
+    for response in (result, client.get(url), client.get(endpoint)):
+        assert b"private" not in response.data and b"temporary" not in response.data
+    row["name"] = "updated"
+    assert client.put(endpoint, json=row).status_code == 200
+    assert db.session.get(Camera, row["id"]).source == source
+    row["source"] = "rtsp://replacement"
+    response = client.put(endpoint, json=row)
+    assert response.json["data"]["source"] == ""
+    assert db.session.get(Camera, row["id"]).source == row["source"]
+    row["source"] = ""
+    assert client.post(url, json=row).status_code == 400
+    assert client.put(url + "/2", json=row).status_code == 400
