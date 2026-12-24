@@ -95,7 +95,7 @@ def run(dag):
 
 
 def test_inventory():
-    assert Counter(m["section"] for m in CATALOG.values()) == {"输入": 2, "推理": 13, "后处理": 62, "输出": 6}
+    assert Counter(m["section"] for m in CATALOG.values()) == {"输入": 2, "推理": 13, "后处理": 64, "输出": 6}
     assert set(CATALOG) <= set(NODE_TYPES)
     assert len(set(v["label"] for v in CATALOG.values())) == len(CATALOG)
 

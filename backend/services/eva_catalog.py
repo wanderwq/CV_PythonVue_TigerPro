@@ -356,6 +356,19 @@ add("logic.relative_size", "目标相对尺寸判断", "以目标中心处标定
     sizeLabels=text("按比例判断的类别或编号", "超大煤块,煤块候选,big_coal"),
     exemptLabels=text("不受比例限制的类别或编号", "外来物,foreign object"),
     margin=number("临界复核范围（±百分点）", 0, 0, 20, 0.1), preview=preview)
+add(
+    "logic.nested_review", "嵌套检测框复核", "大框包含更高分的小框时标记大框。可分别连接全部、常规和待复核目标。",
+    areaRatio=number("大框 / 小框最小面积倍数", 2, 1, 100, 0.1),
+    containment=number("小框最小覆盖率", 0.8, 0.01, 1),
+    scoreGap=number("小框最低分数优势", 0),
+    sameClass=switch("仅比较同类目标", True), preview=preview,
+)
+add(
+    "logic.confidence_bands", "分级置信度判断", "按分数分为高、中、低三档。缺少有效分数或上游标记的嵌套框优先进入复核。",
+    high=number("高分下限（含）", 0.9),
+    medium=number("中分下限（含）", 0.5),
+    preview=preview,
+)
 group = "特定用途"
 add("logic.license_side", "驾驶证正反面识别", "按 OCR 文字判断正面或副页")
 add("logic.license_fields", "驾驶证字段解析", "从 OCR 文字中提取驾驶证字段")

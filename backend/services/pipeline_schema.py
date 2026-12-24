@@ -6,6 +6,7 @@ import time
 import uuid
 from typing import Any
 
+from services import eva_review
 from services.eva_catalog import CATALOG, MODELS, config_for
 from services.pipeline_graph import PLUGINS, check_graph
 
@@ -121,6 +122,8 @@ for _name, _meta in CATALOG.items():
         _name, dict(requiredConfig=[], phase=1, color="#2384ef", portsIn=["frame"], portsOut=["frame"])
     )
     _node.update(_meta)
+    if _name in eva_review.PORTS:
+        _node.update(portsOut=list(eva_review.PORTS[_name]), branchLabels=eva_review.PORTS[_name])
     if _name == "source.image":
         _node["portsIn"] = []
     if _name.startswith("sink."):
@@ -383,6 +386,7 @@ def validate_dag(dag: dict, *, phase0_only: bool | None = None, phase: int | Non
     return {
         "nodes": by_id,
         "edges": edges,
+        "reviewRoutes": eva_review.routes(dag.get("edges") or [], edges, by_id),
         "outAdj": out_adj,
         "order": order,
         "parents": parents,

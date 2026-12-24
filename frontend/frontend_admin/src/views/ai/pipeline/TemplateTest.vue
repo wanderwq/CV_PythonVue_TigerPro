@@ -183,6 +183,7 @@
           </div>
         </div>
         <GeometryResult :stats="stats(node)" />
+        <ReviewResult :stats="stats(node)" />
         <section v-for="n in conditions" :key="n.id" class="condition-check">
           <strong>{{ label(n.id) }} · 模拟判断</strong>
           <div v-if="mode === 'image' && n.type !== 'logic.classes'">{{ result?.candidateView ? "画面仅展示候选框，未触发。" : "" }}单图只能检查位置，请用视频或摄像头验证时序。</div>
@@ -229,6 +230,7 @@
 
 <script setup>
 import GeometryResult from './GeometryResult.vue'
+import ReviewResult from './ReviewResult.vue'
 import { computed, ref, onBeforeUnmount } from 'vue'
 import {
   Picture,
@@ -317,7 +319,11 @@ const canStart = computed(
 )
 const label = (id) => {
   const n = dag.value.nodes.find((n) => n.id === id)
-  return n ? (meta.value[n.type]?.label || n.type) + ' · ' + id : ''
+  if (!n) return ''
+  const input = dag.value.edges?.find(e => e.target === id && e.sourceHandle?.startsWith('out-'))
+  const source = input && dag.value.nodes.find(s => s.id === input.source)
+  const branch = source && meta.value[source.type]?.branchLabels?.[input.sourceHandle.slice(4)]
+  return [meta.value[n.type]?.label || n.type, branch, id].filter(Boolean).join(' · ')
 }
 const conditions = computed(() => dag.value.nodes.filter(n =>
   ['logic.zone_enter', 'logic.zone_dwell', 'logic.classes'].includes(n.type)))
@@ -340,6 +346,7 @@ async function open(graph, title, version) {
   cameras.value = []
   const nodes = dag.value.nodes
   node.value =
+    nodes.find((n) => n.type === 'logic.confidence_bands')?.id ||
     nodes.find((n) => n.type === 'output.image')?.id ||
     nodes.find((n) => n.type === 'logic.result')?.id ||
     nodes.find((n) => n.type === 'sink.overlay')?.id ||

@@ -13,13 +13,17 @@ import { useUserStore } from '/src/store/user'
 
 const preview = createApp(TemplateTest).use(createPinia()).use(ElementPlus).mount('#app')
 useUserStore().perms = ['ai:model:list', 'camera:list', 'camera:query']
+const grading = location.search === '?grading'
 preview.open({
   nodes: [
     { id: 'source', type: 'source.image' },
     { id: 'detect', type: 'detect.yolo' },
+    ...(grading ? [{ id: 'grade', type: 'logic.confidence_bands' }] : []),
     { id: 'output', type: 'output.image' },
   ],
-  edges: [['source', 'detect'], ['detect', 'output']],
+  edges: grading
+    ? [['source', 'detect'], ['detect', 'grade'], { source: 'grade', sourceHandle: 'out-high', target: 'output', targetHandle: 'in-frame' }]
+    : [['source', 'detect'], ['detect', 'output']],
 }, '预览测试', '草稿')
 </script>
 </body>

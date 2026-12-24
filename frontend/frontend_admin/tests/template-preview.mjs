@@ -27,6 +27,7 @@ test('单图推理仅补测最后选择的节点，停止时静默，服务错�
         rows: [
           { type: 'source.image', label: '输入' },
           { type: 'detect.yolo', label: '检测', model: true },
+          { type: 'logic.confidence_bands', label: '分级判断', branchLabels: { high: '高分' } },
           { type: 'output.image', label: '输出' },
         ],
       })
@@ -75,5 +76,20 @@ test('单图推理仅补测最后选择的节点，停止时静默，服务错�
   await failed.fulfill({ status: 400, json: { message: '模型不可用' } })
   await state('测试失败')
   await page.locator('.el-alert', { hasText: '模型不可用' }).waitFor()
+  await page.goto(server.resolvedUrls.local[0] + 'tests/template-preview.html?grading')
+  await page.locator('.setting', { hasText: '临时模型' }).locator('.el-select').click()
+  await page.getByRole('option', { name: /示例模型/ }).click()
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'graded.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64'),
+  })
+  const grade = await nextFrame(() => button('开始测试').click())
+  assert.match(grade.request().postData(), /name="node"\r\n\r\ngrade\r\n/)
+  const review = {
+    counts: { review: 1, high: 0, medium: 0, low: 0 },
+    rows: [{ index: 1, route: 'review', score: 0.93, label: '目标', reason: '嵌套复核优先' }],
+  }
+  await reply(grade, { ...success, nodes: { grade: { ready: true, count: 1, review } } })
+  await page.locator('.review-summary', { hasText: '嵌套复核优先' }).waitFor()
+  await page.locator('.nodes button', { hasText: '输出 · 高分 · output' }).waitFor()
   assert.deepEqual(errors, [])
 })

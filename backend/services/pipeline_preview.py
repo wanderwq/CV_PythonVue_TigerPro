@@ -16,7 +16,7 @@ from werkzeug.exceptions import Conflict, Forbidden, NotFound, TooManyRequests
 from extensions import db
 from models.camera import Camera
 from security import current_user, has_perm
-from services import eva_geometry, pipeline_runtime as rt
+from services import eva_geometry, eva_review, pipeline_runtime as rt
 from services.camera_stream import ensure_shared_hub
 from services.eva_catalog import REMOTE
 from services.pipeline_schema import parse_dag_json, validate_dag
@@ -161,7 +161,9 @@ class Preview:
             if kind in {"logic.alert", "logic.vlm_gate", "sink.webhook", "sink.mqtt", "sink.db"}:
                 graph.metrics[nid]["skipped"] = "测试不执行告警、云端复核和外发"
         jpg = packet.image or (packet.crops[0][0] if packet.crops else None)
-        rendered = eva_geometry.preview(norm["nodes"][key]["type"], packet, img)
+        kind = norm["nodes"][key]["type"]
+        renderer = eva_review if kind in eva_review.PORTS else eva_geometry
+        rendered = renderer.preview(kind, packet, img)
         if rendered is not None:
             jpg = cv2.imencode(".jpg", rendered)[1].tobytes()
         if not jpg:

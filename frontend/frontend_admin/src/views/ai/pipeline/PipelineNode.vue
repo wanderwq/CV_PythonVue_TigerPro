@@ -1,8 +1,14 @@
 <script setup>
 import { computed } from 'vue'
-import { Handle, Position } from '@vue-flow/core'
+import { Handle, Position, useVueFlow } from '@vue-flow/core'
 import { Grid, VideoCamera, Cpu, Connection } from '@element-plus/icons-vue'
-const props = defineProps({ data: Object, selected: Boolean })
+const props = defineProps({ id: String, data: Object, selected: Boolean })
+const { edges, findNode } = useVueFlow()
+const branch = computed(() => {
+  if (kind.value !== 'output.image') return ''
+  const input = edges.value.find(e => e.target === props.id && e.sourceHandle?.startsWith('out-'))
+  return input && findNode(input.source)?.data.branchLabels?.[input.sourceHandle.slice(4)]
+})
 const kind = computed(() => props.data.nodeType)
 const subtitle = computed(() => props.data.section || '后处理')
 const colors = { frame: '#8894ec', event: '#ffb042', result: '#9cce42', image: '#e15daa', encoded: '#f58943' }
@@ -27,6 +33,8 @@ const state = computed(() => {
   if (kind.value === 'logic.rotate') return c.angle + '°'
   if (kind.value === 'logic.orient') return c.target
   if (kind.value === 'logic.relative_size') return c.policy + ' · ' + c.percent + '%'
+  if (kind.value === 'logic.nested_review') return '≥ ' + c.areaRatio + ' 倍'
+  if (kind.value === 'logic.confidence_bands') return c.medium + ' / ' + c.high
   if (hasRegion.value) return props.data.config.region?.length ? '已绘制 ROI' : '未绘制 ROI'
   if (props.data.remote) return props.data.config.service ? '服务已选' : '待接入'
   return ''
@@ -37,7 +45,7 @@ function portStyle(type, i, n) {
 }
 </script>
 <template>
-  <div class="eva-node" :class="{ selected }">
+  <div class="eva-node" :class="{ selected, branched: data.branchLabels }">
     <Handle
       v-for="(port, i) in data.portsIn"
       :key="'i' + port"
@@ -48,7 +56,7 @@ function portStyle(type, i, n) {
       :title="port"
     />
     <div class="line">
-      <b>{{ data.label }}</b> <span v-if="data.model" class="badge">模型节点</span
+      <b>{{ data.label }}<template v-if="branch"> · {{ branch }}</template></b> <span v-if="data.model" class="badge">模型节点</span
       ><span v-else-if="hasRegion" class="badge roi">ROI 节点</span>
     </div>
     <small>{{ data.count ? '共 ' + data.count + ' 个可配置参数' : '无需配置' }}</small>
@@ -59,6 +67,10 @@ function portStyle(type, i, n) {
       {{ subtitle }} <el-icon><Grid /></el-icon>{{ data.group || '平台扩展' }}
       <span v-if="state" class="state" :class="{ ok: state.startsWith('已') }">{{ state }}</span>
     </div>
+    <template v-if="data.branchLabels">
+      <span v-for="(port, i) in data.portsOut" :key="port" class="branch-pin"
+        :style="{ top: portStyle(port, i, data.portsOut.length).top }">{{ data.branchLabels[port] }}</span>
+    </template>
     <Handle
       v-for="(port, i) in ports(data.portsOut)"
       :key="'o' + port"
@@ -66,7 +78,7 @@ function portStyle(type, i, n) {
       type="source"
       :position="Position.Right"
       :style="portStyle(port, i, ports(data.portsOut).length)"
-      :title="port"
+      :title="data.branchLabels?.[port] || port"
     />
   </div>
 </template>
@@ -80,6 +92,19 @@ function portStyle(type, i, n) {
   border: 1px solid #bbcee3;
   color: #172e48;
   box-shadow: 0 3px 7px #1e42691f;
+}
+.eva-node.branched {
+  padding-right: 46px;
+  min-height: 144px;
+}
+.branched .bottom { flex-wrap: wrap; }
+.branch-pin {
+  position: absolute;
+  right: 10px;
+  transform: translateY(-50%);
+  font-size: 12px;
+  color: #315982;
+  pointer-events: none;
 }
 .eva-node.selected {
   outline: 2px solid #187dff;

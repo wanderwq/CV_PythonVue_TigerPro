@@ -330,6 +330,12 @@
             <p v-else-if="['logic.rotate', 'logic.orient'].includes(selectedNodeType)" class="geometry-help">
               {{ describe(metaOf(selectedNodeType)) }}
             </p>
+            <p v-else-if="metaOf(selectedNodeType).branchLabels" class="geometry-help">
+              {{ describe(metaOf(selectedNodeType)) }} 从右侧「全部」连接下一步可保留所有框。分支请连接下游的 frame 端口。复核仅作标记，不创建工单。
+              <strong v-if="selectedNodeType === 'logic.confidence_bands' && editConfig.medium >= editConfig.high">
+                中分下限必须小于高分下限。
+              </strong>
+            </p>
             <ConfigFields :fields="metaOf(selectedNodeType).params" :config="editConfig" @set="setField" />
             <details :key="selectedId" v-if="Object.keys(metaOf(selectedNodeType).advanced || {}).length">
               <summary>高级配置</summary>
@@ -363,6 +369,7 @@
                   alt="节点输出"
                 />
                 <GeometryResult :stats="preview.nodes[selectedId]" />
+                <ReviewResult :stats="preview.nodes[selectedId]" />
                 <small>{{ preview.nodes[selectedId]?.ms }} ms · {{ preview.boxes.length }} 个目标</small>
                 <details>
                   <summary>查看结果与耗时</summary>
@@ -586,6 +593,7 @@ import {
 import ConfigFields from './ConfigFields.vue'
 import BeltEditor from './BeltEditor.vue'
 import GeometryResult from './GeometryResult.vue'
+import ReviewResult from './ReviewResult.vue'
 import { VueFlow, useVueFlow } from '@vue-flow/core'
 import { Background, BackgroundVariant } from '@vue-flow/background'
 
@@ -1049,6 +1057,7 @@ function makeFlowNode(id, type, config = {}, position = { x: 80, y: 160 }, extra
       label: meta.label || type,
       portsIn: meta.portsIn || [],
       portsOut: meta.portsOut || [],
+      branchLabels: meta.branchLabels,
       handles: extra.handles || defaultHandlesForMeta(meta),
     },
   }
@@ -1270,7 +1279,8 @@ function onConnect(params) {
   if (!a || !b) return
   const from = params.sourceHandle?.startsWith('out-') ? params.sourceHandle.slice(4) : a.portsOut[0]
   const to = params.targetHandle?.startsWith('in-') ? params.targetHandle.slice(3) : b.portsIn[0]
-  if (from !== to && !(from === 'result' && to === 'frame')) return ElMessage.warning('端口类型不匹配')
+  const channel = a.branchLabels?.[from] ? 'frame' : from
+  if (channel !== to && !(channel === 'result' && to === 'frame')) return ElMessage.warning('端口类型不匹配')
 
   if (
     params.source === params.target ||

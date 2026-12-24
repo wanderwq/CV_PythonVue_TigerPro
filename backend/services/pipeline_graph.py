@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from services import eva_geometry, eva_io
+from services import eva_geometry, eva_io, eva_review
 from services.eva_catalog import CATALOG, MODELS, REMOTE
 from services.eva_operations import (
     LINE_OPS,
@@ -57,6 +57,7 @@ def check_graph(nodes, edges, order):
     levels = {}
     kinds = {}
     spatial = {}
+    has_boxes = set()
     tracked = set()
     for a, b in edges:
         if a in parents[b]:
@@ -72,6 +73,12 @@ def check_graph(nodes, edges, order):
         kinds[key] = kind
         validate_params(kind, cfg)
         spatial[key] = eva_geometry.check_order(kind, cfg, upstream, kinds, spatial, MODELS)
+        if kind in eva_review.PORTS:
+            eva_review.validate(kind, cfg, upstream and all(n in has_boxes for n in upstream))
+        if kind.startswith("detect.") or (
+            kind not in ("logic.result", "output.image") and any(n in has_boxes for n in upstream)
+        ):
+            has_boxes.add(key)
         if kind in TRACK_OPS and not any(n in tracked for n in upstream):
             raise ValueError(f"{key} 需要上游目标跟踪")
         if kind == "track.bytetrack" or (kind not in MODELS and any(n in tracked for n in upstream)):
@@ -453,6 +460,18 @@ class Graph:
         packet.cropped = bool(targets) or crops == []
         return packet
 
+    def _input(self, packet, parent, key):
+        route = self.norm.get("reviewRoutes", {}).get(key, {}).get(parent)
+        if route is None or not packet.ready:
+            return packet
+        field = eva_review.FIELDS[self.norm["nodes"][parent]["type"]]
+        # Never forward an unfiltered report, image, or event via a subset port.
+        return Packet(
+            boxes=[b for b in packet.boxes if b[field]["route"] == route],
+            frame=packet.frame,
+            belt=packet.belt,
+        )
+
     def tick(self, jpeg, img, now, detect, callback, debug=False):
         result = {}
         metrics = {}
@@ -461,7 +480,7 @@ class Graph:
             for key in level:
                 node = self.norm["nodes"][key]
                 kind, cfg = node["type"], node["config"]
-                parts = [result[k] for k in self.norm["parents"][key]]
+                parts = [self._input(result[k], k, key) for k in self.norm["parents"][key]]
                 p = merged(parts) if parts else Packet()
                 if kind not in ("logic.result", "output.image", "sink.http", "sink.zmq"):
                     p.boxes = [b for b in p.boxes if b.get("change") != "disappear"]
@@ -501,6 +520,8 @@ class Graph:
                         eva_io.output(kind, cfg, p, picture, state, now, self.regions, debug)
                     elif kind in eva_geometry.KINDS:
                         p = eva_geometry.apply(kind, cfg, p, picture, info)
+                    elif kind in eva_review.PORTS:
+                        p = eva_review.apply(kind, cfg, p, info)
                     elif kind in PLUGINS:
                         p = postprocess(kind, cfg, p, picture, state, info)
                     elif (

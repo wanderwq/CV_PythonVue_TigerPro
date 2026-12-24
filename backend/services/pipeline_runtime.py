@@ -913,13 +913,15 @@ def _tick(sess, jpeg, img, now, detect, debug=False):
             graph.metrics[key]["skipped"] = "预览不连接外部设备"
     if not debug and now - getattr(sess, "_preview_time", 0) >= 0.5:
         sess._preview_time = now
-        from services import eva_geometry
+        from services import eva_geometry, eva_review
 
         previews = {}
         for key, packet in graph.outputs.items():
             if packet.ready and norm["nodes"][key]["config"].get("preview") and len(previews) < 12:
                 canvas = packet.frame if packet.frame is not None else img
-                rendered = eva_geometry.preview(norm["nodes"][key]["type"], packet, img)
+                kind = norm["nodes"][key]["type"]
+                renderer = eva_review if kind in eva_review.PORTS else eva_geometry
+                rendered = renderer.preview(kind, packet, img)
                 previews[key] = eva_io.encoded(rendered if rendered is not None else eva_io.paint(canvas, packet.boxes))
         sess.previews = previews
     sess.stats["nodes"] = graph.metrics
