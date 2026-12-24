@@ -1,7 +1,7 @@
 <template>
   <div class="annotate-root">
     <div class="annotate-toolbar">
-      <el-select v-if="!locked" v-model="datasetId" placeholder="选择数据集" style="width: 240px" @change="onDatasetChange">
+      <el-select v-if="!locked" v-model="datasetId" :disabled="dirty" placeholder="选择数据集" style="width: 240px" @change="onDatasetChange">
         <el-option
           v-for="d in datasetOptions"
           :key="d.id"
@@ -17,18 +17,33 @@
       </el-select>
       <el-button :icon="ArrowLeft" :disabled="!canPrev" @click="prevSample">上一张</el-button>
       <el-button :icon="ArrowRight" :disabled="!canNext" @click="nextSample">下一张</el-button>
-      <el-button type="primary" :disabled="!img" :loading="saving" @click="saveLabels">保存标注</el-button>
+      <el-button type="primary" :disabled="!img || !currentStem" :loading="saving" @click="saveLabels">保存标注</el-button>
       <el-button type="danger" plain :disabled="!selectedIdx && selectedIdx !== 0" @click="deleteSelected">删除框</el-button>
       <el-button plain :disabled="!currentStem" @click="clearLabels">清空本图</el-button>
     </div>
 
+    <div v-if="allSamples.length" class="review-bar">
+      <el-radio-group v-model="reviewFilter" :disabled="dirty || reviewSaving" @change="gotoSample(0)">
+        <el-radio-button value="all">全部 {{ groupSamples.length }}</el-radio-button>
+        <el-radio-button value="pending">只看存疑 {{ reviewCounts.pending }}</el-radio-button>
+        <el-radio-button value="priority">优先确认 {{ reviewCounts.priority }}</el-radio-button>
+        <el-radio-button value="done">已复核 {{ reviewCounts.done }}</el-radio-button>
+      </el-radio-group>
+      <el-button :disabled="dirty || !img || !currentSample" @click="editReview">
+        {{ currentReview ? '处理复核' : '标记存疑' }}
+      </el-button>
+      <span>复核状态独立保存，不改框、不改变训练划分</span>
+    </div>
     <el-empty v-if="!datasetId" description="请先选择数据集（建议格式 yolo_flat，并配置类别）" />
+    <el-empty v-else-if="allSamples.length && !samples.length" description="当前分组没有符合筛选条件的图片">
+      <el-button @click="resetFilters">查看全部图片</el-button>
+    </el-empty>
     <el-empty v-else-if="!samples.length" description="暂无图片，请先在「数据集管理」中视频抽帧或上传图片" />
 
     <div v-else class="annotate-main">
       <div class="sample-list" ref="listRef">
         <div class="list-title">
-          <el-select v-if="splits.length" v-model="split" :disabled="locked && dirty" placeholder="全部分组" size="small" @change="gotoSample(0)">
+          <el-select v-if="splits.length" v-model="split" :disabled="dirty" placeholder="全部分组" size="small" @change="gotoSample(0)">
             <el-option label="全部分组" value="" />
             <el-option v-for="item in splits" :key="item.id" :label="item.label" :value="item.id" />
           </el-select>
@@ -47,22 +62,51 @@
           :class="{ active: offset + idx === currentIdx, done: s.annotated }"
           @click="gotoSample(offset + idx)"
         >
-          <span class="si-name">{{ s.name }}</span>
+          <el-tag v-if="s.review" size="small" :type="reviewColor(s.review)">{{ reviewLabel(s.review) }}</el-tag>
+          <span class="si-name" :title="s.name">{{ s.name }}</span>
           <el-tag size="small" :type="s.annotated ? 'success' : 'info'">{{ s.boxCount || 0 }}</el-tag>
         </div>
       </div>
 
-      <div class="canvas-wrap" ref="wrapRef">
-        <canvas v-show="img"
-          ref="canvasRef"
-          @mousedown="onMouseDown"
-          @mousemove="onMouseMove"
-          @mouseup="onMouseUp"
-          @mouseleave="onMouseUp"
-        />
-        <div class="canvas-hint">拖拽绘制框 · 点击选中 · Del 删除 · ←/→ 切换 · Ctrl+S 保存</div>
+      <div class="image-panel">
+        <div v-if="currentReview" class="review-detail" :class="{ resolved: currentReview.resolved }">
+          <el-tag :type="reviewColor(currentReview)">{{ reviewLabel(currentReview) }}</el-tag>
+          <strong>{{ currentSample.name }}</strong>
+          <div>{{ currentReview.reason }}</div>
+          <div v-if="currentReview.suggestion">建议 · {{ currentReview.suggestion }}</div>
+          <div v-if="currentReview.note">复核意见 · {{ currentReview.note }}</div>
+        </div>
+        <div class="canvas-wrap" ref="wrapRef">
+          <canvas v-show="img"
+            ref="canvasRef"
+            @mousedown="onMouseDown"
+            @mousemove="onMouseMove"
+            @mouseup="onMouseUp"
+            @mouseleave="onMouseUp"
+          />
+          <div class="canvas-hint">拖拽绘制框 · 点击选中 · Del 删除 · ←/→ 切换 · Ctrl+S 保存</div>
+        </div>
       </div>
     </div>
+    <el-dialog v-model="reviewOpen" title="图片复核" width="520px" append-to-body
+      :close-on-click-modal="false" :show-close="!reviewSaving" :close-on-press-escape="!reviewSaving">
+      <strong>{{ currentSample?.name }}</strong>
+      <el-form label-position="top">
+        <el-form-item label="存疑原因" required>
+          <el-input v-model="reviewForm.reason" type="textarea" :rows="3" maxlength="500" show-word-limit />
+        </el-form-item>
+        <el-form-item v-if="reviewForm.suggestion" label="原处理建议">{{ reviewForm.suggestion }}</el-form-item>
+        <el-form-item label="复核意见">
+          <el-input v-model="reviewForm.note" type="textarea" maxlength="500" show-word-limit />
+        </el-form-item>
+        <el-checkbox v-model="reviewForm.priority">优先确认</el-checkbox>
+        <el-checkbox v-if="currentReview" v-model="reviewForm.resolved">已复核</el-checkbox>
+      </el-form>
+      <template #footer>
+        <el-button :disabled="reviewSaving" @click="reviewOpen = false">取消</el-button>
+        <el-button type="primary" :loading="reviewSaving" :disabled="!reviewForm.reason.trim()" @click="submitReview">保存复核</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -91,7 +135,23 @@ const splits = computed(() => Object.entries({ train: '训练集', val: '验证�
   .map(([id, label]) => ({ id, label, count: allSamples.value.filter(s => s.split === id).length }))
   .filter(item => item.count)
   .map(item => ({ ...item, label: item.label + '（' + item.count + '）' })))
-const samples = computed(() => split.value ? allSamples.value.filter(s => s.split === split.value) : allSamples.value)
+const groupSamples = computed(() => split.value ? allSamples.value.filter(s => s.split === split.value) : allSamples.value)
+const reviewFilter = ref('all')
+const reviewOpen = ref(false)
+const reviewSaving = ref(false)
+const reviewForm = ref({ reason: '' })
+const reviewLabel = r => r.resolved ? '已复核' : r.priority ? '优先' : '存疑'
+const reviewColor = r => r.resolved ? 'success' : r.priority ? 'danger' : 'warning'
+const reviewGroups = computed(() => {
+  const pending = groupSamples.value.filter(s => s.review && !s.review.resolved)
+  return {
+    all: groupSamples.value, pending,
+    priority: pending.filter(s => s.review.priority),
+    done: groupSamples.value.filter(s => s.review?.resolved),
+  }
+})
+const reviewCounts = computed(() => Object.fromEntries(Object.entries(reviewGroups.value).map(([k, v]) => [k, v.length])))
+const samples = computed(() => reviewGroups.value[reviewFilter.value])
 const stats = ref({ total: 0, annotated: 0, unannotated: 0 })
 const currentIdx = ref(0)
 const offset = computed(() => Math.floor(currentIdx.value / pageSize) * pageSize)
@@ -113,9 +173,42 @@ const dragStart = ref(null)
 const draftBox = ref(null)
 
 const currentSample = computed(() => samples.value[currentIdx.value] || null)
+const currentReview = computed(() => currentSample.value?.review)
 const currentStem = computed(() => currentSample.value?.stem || '')
 const canPrev = computed(() => currentIdx.value > 0)
 const canNext = computed(() => currentIdx.value < samples.value.length - 1)
+
+function resetFilters() {
+  split.value = ''
+  reviewFilter.value = 'all'
+  gotoSample(0)
+}
+
+function editReview() {
+  reviewForm.value = {
+    reason: '', suggestion: '', note: '', resolved: false, priority: false, version: 0,
+    ...currentReview.value,
+  }
+  reviewOpen.value = true
+}
+
+async function submitReview() {
+  const sample = currentSample.value
+  if (!sample || dirty.value || reviewSaving.value) return
+  reviewSaving.value = true
+  try {
+    const res = await trainingApi.saveAnnotationReview(datasetId.value, sample.stem, reviewForm.value)
+    if (sample !== currentSample.value) return
+    sample.review = res.data
+    reviewOpen.value = false
+    ElMessage.success('复核记录已保存')
+    if (currentSample.value !== sample) {
+      await gotoSample(Math.min(currentIdx.value, samples.value.length - 1))
+    }
+  } finally {
+    reviewSaving.value = false
+  }
+}
 
 async function loadDatasets() {
   const res = await trainingApi.listDatasets({ pageNum: 1, pageSize: 100 })
@@ -129,7 +222,8 @@ async function loadSamples() {
   if (id !== datasetId.value) return
   classNames.value = res.data.dataset?.classNames || []
   allSamples.value = res.data.samples || []
-  if (!samples.value.length) split.value = ''
+  if (!groupSamples.value.length) split.value = ''
+  if (!samples.value.length) reviewFilter.value = 'all'
   stats.value = res.data.stats || { total: 0, annotated: 0, unannotated: 0 }
   if (!classNames.value.length) {
     ElMessage.warning('请先在数据集中配置类别名称（如 Rocket Body、Engine Flames）')
@@ -380,8 +474,15 @@ function findSample() {
 }
 
 async function gotoSample(idx) {
-  if (props.locked && dirty.value) return ElMessage.warning('请保存当前标注后再切换图片')
-  if (!samples.value[idx]) return
+  if (dirty.value) return ElMessage.warning('请保存当前标注后再切换图片')
+  if (!samples.value[idx]) {
+    imageRequest++
+    img.value = null
+    selectedIdx.value = -1
+    revokeImgUrl()
+    currentIdx.value = 0
+    return
+  }
   currentIdx.value = idx
   await nextTick()
   listRef.value?.querySelector('.sample-item.active')?.scrollIntoView({ block: 'nearest' })
@@ -404,7 +505,7 @@ function onDatasetChange() {
 }
 
 function onKeydown(e) {
-  if (!samples.value.length || !wrapRef.value?.offsetWidth || e.target?.matches?.('input,textarea')) return
+  if (reviewOpen.value || !samples.value.length || !wrapRef.value?.offsetWidth || e.target?.matches?.('input,textarea')) return
   if (e.key === 'ArrowLeft') {
     e.preventDefault()
     prevSample()
@@ -433,6 +534,8 @@ watch(datasetId, () => {
   imageRequest++
   img.value = null
   split.value = ''
+  reviewFilter.value = 'all'
+  reviewOpen.value = false
   search.value = ''
   currentIdx.value = 0
   activeClassId.value = 0
@@ -475,9 +578,28 @@ defineExpose({ dirty, reload: loadSamples, setDatasetId: (id) => { datasetId.val
 }
 .annotate-main {
   display: grid;
-  grid-template-columns: 220px 1fr;
+  grid-template-columns: minmax(220px, 25%) minmax(0, 1fr);
   gap: 12px;
   min-height: 480px;
+}
+.review-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.review-bar > span { font-size: 12px; color: #64748b; }
+.image-panel { min-width: 0; }
+.review-detail {
+  background: #fff8eb;
+  border: 1px solid #f3d694;
+  color: #75450d;
+  border-radius: 8px;
+  padding: 10px 14px;
+  line-height: 1.65;
+  margin-bottom: 10px;
+  overflow-wrap: anywhere;
+}
+.review-detail strong { margin-left: 8px; }
+.review-detail.resolved { background: #f0fdf4; border-color: #bbf7d0; color: #166534; }
+@media (max-width: 760px) {
+  .annotate-main { grid-template-columns: minmax(0, 1fr); }
+  .annotate-main .sample-list { max-height: 220px; }
 }
 .sample-list {
   border: 1px solid #e4e9f2;

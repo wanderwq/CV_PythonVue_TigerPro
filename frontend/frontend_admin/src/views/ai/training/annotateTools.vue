@@ -1,7 +1,7 @@
 <template>
   <div class="tools-root">
     <div class="toolbar">
-      <el-select v-model="datasetId" placeholder="选择数据集" style="width: 260px" @change="onDatasetChange">
+      <el-select v-model="datasetId" :disabled="webRef?.dirty" placeholder="选择数据集" style="width: 260px" @change="onDatasetChange">
         <el-option
           v-for="d in datasetOptions"
           :key="d.id"
@@ -39,7 +39,7 @@
           :closable="false"
           class="panel-tip"
         />
-        <AnnotatePanel ref="webRef" :initial-dataset-id="datasetId" />
+        <AnnotatePanel ref="webRef" locked :initial-dataset-id="datasetId" />
       </div>
 
       <!-- X-AnyLabeling -->

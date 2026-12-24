@@ -343,6 +343,8 @@ export const trainingApi = {
       timeout: 0
     }),
   annotateSamples: (id) => request.get(`/ai/training/datasets/${id}/annotate/samples`),
+  saveAnnotationReview: (id, stem, data) =>
+    request.put(`/ai/training/datasets/${id}/annotate/reviews/${encodeURIComponent(stem)}`, data),
   annotateImage: (id, stem) =>
     request.get(`/ai/training/datasets/${id}/annotate/image/${encodeURIComponent(stem)}`, {
       responseType: 'blob',

@@ -50,6 +50,7 @@ from services.dataset_annotation import (
     get_sample_label_path,
 )
 from services.dataset_quality import analyze_dataset_quality
+from services.annotation_reviews import ReviewConflict, attach_reviews, save_review
 from services.dataset_convert import get_convert_types, run_convert
 from services import admin_jobs, model_versions
 from models.training import ModelRevision
@@ -550,12 +551,32 @@ def annotate_samples(did):
     if not raw_dir.exists():
         return jsonify(code=400, message="数据集目录不存在，请先抽帧或上传图片"), 400
     samples = list_annotation_samples(raw_dir)
+    attach_reviews(raw_dir.parent, samples)
     stats = annotation_stats(raw_dir)
     return jsonify(code=0, data={
         "dataset": ds.to_dict(),
         "samples": samples,
         "stats": stats,
     })
+
+
+@training_bp.put("/datasets/<int:did>/annotate/reviews/<stem>")
+@permission_required("ai:training:edit")
+def annotate_review(did, stem):
+    ds = TrainingDataset.query.get_or_404(did)
+    root = _dataset_dir(did)
+    if ds.format == "import" or not (root / "raw" / "images").is_dir():
+        return jsonify(code=400, message="该数据集不支持在线复核"), 400
+    try:
+        image = get_sample_image_path(root / "raw", stem)
+        review = save_review(root, stem, image, request.get_json(silent=True))
+    except FileNotFoundError:
+        return jsonify(code=404, message="图片不存在"), 404
+    except ValueError as exc:
+        return jsonify(code=400, message=str(exc)), 400
+    except ReviewConflict as exc:
+        return jsonify(code=409, message=str(exc)), 409
+    return jsonify(code=0, data=review)
 
 
 @training_bp.get("/datasets/<int:did>/annotate/image/<stem>")
