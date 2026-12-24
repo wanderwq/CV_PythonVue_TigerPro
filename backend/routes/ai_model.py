@@ -2038,7 +2038,9 @@ def detect(mid):
         else:
             from inference import detect_image
             result = detect_image(abs_path, file.read(), conf=conf, draw=draw,
-                                  model_key=m.model_key)
+                                  model_key=m.model_key,
+                                  industrial_review=(draw and not publish
+                                                     and request.form.get("industrialReview") == "1"))
     except Exception as e:  # noqa: BLE001
         return jsonify(code=500, message=f"推理失败：{e}"), 500
     if publish:
@@ -2340,6 +2342,9 @@ def _video_worker(
             from inference import detect_video
             stats = detect_video(abs_path, src_path, out_path, conf=conf,
                                  progress_cb=cb, model_key=model_key,
+                                 # Spacer video has not passed positive-sequence review.
+                                 industrial_review=(not alert_rules_payload and model_key in
+                                                    ("bm-sludge-machine", "bm-oil-level")),
                                  alert_rules=alert_rules_payload,
                                  alert_source_key=job_id)
         stats["output"] = out_name

@@ -422,3 +422,14 @@ def draw(img, rows, thickness=None):
         pen.rectangle(rect, fill=color)
         pen.text(pos, label, fill="white", font=font)
     return cv2.cvtColor(np.asarray(canvas), cv2.COLOR_RGB2BGR)
+
+
+def predict_review(detector, image, conf, iou=None):
+    """Only offline tests may request the additional localization pass."""
+    rows, info = detector.predict(image, conf, iou)
+    if (not rows and isinstance(detector, Detector)
+            and detector.key in (cascade.SLUDGE, cascade.LEVEL, cascade.SPACER)
+            and min(image.shape[:2]) >= 48 and not _uniform_frame(image)):
+        from services.industrial_review import supplement
+        rows = supplement(detector, image, float(conf), info)
+    return rows, info

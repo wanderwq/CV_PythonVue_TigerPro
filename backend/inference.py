@@ -1444,7 +1444,8 @@ def _safe_plot(result, fallback_frame=None):
         return canvas
 
 
-def detect_image(abs_path, image_bytes, conf=0.25, draw=True, model_key=None, iou=None):
+def detect_image(abs_path, image_bytes, conf=0.25, draw=True, model_key=None, iou=None,
+                 *, industrial_review=False):
     """对图片字节做检测。
 
     draw=True  返回带框 jpg(base64)；False 仅返回检测框坐标(实时场景省编码)。
@@ -1463,7 +1464,10 @@ def detect_image(abs_path, image_bytes, conf=0.25, draw=True, model_key=None, io
     from services import se5_detection
     special = se5_detection.detector(abs_path, model_key)
     if special is not None:
-        rows, info = special.predict(img, conf, iou)
+        if industrial_review:
+            rows, info = se5_detection.predict_review(special, img, conf, iou)
+        else:
+            rows, info = special.predict(img, conf, iou)
         image_b64 = None
         if draw:
             ok, buf = cv2.imencode(".jpg", se5_detection.draw(img, rows))
@@ -1557,6 +1561,7 @@ def detect_video(
     progress_cb=None,
     model_key=None,
     *,
+    industrial_review=False,
     alert_rules=None,
     alert_source_key=None,
     alert_icon_duration_sec=2.0,
@@ -1608,7 +1613,10 @@ def detect_video(
                 r = model.predict(frame, **_yolo_predict_kwargs(conf=conf, imgsz=yolo_imgsz))[0]
             media_sec = None
             if special:
-                frame_dets_for_alert, info = special.predict(frame, conf)
+                if industrial_review and review and not alert_rules:
+                    frame_dets_for_alert, info = se5_detection.predict_review(special, frame, conf)
+                else:
+                    frame_dets_for_alert, info = special.predict(frame, conf)
                 if review:
                     pts = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
                     media_sec = pts if np.isfinite(pts) and pts > 0 else frames / fps

@@ -37,6 +37,10 @@
             <el-button v-if="result?.imageBase64" link type="primary" @click="original = !original">{{ original ? '查看检测结果' : '查看原图' }}</el-button>
           </p>
           <DetectionSettings :id="model.id" ref="settings" />
+          <label v-if="industrial">
+            <el-switch v-model="review" :disabled="busy" aria-label="工业辅助定位" />
+            辅助定位（仅供复核，不告警）
+          </label>
           <label v-if="!settings?.supported">置信度阈值
             <el-input-number v-model="confidence" :min=".01" :max="1" :step=".05" :precision="2" size="small" />
           </label>
@@ -45,11 +49,12 @@
           <el-button class="run" type="primary" :loading="busy" :disabled="!file || !settings?.ready || !store.hasPerm('ai:model:query')" @click="run(false)">开始检测</el-button>
           <div v-if="result" aria-live="polite">
             <h3>本次检出 {{ result.count }} 个目标</h3>
+            <p v-if="result.se5?.review">{{ result.se5.review }}</p>
             <DetectionSummary :result="result" />
             <div class="hits">
-              <p v-for="(hit,i) in result.detections" :key="i">{{ hit.className }}　{{ (hit.confidence*100).toFixed(1) }}%</p>
+              <p v-for="(hit,i) in result.detections" :key="i">{{ hit.className }}　{{ (hit.confidence*100).toFixed(1) }}%<template v-if="hit.reviewOnly"> · {{ hit.stage }}</template></p>
             </div>
-            <el-button v-if="result.count && !demo && store.hasPerm('ai:model:edit')" :disabled="busy" @click="publish">重新检测并发布样例</el-button>
+            <el-button v-if="result.count && !demo && !result.se5?.localizer && !result.se5?.scaledReview && store.hasPerm('ai:model:edit')" :disabled="busy" @click="publish">重新检测并发布样例</el-button>
           </div>
         </template>
         <template v-else>
@@ -82,6 +87,8 @@ const emit = defineEmits(['close','published'])
 const router = useRouter()
 const store = useUserStore()
 const direct = computed(()=>target(props.model)==='image' && props.model.state==='可测试')
+const industrial = computed(() => ['bm-sludge-machine','bm-oil-level','bm-electric-spacer'].includes(props.model.modelKey))
+const review = ref(true)
 const file = ref(null)
 const picker = ref()
 const input = ref('')
@@ -172,6 +179,7 @@ async function run(publish){
   if(!file.value || busy.value) return
   const data=new FormData()
   if(!settings.value?.append(data)) return
+  if (industrial.value && review.value && !publish) data.append('industrialReview','1')
   if(!settings.value.supported) data.append('conf',confidence.value)
   data.append('file',file.value)
   if(classes.value) data.append('classes',classes.value)
