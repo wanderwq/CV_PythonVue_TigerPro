@@ -343,6 +343,7 @@ export const trainingApi = {
       timeout: 0
     }),
   annotateSamples: (id) => request.get(`/ai/training/datasets/${id}/annotate/samples`),
+  saveBeltRule: (id, data) => request.put(`/ai/training/datasets/${id}/annotate/belt-rule`, data),
   saveAnnotationReview: (id, stem, data) =>
     request.put(`/ai/training/datasets/${id}/annotate/reviews/${encodeURIComponent(stem)}`, data),
   annotateImage: (id, stem) =>

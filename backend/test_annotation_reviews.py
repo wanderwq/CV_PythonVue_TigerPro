@@ -59,3 +59,31 @@ class AnnotationReviewTest(TestCase):
             with self.subTest(body=body), self.assertRaises(ValueError):
                 self.save(body)
         self.assertIsNone(self.read())
+
+    def test_belt_rule_is_draft_local_versioned_and_does_not_relabel(self):
+        import hashlib
+        import json
+        from services.annotation_reviews import save_belt_rule
+        before = self.label.read_bytes()
+        with self.assertRaises(ValueError):
+            save_belt_rule(self.root, dict(version=0, percent=31))
+        geometry = [0, .3, .7, 1, .1, .9]
+        digest = hashlib.sha256(self.image.read_bytes()).hexdigest()
+        (self.root / ".coal-review.json").write_text(json.dumps({digest: geometry}))
+        initial = self.save(self.body)
+        samples = [dict(stem="train:part", split="train", name="训练/part.jpg")]
+        self.assertEqual(attach_reviews(self.root, samples), dict(version=0, percent=30))
+        self.assertEqual(samples[0]["belt"], geometry)
+        for value in (0, True, -10, "30", 101, None, 10.2):
+            with self.assertRaises(ValueError):
+                save_belt_rule(self.root, dict(version=0, percent=value))
+        saved = save_belt_rule(self.root, dict(version=0, percent=45))
+        self.assertEqual(saved, dict(version=1, percent=45))
+        self.assertEqual(attach_reviews(self.root, samples), saved)
+        with self.assertRaises(ReviewConflict):
+            save_belt_rule(self.root, dict(version=0, percent=15))
+        with self.assertRaises(ReviewConflict):
+            self.save(dict(initial, resolved=True, beltVersion=0))
+        done = self.save(dict(initial, resolved=True, beltVersion=1))
+        self.assertEqual(done["beltPercent"], 45)
+        self.assertEqual(self.label.read_bytes(), before)

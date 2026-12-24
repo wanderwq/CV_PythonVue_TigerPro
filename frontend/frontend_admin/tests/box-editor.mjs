@@ -130,3 +130,48 @@ test('edit and review boxes with isolated, in-memory annotation requests', async
   assert.equal(writes.length, 1)
   assert.deepEqual(errors, [])
 })
+
+test('belt reference is adjustable without saving labels or filtering foreign objects', async t => {
+  const server = await createServer({ server: { host: '127.0.0.1', port: 0 } })
+  t.after(() => server.close())
+  await server.listen()
+  const browser = await chromium.launch({ executablePath: process.env.BROWSER_PATH })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(7000)
+  const writes = []
+  const boxes = [0, 1].map(classId => ({ classId, cx: .5, cy: .5, w: .21, h: .1 }))
+  const sample = { stem: 'train:c1', name: 'c1.jpg', split: 'train', belt: [0,.3,.7,1,.1,.9],
+    review: { version: 1, reason: '核查', priority: true, resolved: false } }
+  let beltRule = { percent: 30, version: 0 }
+  await page.route(url => url.pathname.startsWith('/api/'), route => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    const reply = data => route.fulfill({ json: { code: 0, data } })
+    if (req.method() !== 'GET') writes.push([path,req.postDataJSON()])
+    if (path.endsWith('/samples')) return reply({ samples: [sample], beltRule,
+      reviewOnly: true, dataset: { classNames: ['煤块候选', '外来物'] } })
+    if (path.includes('/image/')) return route.fulfill({ contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="416" height="416"/>' })
+    if (path.includes('/labels/')) return reply({ boxes })
+    if (path.endsWith('/belt-rule')) {
+      beltRule = { version: 1, percent: req.postDataJSON().percent }
+      return reply(beltRule)
+    }
+    return route.abort()
+  })
+  await page.goto(server.resolvedUrls.local[0] + 'tests/box-editor.html')
+  await page.getByText(/35.00% · 达到参考值/).waitFor()
+  await page.getByText(/外来物 · 不限占比/).waitFor()
+  assert.equal(await page.locator('.belt-overlay line').count(), 3)
+  await page.getByRole('spinbutton').fill('40')
+  await page.getByRole('spinbutton').press('Enter')
+  await page.getByText(/35.00% · 低于参考值/).waitFor()
+  await page.getByRole('button', { name: '保存比例' }).click()
+  await page.getByText('本草稿的参考占比已保存').waitFor()
+  await page.reload()
+  await page.getByText(/35.00% · 低于参考值/).waitFor()
+  assert.equal(writes.length, 1)
+  assert.match(writes[0][0], /annotate\/belt-rule$/)
+  assert.deepEqual(writes[0][1], { percent: 40, version: 0 })
+})

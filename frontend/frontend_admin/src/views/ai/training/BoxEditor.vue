@@ -24,6 +24,7 @@
         @lostpointercapture="cancel" @contextmenu.prevent="context" @wheel.prevent="wheel">
         <div class="sheet" :style="{ left: rect.x+'px', top: rect.y+'px', width: rect.width+'px', height: rect.height+'px' }">
           <img :src="image.src" draggable="false" alt="标注原图" />
+          <slot name="overlay" />
           <div v-for="(box, i) in boxes" :key="i" :data-index="i"
             class="bbox" :class="{ selected: i === selected }" :style="boxStyle(i === selected && draft ? draft : box)">
             <span class="caption" :class="{ below: (box.cy-box.h/2)*rect.height + rect.y < 20 }">

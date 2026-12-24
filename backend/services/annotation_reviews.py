@@ -23,11 +23,46 @@ def _digest(image):
         return h.hexdigest()
 
 
+def _belt_rule(conn):
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='belt_rules'").fetchone():
+        row = conn.execute("SELECT version, percent FROM belt_rules ORDER BY version DESC LIMIT 1").fetchone()
+        if row:
+            return dict(version=row[0], percent=row[1])
+    return dict(version=0, percent=30)
+
+
+def save_belt_rule(root, body):
+    """Only an explicitly staged coal review draft has belt geometry. Never change labels."""
+    if not (root / ".coal-review.json").is_file() or not _file(root).is_file():
+        raise ValueError("当前草稿未配置皮带复核")
+    if not isinstance(body, dict) or type(body.get("version")) is not int:
+        raise ValueError("缺少规则版本")
+    percent = body.get("percent")
+    if type(percent) is not int or not 1 <= percent <= 100:
+        raise ValueError("占比必须是 1 至 100 的整数")
+    with closing(sqlite3.connect(_file(root))) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        previous = _belt_rule(conn)
+        if previous["version"] != body["version"]:
+            raise ReviewConflict("占比已由其他人修改，请刷新后再试")
+        if previous["percent"] == percent:
+            return previous
+        conn.execute("""CREATE TABLE IF NOT EXISTS belt_rules (
+            version INTEGER PRIMARY KEY, percent INTEGER NOT NULL, updated_at TEXT NOT NULL)""")
+        version = previous["version"] + 1
+        conn.execute("INSERT INTO belt_rules VALUES (?, ?, ?)",
+                     (version, percent, datetime.now(timezone.utc).isoformat()))
+        return dict(version=version, percent=percent)
+
+
 def attach_reviews(root, samples):
     path = _file(root)
     if not path.is_file():
         return
+    geometry = root / ".coal-review.json"
+    belts = json.loads(geometry.read_text(encoding="utf-8")) if geometry.is_file() else {}
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        rule = _belt_rule(conn) if belts else None
         rows = {s: (sha, data) for s, sha, data in conn.execute(
             "SELECT stem, image_sha, data FROM reviews")}
     for sample in samples:
@@ -38,6 +73,9 @@ def attach_reviews(root, samples):
         image = root / "raw" / "images" / sample["split"] / Path(sample["name"]).name
         if image.is_file() and sha == _digest(image):
             sample["review"] = json.loads(data)
+            if sha in belts:
+                sample["belt"] = belts[sha]
+    return rule
 
 
 def save_review(root, stem, image, body):
@@ -64,6 +102,11 @@ def save_review(root, stem, image, body):
         version = previous.get("version", 0)
         if version != body["version"]:
             raise ReviewConflict("复核记录已变化，请刷新后重新确认")
+        if (root / ".coal-review.json").is_file():
+            rule = _belt_rule(conn)
+            if review["resolved"] and body.get("beltVersion") != rule["version"]:
+                raise ReviewConflict("占比已变化，请刷新后按新比例复核")
+            review["beltPercent"] = rule["percent"]
         review["version"] = version + 1
         review["updatedAt"] = datetime.now(timezone.utc).isoformat()
         conn.execute("INSERT OR REPLACE INTO reviews VALUES (?, ?, ?)",

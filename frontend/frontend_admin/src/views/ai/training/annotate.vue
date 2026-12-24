@@ -26,10 +26,10 @@
         <el-radio-button value="priority">优先确认 {{ reviewCounts.priority }}</el-radio-button>
         <el-radio-button value="done">已复核 {{ reviewCounts.done }}</el-radio-button>
       </el-radio-group>
-      <el-button :disabled="dirty || !img || !currentSample" @click="editReview">
+      <el-button :disabled="dirty || !img || !currentSample || ruleChanged || ruleSaving" @click="editReview">
         {{ currentReview ? '处理复核' : '标记存疑' }}
       </el-button>
-      <span>复核状态独立保存，不改框、不改变训练划分</span>
+      <span>{{ reviewOnly ? '仅供复核，禁止自动划分和训练。正常煤流可留空框并标为已复核。' : '复核状态独立保存，不改框、不改变训练划分' }}</span>
     </div>
     <el-empty v-if="!datasetId" description="请先选择数据集（建议格式 yolo_flat，并配置类别）" />
     <el-empty v-else-if="allSamples.length && !samples.length" description="当前分组没有符合筛选条件的图片">
@@ -72,9 +72,35 @@
           <div>{{ currentReview.reason }}</div>
           <div v-if="currentReview.suggestion">建议 · {{ currentReview.suggestion }}</div>
           <div v-if="currentReview.note">复核意见 · {{ currentReview.note }}</div>
+          <div v-if="currentReview.resolved && beltRule && currentReview.beltPercent !== beltRule.percent">
+            复核时使用 {{ currentReview.beltPercent }}%，请按当前比例重新核对。
+          </div>
+        </div>
+        <div v-if="beltRule" class="belt-review">
+          <strong>超大煤块参考占比</strong>
+          <el-input-number v-model="percent" aria-label="超大煤块参考占比" :min="1" :max="100" :precision="0"
+            size="small" :disabled="ruleSaving || reviewOpen" /> %
+          <el-button size="small" type="primary" :loading="ruleSaving" :disabled="!ruleChanged || !percent || reviewOpen" @click="saveRule">保存比例</el-button>
+          <el-button v-if="ruleChanged" size="small" :disabled="ruleSaving" @click="percent = beltRule.percent">还原</el-button>
+          <el-checkbox v-model="showBelt">显示带宽参考线</el-checkbox>
+          <span>框宽 ÷ 框中心行估计带宽 · 仅本草稿，不改标注或告警</span>
+          <div class="measurements">
+            <span v-if="ruleChanged">预览未保存 · 当前 {{ beltRule.percent }}%</span>
+            <span v-for="(m,i) in measures" :key="i">
+              #{{ i+1 }} {{ m.label }}
+            </span>
+            <span v-if="!boxes.length && img">无框 · 请排查漏标</span>
+          </div>
         </div>
         <BoxEditor v-if="img" ref="editor" :image="img" :classes="classNames"
-          v-model:boxes="boxes" v-model:active-class-id="activeClassId" :disabled="saving || reviewOpen" />
+          v-model:boxes="boxes" v-model:active-class-id="activeClassId" :disabled="saving || reviewOpen">
+          <template #overlay>
+            <svg v-if="beltRule && belt && showBelt" class="belt-overlay" viewBox="0 0 1 1" preserveAspectRatio="none">
+              <line v-for="i in [1,2]" :key="i" :x1="belt[i]" :x2="belt[i+3]" :y1="belt[0]" :y2="belt[3]" />
+              <line v-for="m in crossSections" :key="m.index" :x1="m.left" :x2="m.right" :y1="m.y" :y2="m.y" stroke-dasharray="5 4" />
+            </svg>
+          </template>
+        </BoxEditor>
         <div v-else class="image-loading">{{ loadError || '正在载入图片…' }}</div>
       </div>
     </div>
@@ -105,7 +131,7 @@ import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ArrowLeft, ArrowRight } from '@element-plus/icons-vue'
 import BoxEditor from './BoxEditor.vue'
-import { nextPending } from './boxEditing'
+import { beltMeasurement, nextPending } from './boxEditing'
 import { trainingApi } from '../../../api/ai'
 
 const emit = defineEmits(['saved'])
@@ -160,6 +186,37 @@ const imgUrl = ref('')
 const currentSample = computed(() => samples.value[currentIdx.value] || null)
 const currentReview = computed(() => currentSample.value?.review)
 const currentStem = computed(() => currentSample.value?.stem || '')
+const reviewOnly = ref(false)
+const beltRule = ref(null)
+const ruleSaving = ref(false)
+const percent = ref(null)
+const showBelt = ref(true)
+const ruleChanged = computed(() => !!beltRule.value && percent.value !== beltRule.value.percent)
+const belt = computed(() => currentSample.value?.belt)
+const measures = computed(() => boxes.value.map((box, index) => {
+  const name = classNames.value[box.classId]
+  if (name === '外来物') return { label: '外来物 · 不限占比' }
+  const m = name === '煤块候选' && percent.value && beltMeasurement(box, belt.value, percent.value)
+  if (!m) return { label: '无法测量 · 请人工核对' }
+  const status = m.large ? '达到参考值' : '低于参考值'
+  return { ...m, index, y: box.cy, label: m.ratio.toFixed(2) + '% · ' + status + (m.clipped ? ' · 跨边界需复核' : '') }
+}))
+const crossSections = computed(() => measures.value.filter(m => m.y != null))
+
+async function saveRule() {
+  if (!ruleChanged.value || !percent.value || ruleSaving.value) return
+  const id = datasetId.value
+  ruleSaving.value = true
+  try {
+    const res = await trainingApi.saveBeltRule(id, { version: beltRule.value.version, percent: percent.value })
+    if (id !== datasetId.value) return
+    beltRule.value = res.data
+    percent.value = res.data.percent
+    ElMessage.success('本草稿的参考占比已保存')
+  } finally {
+    ruleSaving.value = false
+  }
+}
 const canPrev = computed(() => currentIdx.value > 0)
 const canNext = computed(() => currentIdx.value < samples.value.length - 1)
 
@@ -191,7 +248,8 @@ async function submitReview() {
   if (!sample || dirty.value || reviewSaving.value) return
   reviewSaving.value = true
   try {
-    const res = await trainingApi.saveAnnotationReview(datasetId.value, sample.stem, reviewForm.value)
+    const res = await trainingApi.saveAnnotationReview(datasetId.value, sample.stem,
+      { ...reviewForm.value, beltVersion: beltRule.value?.version })
     if (sample !== currentSample.value) return
     sample.review = res.data
     reviewOpen.value = false
@@ -215,6 +273,9 @@ async function loadSamples() {
   const res = await trainingApi.annotateSamples(id)
   if (id !== datasetId.value || dirty.value) return
   classNames.value = res.data.dataset?.classNames || []
+  reviewOnly.value = !!res.data.reviewOnly
+  beltRule.value = res.data.beltRule || null
+  percent.value = beltRule.value?.percent
   allSamples.value = res.data.samples || []
   if (!groupSamples.value.length) split.value = ''
   if (!samples.value.length) reviewFilter.value = 'all'
@@ -344,6 +405,8 @@ function onKeydown(e) {
 
 watch(datasetId, () => {
   resetImage()
+  beltRule.value = null
+  reviewOnly.value = false
   split.value = ''
   reviewFilter.value = 'all'
   reviewOpen.value = false
@@ -403,6 +466,11 @@ defineExpose({ dirty, reload: loadSamples, setDatasetId: (id) => { datasetId.val
 .review-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .review-bar > span { font-size: 12px; color: #64748b; }
 .image-panel { min-width: 0; }
+.belt-review, .measurements { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.belt-review { padding: 8px 12px; background: #eff7ff; border-radius: 8px; color: #245284; font-size: 13px; margin-bottom: 10px; }
+.measurements { flex-basis: 100%; font-weight: 600; }
+.belt-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.belt-overlay line { stroke: #33e9e1; stroke-width: 2; vector-effect: non-scaling-stroke; }
 .review-detail {
   background: #fff8eb;
   border: 1px solid #f3d694;

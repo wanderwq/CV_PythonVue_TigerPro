@@ -2,6 +2,22 @@
 export const handles = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 export const clamp = (n, min, max) => Math.max(min, Math.min(n, max))
 
+// Coordinates are fractions of image dimensions, ordered as two horizontal
+// cross-sections [y, left, right]. Never extrapolate beyond either section.
+export function beltMeasurement(box, belt, percent) {
+  if (!Array.isArray(belt) || belt.length !== 6 || !belt.every(v => Number.isFinite(v) && v >= 0 && v <= 1)) return null
+  const [y0, left0, right0, y1, left1, right1] = belt
+  if (y0 >= y1 || left0 >= right0 || left1 >= right1 || box.cy < y0 || box.cy > y1) return null
+  const t = (box.cy - y0) / (y1 - y0)
+  const left = left0 + t * (left1 - left0)
+  const right = right0 + t * (right1 - right0)
+  if (box.cx < left || box.cx > right || !(box.w > 0)) return null
+  const ratio = box.w * 100 / (right - left)
+  const clipped = box.cx - box.w / 2 < left || box.cx + box.w / 2 > right ||
+    box.cy - box.h / 2 <= 0.000001 || box.cy + box.h / 2 >= 0.999999
+  return { ratio, left, right, clipped, large: ratio + 1e-9 >= percent }
+}
+
 export function fromCorners(x1, y1, x2, y2) {
   return { cx: (x1 + x2) / 2, cy: (y1 + y2) / 2, w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) }
 }

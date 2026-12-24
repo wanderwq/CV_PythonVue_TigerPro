@@ -50,7 +50,7 @@ from services.dataset_annotation import (
     get_sample_label_path,
 )
 from services.dataset_quality import analyze_dataset_quality
-from services.annotation_reviews import ReviewConflict, attach_reviews, save_review
+from services.annotation_reviews import ReviewConflict, attach_reviews, save_belt_rule, save_review
 from services.dataset_convert import get_convert_types, run_convert
 from services import admin_jobs, model_versions
 from models.training import ModelRevision
@@ -376,6 +376,8 @@ def upload_dataset_files(did):
 def build_dataset(did):
     """多格式数据集 → YOLO 统一格式并生成 data.yaml。"""
     ds = TrainingDataset.query.get_or_404(did)
+    if (_dataset_dir(did) / ".review-only").exists():
+        return jsonify(code=409, message="仅供复核，不能自动划分或构建。请确认后另建固定划分版本"), 409
     yolo_dir = _dataset_dir(did) / "yolo"
     raw_dir = _dataset_dir(did) / "raw"
     fmt = (ds.format or "auto").lower()
@@ -551,13 +553,30 @@ def annotate_samples(did):
     if not raw_dir.exists():
         return jsonify(code=400, message="数据集目录不存在，请先抽帧或上传图片"), 400
     samples = list_annotation_samples(raw_dir)
-    attach_reviews(raw_dir.parent, samples)
+    rule = attach_reviews(raw_dir.parent, samples)
     stats = annotation_stats(raw_dir)
     return jsonify(code=0, data={
         "dataset": ds.to_dict(),
         "samples": samples,
+        "beltRule": rule,
+        "reviewOnly": (raw_dir.parent / ".review-only").exists(),
         "stats": stats,
     })
+
+
+@training_bp.put("/datasets/<int:did>/annotate/belt-rule")
+@permission_required("ai:training:edit")
+def update_belt_rule(did):
+    ds = TrainingDataset.query.get_or_404(did)
+    if ds.status != "draft":
+        return jsonify(code=409, message="仅能更新复核草稿"), 409
+    try:
+        rule = save_belt_rule(_dataset_dir(did), request.get_json(silent=True))
+    except ValueError as exc:
+        return jsonify(code=400, message=str(exc)), 400
+    except ReviewConflict as exc:
+        return jsonify(code=409, message=str(exc)), 409
+    return jsonify(code=0, data=rule)
 
 
 @training_bp.put("/datasets/<int:did>/annotate/reviews/<stem>")
