@@ -822,3 +822,98 @@ def test_project_preview_only_verified_local_validation_images(workspace, monkey
     assert client.get(url + "1").status_code == 400
     (stored / "manifest.json").write_text("{}")
     assert client.get(url + "1").status_code == 400
+
+
+def test_batch_matching_counts_and_undefined_rates():
+    from services.batch_detection import score, summary
+
+    target = dict(classId=0, bbox=[0, 0, 10, 10])
+    classes = ["ship", "other"]
+    prediction = dict(target, confidence=.6)
+    row = score([target], [prediction, dict(prediction, classId=1, confidence=.9),
+                           dict(prediction, bbox=[0, 0, 5, 10], confidence=.8)], classes)
+    assert row["tp"] == 1 and row["fp"] == 2 and row["fn"] == 0
+    assert row["boxes"][1]["iou"] == .5 and "match" not in row["boxes"][2]
+    negative = score([], [prediction], classes)
+    missed = score([target], [], classes)
+    stats = summary([row, negative, missed])
+    assert stats["precision"] == .25 and stats["recall"] == .5
+    assert stats["falseImages"] == 1 and stats["fpImages"] == 2 and stats["fnImages"] == 1
+    assert summary([negative])["recall"] is None and summary([missed])["precision"] is None
+    with pytest.raises(ValueError):
+        score([], [dict(prediction, confidence=float("nan"))], classes)
+
+
+def test_batch_version_pair_and_project_isolation(workspace, monkeypatch):
+    import sys
+    import time
+    from models import User
+    from models.pipeline import AiPipelineRun
+    from services import application_batch as batch
+    from services.application_templates import build_draft
+
+    client, folder, user = workspace
+    db.session.add(User(id=1, username="admin", password_hash="dummy"))
+    db.session.commit()
+    aid = client.post("/api/ai/projects/1/data", json=dict(datasetId=1)).json["data"]["id"]
+    path = folder / "model.pt"
+    path.write_bytes(b"mock")
+    model = releases.publish_weight(1, 1, path, "ship", None, dict(classes=["ship"], snapshotId=aid))
+    dag = build_draft("image-detect", "ship", None)
+    dag["projectId"] = 1
+    dag["nodes"][1]["config"] = dict(releaseId=model.id, conf=.25)
+    app = client.post("/api/ai/pipeline", json=dict(name="ship", dag=dag)).json["data"]["id"]
+    dag["nodes"][1]["config"]["conf"] = .55
+    assert client.put(f"/api/ai/pipeline/{app}", json=dict(dag=dag)).status_code == 200
+    url = f"/api/ai/projects/1/applications/{app}/batches"
+    options = client.get(url).json["data"]
+    versions = [dict(id=v["id"], output=v["outputs"][0]) for v in options["versions"]]
+    assert len(versions) == 2 and options["datasets"][0]["count"] == 1
+    body = dict(dataId=aid, versions=versions)
+    assert client.post(url, json=dict(body, versions=versions[:1]*2)).status_code == 400
+    assert client.post(url, json=dict(body, versions=[dict(versions[0], output="bad")])).status_code == 400
+    assert client.get(url.replace("projects/1", "projects/2")).status_code == 403
+    with batch.acquire():
+        assert client.post(url, json=body).status_code == 400
+
+    def fake(*args, conf, **kwargs):
+        return {"detections": [] if conf > .5 else [
+            dict(classId=0, className="ship", confidence=.45, bbox=[6, 6, 18, 18])]}
+
+    monkeypatch.setitem(sys.modules, "inference", SimpleNamespace(detect_image=fake))
+
+    def run():
+        response = client.post(url, json=body)
+        assert response.status_code == 200, response.json
+        link = url + "/" + response.json["data"]["id"]
+        for _ in range(100):
+            time.sleep(.02)
+            job = client.get(link).json["data"]
+            if job["state"] != "running":
+                return link, job
+        pytest.fail("evaluation timeout")
+
+    link, job = run()
+    assert job["state"] == "done", job
+    assert [r["tp"] for r in job["results"]] == [0, 1]
+    assert job["total"] == job["done"] == 2
+    pair = client.get(link + "/images/1").json["data"]
+    assert pair[0]["name"] == "1.jpg" and pair[0]["missed"] == [0]
+    assert pair[1]["boxes"][0]["match"] == 0 and len(job["rows"]) == 1
+    assert client.get(link + "/images/2").status_code == 400
+    user.id = 2
+    assert client.get(link).status_code == 404 and not client.get(url).json["data"]["jobs"]
+    user.id = 1
+    body["versions"] = versions[1:]
+    _, single = run()
+    assert len(single["results"]) == 1 and single["rows"][0][str(versions[1]["id"])]["missed"] == []
+    with monkeypatch.context() as patch:
+        def interrupt(*args):
+            raise batch.Cancelled()
+        patch.setattr(batch, "evaluate", interrupt)
+        _, cancelled = run()
+        assert cancelled["state"] == "cancelled" and "results" not in cancelled
+    (releases.root(db.session.get(Release, aid)) / "labels/val/1.txt").write_text("")
+    _, bad = run()
+    assert bad["state"] == "failed" and "results" not in bad
+    assert AiPipelineRun.query.count() == TrainingJob.query.count() == 0

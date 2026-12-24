@@ -487,27 +487,9 @@ def validation_image(pid, aid, position):
     asset = rel.require(pid, aid, "download", "data")
     if asset.project != pid or not has_perm(current_user(), "ai:pipeline:query"):
         raise Forbidden("仅可使用当前项目的验证图")
-    folder = rel.root(asset).resolve()
-    if rel.storage() not in folder.parents:
-        raise ValueError("数据版本目录异常")
-    manifest = json.loads((folder / "manifest.json").read_text())
-    if rel.fingerprint(manifest) != asset.digest:
-        raise ValueError("数据版本清单校验失败")
-    images = sorted(
-        key for key in manifest["files"]
-        if Path(key).parent == Path("images/val") and Path(key).suffix.lower() in rel.IMG_EXTENSIONS
-    )
-    if not 1 <= position <= len(images):
-        raise ValueError("验证图序号超出范围")
-    key = images[position - 1]
-    path = folder / key
-    if path.resolve() != path or not path.is_file():
-        raise ValueError("验证图缺失或路径异常")
-    if path.stat().st_size > 12 * 1024 * 1024:
-        raise ValueError("验证图超过 12 MB，请换一张")
-    raw = path.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != manifest["files"][key]:
-        raise ValueError("验证图内容与版本不一致")
+    from services.validation_set import ValidationSet
+
+    raw, path = ValidationSet(asset).image(position)
     response = send_file(io.BytesIO(raw), download_name=f"val-{aid}-{position}{path.suffix}")
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -636,3 +618,26 @@ def feedback(pid):
         frame=s.frame_seq,
         runKey=s.run_key,
     )
+
+
+_BATCH = "/<int:pid>/applications/<int:app_id>/batches"
+
+
+@project_bp.route(_BATCH, methods=["GET", "POST"])
+@project_bp.get(_BATCH + "/<uuid:key>")
+@project_bp.get(_BATCH + "/<uuid:key>/images/<int:position>")
+@project_bp.post(_BATCH + "/<uuid:key>/stop")
+@permission_required("ai:pipeline:edit")
+def application_batches(pid, app_id, key=None, position=None):
+    from services import application_batch as batch
+
+    project_for(pid)
+    user = current_user()
+    if access.bridge_owner():
+        raise Forbidden("请从平台登录后执行批量测试")
+    versions = batch.scope(pid, app_id, user)
+    if key:
+        return ok(batch.detail(pid, app_id, user, key, position, request.method == "POST"))
+    if request.method == "POST":
+        return ok(batch.start(pid, app_id, user, versions, request.get_json(silent=True)))
+    return ok(batch.options(pid, app_id, user, versions))

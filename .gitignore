@@ -80,6 +80,7 @@ docs/csdn-ai-models-catalog/
 projects/
 !frontend/frontend_admin/src/views/ai/projects/
 .ai-releases/
+.ai-batches/
 
 # ===== 测试用例 / 测试文档 / 测试报告（本地保留，不推送远程）=====
 backend/unittests/

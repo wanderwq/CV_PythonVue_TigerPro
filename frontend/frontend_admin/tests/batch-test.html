@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>应用批测回归</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module">
+      import { createApp } from 'vue'
+      import { createPinia } from 'pinia'
+      import ElementPlus from 'element-plus'
+      import 'element-plus/dist/index.css'
+      import BatchTest from '/src/views/ai/pipeline/BatchTest.vue'
+      const preview = createApp(BatchTest).use(createPinia()).use(ElementPlus).mount('#app')
+      preview.open({ id: 4, projectId: 2, name: '工业应用' })
+    </script>
+  </body>
+</html>

@@ -124,13 +124,17 @@
         <el-table-column label="最近修改" width="146">
           <template #default="{ row }">{{ date(row.updateTime || row.createTime) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="256" fixed="right">
+        <el-table-column label="操作" width="318" fixed="right">
           <template #default="{ row }">
             <div class="ops">
               <el-button link type="primary" @click="details(row)">详情</el-button>
               <el-button link type="primary" @click="open(row)">{{ edit ? '编排' : '查看编排' }}</el-button>
               <template v-if="edit">
                 <el-button link type="primary" @click="testTemplate(row)">测试</el-button>
+                <el-button
+                  v-if="canBatch(row)"
+                  link type="primary" @click="batch.open(row)"
+                >批量测试</el-button>
                 <el-button v-if="row.status === '1' && manage(row)" link type="primary" @click="toggle(row)"
                   >启用</el-button
                 >
@@ -213,6 +217,7 @@
     </section>
 
     <TemplateTest ref="tester" />
+    <BatchTest ref="batch" />
     <SmartApplication ref="smart" :project-id="scope" :projects="projects" />
     <CreateApplication ref="creator" :project-id="scope" :projects="projects" />
 
@@ -354,6 +359,7 @@ import { DataLine, Plus, Refresh, Search, VideoCamera, Picture, MoreFilled } fro
 import { pipelineApi } from '../../../api/pipeline'
 import request from '../../../api/request'
 import { useUserStore } from '../../../store/user'
+import BatchTest from './BatchTest.vue'
 import TemplateTest from './TemplateTest.vue'
 import SmartApplication from './SmartApplication.vue'
 import CreateApplication from './CreateApplication.vue'
@@ -378,6 +384,8 @@ const creator = ref(),
   service = ref('')
 const chips = computed(() => [...new Set(rows.value.map((r) => r.chip || 'NVIDIA GPU'))])
 const ready = (r) => r.currentVersion > 0 && (!r.chip || r.chip === 'NVIDIA GPU')
+const canBatch = (row) =>
+  edit.value && row.projectId && ready(row) && user.hasPerm('ai:training:query') && user.hasPerm('ai:pipeline:query')
 const drawer = ref(false),
   selectedId = ref(),
   tab = ref('instances'),
@@ -517,6 +525,7 @@ onMounted(async () => {
   }, 2000)
   await refresh()
   const r = rows.value.find((r) => r.id === +route.query.app)
+  if (r && route.query.batch && canBatch(r)) return batch.value?.open(r, route.query.batch)
   if (r) await details(r, route.query.deploy && deployable(r) ? 'deploy' : 'instances')
 })
 onBeforeUnmount(() => clearInterval(timer))
@@ -525,6 +534,7 @@ watch(tab, (v) => {
   if (v === 'instances' && selected.value) refresh(true)
 })
 
+const batch = ref()
 const tester = ref()
 async function testTemplate(row) {
   const { data } = await pipelineApi.get(row.id)
