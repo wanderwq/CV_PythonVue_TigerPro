@@ -80,3 +80,95 @@ def test_spacer_corroboration_does_not_bypass_insulator(monkeypatch):
                         [] if session == "insulator" else predict(session, *args))
     rows = ir.supplement(model, IMAGE, .25, {"nms": .4})
     assert len(rows) == 1 and rows[0]["viewCount"] == 3 and not rows[0]["alarmEligible"]
+
+
+@pytest.fixture
+def spacer(tmp_path, monkeypatch):
+    monkeypatch.setattr(ir, "DIRECTORY", tmp_path)
+    model = object.__new__(se.Detector)
+    model.key = sc.SPACER
+    model.predict = lambda *args: ([], {"nms": .4})
+    return model
+
+
+def test_spacer_video_verifies_weights_and_falls_back(spacer, tmp_path):
+    review = ir.SpacerVideoReview(spacer)
+    assert not review.stats()["enabled"]
+    assert not review.predict(IMAGE, .25, 0)[0]
+    (tmp_path / (sc.SPACER + "-video.onnx")).write_bytes(b"wrong")
+    with pytest.raises(ValueError, match="权重"):
+        ir.SpacerVideoReview(spacer)
+    spacer.key = sc.LEVEL
+    with pytest.raises(ValueError, match="间隔棒"):
+        ir.SpacerVideoReview(spacer)
+
+
+def test_spacer_video_tracks_are_local_and_never_interpolated(spacer, monkeypatch):
+    from services.se5_replay import Replay
+
+    review = ir.SpacerVideoReview(spacer)
+    review.session = SimpleNamespace(get_providers=lambda: ["test"])
+    monkeypatch.setattr(se, "verified", lambda *args: True)
+    monkeypatch.setattr(se, "_session", lambda *args: "insulator")
+    excluded = False
+    box = [20, 40, 90, 90]
+
+    def predict(session, image, threshold, *args):
+        if (session == "insulator" and not excluded) or threshold > .7:
+            return []
+        # Return just the direct view for this test.
+        if session != "insulator" and image is not IMAGE:
+            return []
+        return [dict(bbox=box, confidence=.7, classId=0)]
+
+    monkeypatch.setattr(se, "_predict", predict)
+    replay = Replay(sc.SPACER)
+    for i in range(9):
+        if i == 2:
+            box = [180, 40, 250, 90]
+        rows, info = review.predict(IMAGE, .25, i / 3)
+        replay.observe(rows, info, i, i / 3)
+        assert len(rows) == int(i >= 4)
+    assert not replay.stats()["eventCount"]
+    assert review.stats()["confirmedFrames"] == 5
+    assert rows[0]["reviewOnly"] and not rows[0]["alarmEligible"] and not rows[0]["replayEligible"]
+    assert not review.predict(IMAGE, .8, 3)[0]
+    assert not review.predict(IMAGE, .25, 4)[0]
+    assert not review.predict(IMAGE, .25, 5)[0]
+    excluded = True
+    assert not review.predict(IMAGE, .25, 6)[0]
+    excluded = False
+    assert not review.predict(IMAGE, .25, 7)[0]
+    assert not review.predict(IMAGE, .25, 8)[0]
+    assert not review.predict(np.zeros_like(IMAGE), .25, 9)[0]
+    original = dict(classId=0, bbox=box, confidence=.65, se5Model=sc.SPACER)
+    spacer.predict = lambda *args: ([original], {"nms": .4})
+    assert not review.predict(IMAGE, .25, 10)[0]
+    assert not review.predict(IMAGE, .25, 11)[0]
+    assert review.predict(IMAGE, .25, 12)[0] == [original]
+    excluded = True
+    assert review.predict(IMAGE, .25, 13)[0] == [original]
+
+
+def test_spacer_video_mirror_projection_and_confidence(spacer, monkeypatch):
+    review = ir.SpacerVideoReview(spacer)
+    review.session = object()
+    monkeypatch.setattr(ir, "_exclude_insulators", lambda rows, image: rows)
+    left, right = [25, 45, 70, 88], [230, 45, 275, 88]
+    direct = []
+    mirror = [dict(bbox=right, classId=0, confidence=.46)]
+
+    def predict(session, frame, threshold, *args):
+        return [dict(row) for row in (direct if frame is IMAGE else mirror) if row["confidence"] >= threshold]
+
+    monkeypatch.setattr(se, "_predict", predict)
+    assert not review._candidates(IMAGE, .25, .4)
+    direct.append(dict(bbox=left, classId=0, confidence=.4))
+    assert [d["bbox"] for d in review._candidates(IMAGE, .25, .4)] == [left]
+    assert not review._candidates(IMAGE, .45, .4)
+    direct.clear()
+    mirror[0]["confidence"] = .72
+    assert [d["bbox"] for d in review._candidates(IMAGE, .65, .4)] == [left]
+    assert not review._candidates(IMAGE, .75, .4)
+    mirror[0]["bbox"] = [30, 30, 180, 200]
+    assert not review._candidates(IMAGE, .25, .4)

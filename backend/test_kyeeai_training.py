@@ -160,7 +160,8 @@ def test_still_review_opt_in_does_not_affect_camera_or_other_sources(workspace, 
     image = (folder / "images/val/1.jpg").read_bytes()
     calls = []
 
-    def predict(path, raw, *, conf, draw, model_key):
+    def predict(path, raw, *, conf, draw, model_key, industrial_review=False):
+        assert not industrial_review
         import cv2
         import numpy as np
         h, w = cv2.imdecode(np.frombuffer(raw, np.uint8), 1).shape[:2]

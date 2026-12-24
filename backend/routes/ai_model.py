@@ -2342,9 +2342,8 @@ def _video_worker(
             from inference import detect_video
             stats = detect_video(abs_path, src_path, out_path, conf=conf,
                                  progress_cb=cb, model_key=model_key,
-                                 # Spacer video has not passed positive-sequence review.
                                  industrial_review=(not alert_rules_payload and model_key in
-                                                    ("bm-sludge-machine", "bm-oil-level")),
+                                                    ("bm-sludge-machine", "bm-oil-level", "bm-electric-spacer")),
                                  alert_rules=alert_rules_payload,
                                  alert_source_key=job_id)
         stats["output"] = out_name

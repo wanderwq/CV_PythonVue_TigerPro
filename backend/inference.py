@@ -1583,6 +1583,10 @@ def detect_video(
     model = None if special else _get_model(abs_path)
     from services.se5_replay import Replay
     review = Replay(model_key) if special and model_key in se5_detection.SCENES else None
+    spacer_review = None
+    if industrial_review and review and not alert_rules and model_key == se5_detection.cascade.SPACER:
+        from services.industrial_review import SpacerVideoReview
+        spacer_review = SpacerVideoReview(special)
     class_names = [] if special else _model_class_names(model)
     is_rocket = _is_rocket_tracking_model(model_key=model_key, class_names=class_names)
 
@@ -1613,7 +1617,9 @@ def detect_video(
                 r = model.predict(frame, **_yolo_predict_kwargs(conf=conf, imgsz=yolo_imgsz))[0]
             media_sec = None
             if special:
-                if industrial_review and review and not alert_rules:
+                if spacer_review:
+                    frame_dets_for_alert, info = spacer_review.predict(frame, conf, frames / fps)
+                elif industrial_review and review and not alert_rules:
                     frame_dets_for_alert, info = se5_detection.predict_review(special, frame, conf)
                 else:
                     frame_dets_for_alert, info = special.predict(frame, conf)
@@ -1679,6 +1685,8 @@ def detect_video(
     result.update(_video_alert_stats(alert_ctx))
     if review:
         result["se5Replay"] = review.stats()
+    if spacer_review:
+        result["industrialReview"] = spacer_review.stats()
     return _attach_rocket_telemetry_stats(result, speed_samples, is_rocket)
 
 

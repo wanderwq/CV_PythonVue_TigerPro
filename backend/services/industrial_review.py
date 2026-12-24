@@ -89,6 +89,18 @@ def _candidates(key, image, run, threshold, *, padded=False):
         yield dict(bbox=box, confidence=score, viewCount=len(votes))
 
 
+def _exclude_insulators(rows, image):
+    from services import se5_detection as se
+
+    if not rows:
+        return []
+    path = se.AUX[sc.INSULATOR]
+    if not se.verified(path, sc.INSULATOR):
+        raise RuntimeError("绝缘子复核模型缺失或校验失败")
+    exclusions = se._predict(se._session(path, sc.INSULATOR), image, .4, .45, (0,), 32)
+    return [d for d in rows if not any(sc.overlap(d["bbox"], p["bbox"]) >= .35 for p in exclusions)]
+
+
 def supplement(detector, image, threshold, info):
     from services import se5_detection as se
 
@@ -121,12 +133,8 @@ def supplement(detector, image, threshold, info):
             return se._predict(session, view, support, nms)
 
         rows = list(_candidates(key, image, run, max(minimum, threshold)))
-    if key == sc.SPACER and rows:
-        path = se.AUX[sc.INSULATOR]
-        if not se.verified(path, sc.INSULATOR):
-            raise RuntimeError("绝缘子复核模型缺失或校验失败")
-        exclusions = se._predict(se._session(path, sc.INSULATOR), image, .4, .45, (0,), 32)
-        rows = [d for d in rows if not any(sc.overlap(d["bbox"], p["bbox"]) >= .35 for p in exclusions)]
+    if key == sc.SPACER:
+        rows = _exclude_insulators(rows, image)
     for d in rows:
         d.update(classId=channel, className=name, rawClassName=raw, se5Model=key, stage=stage,
                  reviewOnly=True, alarmEligible=False, replayEligible=key == sc.SPACER and "localizer" not in info)
@@ -138,3 +146,84 @@ def supplement(detector, image, threshold, info):
         info["review"] = "间隔棒近景定位，仅供复核，不能判断缺陷"
     info["localCount"] = info.get("localCount", 0) + len(rows)
     return rows
+
+
+# Separate from the still-image localizer. One tracker per uploaded video.
+SPACER_VIDEO_SHA = "29586f8c6611c82b67a3a7a8b2586009b0d022763cce8156fec7ff9ea9475343"
+
+
+class SpacerVideoReview:
+    """Preserve corroborated original hits and confirm new fittings across frames."""
+
+    def __init__(self, detector):
+        from services import se5_detection as se
+        from services.se5_replay import Tracks
+
+        if not isinstance(detector, se.Detector) or detector.key != sc.SPACER:
+            raise ValueError("仅支持已校验的间隔棒原模型")
+        self.detector = detector
+        self.tracks = Tracks()
+        self.original_tracks = Tracks()
+        self.frames = 0
+        self.session = None
+        path = DIRECTORY / (sc.SPACER + "-video.onnx")
+        if path.is_file():
+            with se._LOCK:
+                self.session = se._load(str(path), SPACER_VIDEO_SHA)
+
+    def stats(self):
+        if self.session is None:
+            return dict(enabled=False, review="未安装视频辅助权重，仅返回原模型结果")
+        return dict(enabled=True, localizer=sc.SPACER+"-G", confirmedFrames=self.frames,
+                    provider=self.session.get_providers()[0], review="间隔棒候选仅供人工复核，不判断缺陷")
+
+    def _candidates(self, image, threshold, nms):
+        from services import se5_detection as se
+
+        if min(image.shape[:2]) < 48 or se._uniform_frame(image):
+            return []
+        h, w = image.shape[:2]
+        # Oblique fittings are sensitive to orientation. A single strong view or
+        # agreement across views is required before the temporal check.
+        floor = max(.35, threshold)
+        direct = se._predict(self.session, image, floor, nms, (0,), 32)
+        mirror = se._predict(self.session, cv2.flip(image, 1), floor, nms, (0,), 32)
+        for row in mirror:
+            x, y, r, b = row["bbox"]
+            row["bbox"] = [w-r, y, w-x, b]
+        rows = [d for view, other in ((direct, mirror), (mirror, direct))
+                for d in view if d["confidence"] >= .50 or any(
+                    sc.overlap(d["bbox"], p["bbox"]) >= .5 for p in other)]
+        candidates = []
+        for row in se._nms(rows, nms, 32):
+            box = row["bbox"]
+            x, y, r, b = box
+            if min(r-x, b-y) < 16 or (r-x)*(b-y) > .55*w*h:
+                continue
+            # An edge-clipped fitting may be a fragment of unrelated equipment.
+            if min(x, y, w-r, h-b) <= 2:
+                continue
+            row.update(classId=len(se.LABELS[sc.SPACER]), className="间隔棒候选",
+                       rawClassName=sc.SPACER+"-video", se5Model=sc.SPACER,
+                       stage="视频连续帧复核", reviewOnly=True, alarmEligible=False, replayEligible=False)
+            candidates.append(row)
+        return _exclude_insulators(candidates, image)
+
+    def predict(self, image, conf, seconds):
+        rows, info = self.detector.predict(image, conf)
+        if self.session is None:
+            return rows, info
+        # Track both streams independently so an isolated hit cannot reset an
+        # established track. Never interpolate a missing detection.
+        candidates = self._candidates(image, float(conf), info["nms"])
+        confirmed = [row for row, track in self.tracks.advance(candidates, seconds)
+                     if track["count"] >= 3]
+        original = [row for row, track in self.original_tracks.advance(rows, seconds)
+                    if track["count"] >= 4 or any(
+                        sc.overlap(row["bbox"], d["bbox"]) >= .4 for d in confirmed)]
+        extra = [d for d in confirmed if not any(
+            sc.overlap(row["bbox"], d["bbox"]) >= .4 for row in original)]
+        if extra:
+            self.frames += 1
+            info["localCount"] = info.get("localCount", 0) + len(extra)
+        return original + extra, info
