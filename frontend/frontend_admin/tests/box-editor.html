@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>图片标注编辑回归测试</title>
+<div id="app"></div>
+<script type="module">
+import { createApp } from 'vue'
+import { createPinia } from 'pinia'
+import ElementPlus from 'element-plus'
+import 'element-plus/dist/index.css'
+import Annotate from '/src/views/ai/training/annotate.vue'
+
+createApp(Annotate, { locked: true, initialDatasetId: 1 })
+  .use(createPinia()).use(ElementPlus).mount('#app')
+</script>
+</html>

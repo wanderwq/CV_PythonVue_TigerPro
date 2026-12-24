@@ -12,14 +12,11 @@
       <el-tag v-if="stats.total" type="info">共 {{ stats.total }} 张</el-tag>
       <el-tag v-if="stats.annotated" type="success">已标 {{ stats.annotated }}</el-tag>
       <el-tag v-if="stats.unannotated" type="warning">未标 {{ stats.unannotated }}</el-tag>
-      <el-select v-model="activeClassId" placeholder="当前类别" style="width: 180px">
-        <el-option v-for="(c, i) in classNames" :key="c" :label="c" :value="i" />
-      </el-select>
       <el-button :icon="ArrowLeft" :disabled="!canPrev" @click="prevSample">上一张</el-button>
       <el-button :icon="ArrowRight" :disabled="!canNext" @click="nextSample">下一张</el-button>
-      <el-button type="primary" :disabled="!img || !currentStem" :loading="saving" @click="saveLabels">保存标注</el-button>
-      <el-button type="danger" plain :disabled="!selectedIdx && selectedIdx !== 0" @click="deleteSelected">删除框</el-button>
-      <el-button plain :disabled="!currentStem" @click="clearLabels">清空本图</el-button>
+      <el-button :disabled="!pendingTarget || dirty" @click="nextDoubt">下一张存疑</el-button>
+      <el-button type="primary" :disabled="!img || !currentStem || editor?.busy" :loading="saving" @click="saveLabels">保存标注</el-button>
+      <el-tag v-if="changed" type="warning">有未保存的修改</el-tag>
     </div>
 
     <div v-if="allSamples.length" class="review-bar">
@@ -76,16 +73,9 @@
           <div v-if="currentReview.suggestion">建议 · {{ currentReview.suggestion }}</div>
           <div v-if="currentReview.note">复核意见 · {{ currentReview.note }}</div>
         </div>
-        <div class="canvas-wrap" ref="wrapRef">
-          <canvas v-show="img"
-            ref="canvasRef"
-            @mousedown="onMouseDown"
-            @mousemove="onMouseMove"
-            @mouseup="onMouseUp"
-            @mouseleave="onMouseUp"
-          />
-          <div class="canvas-hint">拖拽绘制框 · 点击选中 · Del 删除 · ←/→ 切换 · Ctrl+S 保存</div>
-        </div>
+        <BoxEditor v-if="img" ref="editor" :image="img" :classes="classNames"
+          v-model:boxes="boxes" v-model:active-class-id="activeClassId" :disabled="saving || reviewOpen" />
+        <div v-else class="image-loading">{{ loadError || '正在载入图片…' }}</div>
       </div>
     </div>
     <el-dialog v-model="reviewOpen" title="图片复核" width="520px" append-to-body
@@ -114,6 +104,8 @@
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ArrowLeft, ArrowRight } from '@element-plus/icons-vue'
+import BoxEditor from './BoxEditor.vue'
+import { nextPending } from './boxEditing'
 import { trainingApi } from '../../../api/ai'
 
 const emit = defineEmits(['saved'])
@@ -121,8 +113,6 @@ const props = defineProps({
   locked: Boolean,
   initialDatasetId: { type: Number, default: null },
 })
-
-const CLASS_COLORS = ['#ff2d95', '#00e5ff', '#ffd400', '#7cff6b', '#ff8a00', '#b388ff']
 
 const datasetOptions = ref([])
 const datasetId = ref(props.initialDatasetId)
@@ -158,25 +148,29 @@ const offset = computed(() => Math.floor(currentIdx.value / pageSize) * pageSize
 const activeClassId = ref(0)
 const boxes = ref([])
 const snapshot = ref('[]')
-const dirty = computed(() => saving.value || snapshot.value !== JSON.stringify(boxes.value))
-const selectedIdx = ref(-1)
 const saving = ref(false)
-
-const canvasRef = ref(null)
+const editor = ref(null)
+const loadError = ref('')
+const changed = computed(() => snapshot.value !== JSON.stringify(boxes.value))
+const dirty = computed(() => saving.value || changed.value || !!editor.value?.busy)
 const listRef = ref(null)
-const wrapRef = ref(null)
 const img = ref(null)
 const imgUrl = ref('')
-const scale = ref(1)
-const drawing = ref(false)
-const dragStart = ref(null)
-const draftBox = ref(null)
 
 const currentSample = computed(() => samples.value[currentIdx.value] || null)
 const currentReview = computed(() => currentSample.value?.review)
 const currentStem = computed(() => currentSample.value?.stem || '')
 const canPrev = computed(() => currentIdx.value > 0)
 const canNext = computed(() => currentIdx.value < samples.value.length - 1)
+
+const pendingTarget = computed(() => nextPending(groupSamples.value, currentSample.value))
+
+function nextDoubt() {
+  const target = pendingTarget.value
+  if (!target || dirty.value) return
+  reviewFilter.value = 'pending'
+  gotoSample(samples.value.indexOf(target))
+}
 
 function resetFilters() {
   split.value = ''
@@ -216,10 +210,10 @@ async function loadDatasets() {
 }
 
 async function loadSamples() {
-  if (!datasetId.value) return
+  if (!datasetId.value || dirty.value) return
   const id = datasetId.value
   const res = await trainingApi.annotateSamples(id)
-  if (id !== datasetId.value) return
+  if (id !== datasetId.value || dirty.value) return
   classNames.value = res.data.dataset?.classNames || []
   allSamples.value = res.data.samples || []
   if (!groupSamples.value.length) split.value = ''
@@ -244,190 +238,40 @@ function revokeImgUrl() {
 }
 
 let imageRequest = 0
-async function loadCurrentImage() {
-  if (!datasetId.value || !currentStem.value) return
-  const request = ++imageRequest
+function resetImage() {
+  imageRequest++
   img.value = null
+  loadError.value = ''
   revokeImgUrl()
   boxes.value = []
   snapshot.value = '[]'
-  selectedIdx.value = -1
-  draftBox.value = null
-  const [blob, res] = await Promise.all([
-    trainingApi.annotateImage(datasetId.value, currentStem.value),
-    trainingApi.annotateLabels(datasetId.value, currentStem.value),
-  ])
-  if (request !== imageRequest) return
-  imgUrl.value = URL.createObjectURL(blob)
-  const image = new Image()
-  image.onload = async () => {
+}
+
+async function loadCurrentImage() {
+  resetImage()
+  if (!datasetId.value || !currentStem.value) return
+  const request = imageRequest
+  try {
+    const [blob, res] = await Promise.all([
+      trainingApi.annotateImage(datasetId.value, currentStem.value),
+      trainingApi.annotateLabels(datasetId.value, currentStem.value),
+    ])
     if (request !== imageRequest) return
-    img.value = image
+    const image = new Image()
+    imgUrl.value = URL.createObjectURL(blob)
+    image.src = imgUrl.value
+    await image.decode()
+    if (request !== imageRequest) return
     boxes.value = res.data.boxes || []
     snapshot.value = JSON.stringify(boxes.value)
-    await nextTick()
-    fitCanvas()
-    redraw()
+    img.value = image
+  } catch {
+    if (request === imageRequest) loadError.value = '图片或标注加载失败，请重新选择本图'
   }
-  image.src = imgUrl.value
-}
-
-function fitCanvas() {
-  const canvas = canvasRef.value
-  const wrap = wrapRef.value
-  const image = img.value
-  if (!canvas || !wrap || !image) return
-  const maxW = wrap.clientWidth - 16
-  const maxH = Math.max(360, window.innerHeight - 320)
-  const s = Math.min(maxW / image.width, maxH / image.height, 1)
-  scale.value = s
-  canvas.width = Math.round(image.width * s)
-  canvas.height = Math.round(image.height * s)
-}
-
-function normToPx(box) {
-  const image = img.value
-  const s = scale.value
-  if (!image) return null
-  const w = image.width * s
-  const h = image.height * s
-  const bw = box.w * w
-  const bh = box.h * h
-  const cx = box.cx * w
-  const cy = box.cy * h
-  return {
-    x1: cx - bw / 2,
-    y1: cy - bh / 2,
-    x2: cx + bw / 2,
-    y2: cy + bh / 2,
-  }
-}
-
-function pxToNorm(x1, y1, x2, y2) {
-  const image = img.value
-  const s = scale.value
-  const w = image.width * s
-  const h = image.height * s
-  const left = Math.min(x1, x2)
-  const top = Math.min(y1, y2)
-  const right = Math.max(x1, x2)
-  const bottom = Math.max(y1, y2)
-  const bw = right - left
-  const bh = bottom - top
-  return {
-    cx: (left + bw / 2) / w,
-    cy: (top + bh / 2) / h,
-    w: bw / w,
-    h: bh / h,
-  }
-}
-
-function redraw() {
-  const canvas = canvasRef.value
-  const image = img.value
-  if (!canvas || !image) return
-  const ctx = canvas.getContext('2d')
-  ctx.clearRect(0, 0, canvas.width, canvas.height)
-  ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
-
-  boxes.value.forEach((box, i) => {
-    const p = normToPx(box)
-    if (!p) return
-    const color = CLASS_COLORS[box.classId % CLASS_COLORS.length]
-    ctx.strokeStyle = color
-    ctx.lineWidth = i === selectedIdx.value ? 3 : 2
-    ctx.strokeRect(p.x1, p.y1, p.x2 - p.x1, p.y2 - p.y1)
-    const label = box.className || classNames.value[box.classId] || String(box.classId)
-    ctx.font = '12px sans-serif'
-    ctx.fillStyle = color
-    ctx.fillRect(p.x1, Math.max(0, p.y1 - 18), ctx.measureText(label).width + 8, 18)
-    ctx.fillStyle = '#fff'
-    ctx.fillText(label, p.x1 + 4, Math.max(12, p.y1 - 5))
-  })
-
-  if (draftBox.value) {
-    const p = draftBox.value
-    ctx.strokeStyle = CLASS_COLORS[activeClassId.value % CLASS_COLORS.length]
-    ctx.lineWidth = 2
-    ctx.setLineDash([6, 4])
-    ctx.strokeRect(p.x1, p.y1, p.x2 - p.x1, p.y2 - p.y1)
-    ctx.setLineDash([])
-  }
-}
-
-function canvasPos(evt) {
-  const canvas = canvasRef.value
-  const rect = canvas.getBoundingClientRect()
-  return {
-    x: evt.clientX - rect.left,
-    y: evt.clientY - rect.top,
-  }
-}
-
-function hitTest(x, y) {
-  for (let i = boxes.value.length - 1; i >= 0; i--) {
-    const p = normToPx(boxes.value[i])
-    if (!p) continue
-    if (x >= p.x1 && x <= p.x2 && y >= p.y1 && y <= p.y2) return i
-  }
-  return -1
-}
-
-function onMouseDown(evt) {
-  const pos = canvasPos(evt)
-  const hit = hitTest(pos.x, pos.y)
-  if (hit >= 0) {
-    selectedIdx.value = hit
-    redraw()
-    return
-  }
-  drawing.value = true
-  dragStart.value = pos
-  draftBox.value = { x1: pos.x, y1: pos.y, x2: pos.x, y2: pos.y }
-  selectedIdx.value = -1
-}
-
-function onMouseMove(evt) {
-  if (!drawing.value || !dragStart.value) return
-  const pos = canvasPos(evt)
-  draftBox.value = {
-    x1: dragStart.value.x,
-    y1: dragStart.value.y,
-    x2: pos.x,
-    y2: pos.y,
-  }
-  redraw()
-}
-
-function onMouseUp() {
-  if (!drawing.value || !draftBox.value) return
-  drawing.value = false
-  const { x1, y1, x2, y2 } = draftBox.value
-  draftBox.value = null
-  if (Math.abs(x2 - x1) < 6 || Math.abs(y2 - y1) < 6) {
-    redraw()
-    return
-  }
-  const norm = pxToNorm(x1, y1, x2, y2)
-  const clsId = activeClassId.value
-  boxes.value.push({
-    classId: clsId,
-    className: classNames.value[clsId],
-    ...norm,
-  })
-  selectedIdx.value = boxes.value.length - 1
-  redraw()
-}
-
-function deleteSelected() {
-  if (selectedIdx.value < 0) return
-  boxes.value.splice(selectedIdx.value, 1)
-  selectedIdx.value = -1
-  redraw()
 }
 
 async function saveLabels() {
-  if (!datasetId.value || !currentStem.value || !img.value) return
+  if (!datasetId.value || !currentStem.value || !img.value || saving.value || editor.value?.busy) return
   saving.value = true
   try {
     const submitted = JSON.stringify(boxes.value)
@@ -448,23 +292,6 @@ async function saveLabels() {
   }
 }
 
-async function clearLabels() {
-  if (!datasetId.value || !currentStem.value) return
-  await trainingApi.clearAnnotateLabels(datasetId.value, currentStem.value)
-  emit('saved')
-  boxes.value = []
-  snapshot.value = '[]'
-  selectedIdx.value = -1
-  const s = samples.value[currentIdx.value]
-  if (s) {
-    s.annotated = false
-    s.boxCount = 0
-  }
-  await loadSamples()
-  redraw()
-  ElMessage.success('已清空本图标注')
-}
-
 function findSample() {
   const query = search.value.trim().toLowerCase()
   if (!query) return
@@ -476,10 +303,7 @@ function findSample() {
 async function gotoSample(idx) {
   if (dirty.value) return ElMessage.warning('请保存当前标注后再切换图片')
   if (!samples.value[idx]) {
-    imageRequest++
-    img.value = null
-    selectedIdx.value = -1
-    revokeImgUrl()
+    resetImage()
     currentIdx.value = 0
     return
   }
@@ -505,34 +329,21 @@ function onDatasetChange() {
 }
 
 function onKeydown(e) {
-  if (reviewOpen.value || !samples.value.length || !wrapRef.value?.offsetWidth || e.target?.matches?.('input,textarea')) return
+  if (reviewOpen.value || !samples.value.length || !listRef.value?.offsetWidth || editor.value?.busy || e.target?.matches?.('input,textarea')) return
   if (e.key === 'ArrowLeft') {
     e.preventDefault()
     prevSample()
   } else if (e.key === 'ArrowRight') {
     e.preventDefault()
     nextSample()
-  } else if (e.key === 'Delete' || e.key === 'Backspace') {
-    if (selectedIdx.value >= 0) {
-      e.preventDefault()
-      deleteSelected()
-    }
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     e.preventDefault()
     saveLabels()
   }
 }
 
-function onResize() {
-  if (img.value) {
-    fitCanvas()
-    redraw()
-  }
-}
-
 watch(datasetId, () => {
-  imageRequest++
-  img.value = null
+  resetImage()
   split.value = ''
   reviewFilter.value = 'all'
   reviewOpen.value = false
@@ -550,16 +361,23 @@ watch(() => props.initialDatasetId, (v) => {
 })
 
 onMounted(async () => {
+  window.addEventListener('keydown', onKeydown)
+  window.addEventListener('beforeunload', warnOnLeave)
   if (!props.locked) await loadDatasets()
   if (datasetId.value) await loadSamples()
-  window.addEventListener('keydown', onKeydown)
-  window.addEventListener('resize', onResize)
 })
 
+function warnOnLeave(e) {
+  if (changed.value || saving.value) {
+    e.preventDefault()
+    e.returnValue = ''
+  }
+}
+
 onBeforeUnmount(() => {
-  revokeImgUrl()
+  resetImage()
   window.removeEventListener('keydown', onKeydown)
-  window.removeEventListener('resize', onResize)
+  window.removeEventListener('beforeunload', warnOnLeave)
 })
 
 defineExpose({ dirty, reload: loadSamples, setDatasetId: (id) => { datasetId.value = id; loadSamples() } })
@@ -648,22 +466,5 @@ defineExpose({ dirty, reload: loadSamples, setDatasetId: (id) => { datasetId.val
   white-space: nowrap;
   flex: 1;
 }
-.canvas-wrap {
-  border: 1px solid #0c1733;
-  border-radius: 8px;
-  background: #0c1733;
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-canvas {
-  cursor: crosshair;
-  max-width: 100%;
-}
-.canvas-hint {
-  margin-top: 8px;
-  font-size: 12px;
-  color: #9aa8c2;
-}
+.image-loading { padding: 60px 10px; text-align: center; color: #526580; }
 </style>
