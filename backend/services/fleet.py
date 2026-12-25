@@ -181,6 +181,7 @@ def public(job):
     return dict(id=job.id, device=job.device, author=job.author, op=job.op, state=job.state,
                 created=job.created, due=job.due, reason=job.reason, seq=job.seq, batch=job.detail.get("batch",job.id),
                 verify=job.state=="sent" and now()-max(job.due,job.created)>180,
+                appId=job.detail["order"].get("App",{}).get("ID"),version=job.detail["order"].get("App",{}).get("Version"),
                 app=job.detail["order"].get("App",{}).get("Name"),streams=job.detail["order"].get("App",{}).get("Streams"))
 
 
@@ -221,6 +222,10 @@ def submit(scope, body):
         raise ValueError("请先等待上一次操作完成或上传离线回执")
     state = account.call(dict(scope, Action="state"))
     data, extra = prepare(body, scope, state, device, rid)
+    if data["Action"] in ("upgrade","restore") and tuple(map(int,extra["version"].split(".")))<(6,4,0):
+        box=next((b for b in state["Boxes"] if b["ID"]==device),None)
+        if box and any(a.get("Contract",{}).get("Advanced") or "polygon" in a.get("Contract",{}).get("Region",{}).get("Options",[]) for a in box["Apps"].values()):
+            raise ValueError("目标版本无法执行已安装应用的现场参数")
     if data["Action"]=="unbind":
         box=next((b for b in state["Boxes"] if b["ID"]==device),None)
         if box and box["Apps"] and body.get("confirm")!=device:
@@ -344,7 +349,7 @@ def attach_fleet(bp, project_for):
         records = FleetNode.query.filter_by(project=pid, org=scope["Org"]).all()
         jobs = FleetJob.query.filter_by(project=pid).order_by(FleetJob.created.desc(), FleetJob.seq.desc())
         pending = jobs.filter(FleetJob.state.in_(["offline","preparing","queued","sent"])).all()
-        recent = jobs.filter(FleetJob.state.in_(["failed","done","cancelled"])).limit(40).all()
+        recent = jobs.filter(FleetJob.state.in_(["failed","done","cancelled"])).limit(128).all()
         nodes = {}
         for n in records:
             status = {k:v for k,v in n.status.items() if not k.startswith("_")}
@@ -384,6 +389,8 @@ def attach_fleet(bp, project_for):
             state=account.call(dict(scope,Action="state"))
             data,_=prepare(dict(op="deploy",App=dict(ID=body.get("app"),Version=body.get("version"),Streams=1)),
                            scope,state,rows[0]["Device"],os.urandom(16).hex())
+            if len({r["Device"] for r in rows})!=len(rows):
+                raise ValueError("请勿重复选择同一台设备")
             data.update(Action="hardwareQuote",Targets=rows)
             quote=account.call(data)
             quote["Rows"].extend(dict(Device=k,Accepted=False,Reason=v) for k,v in notes.items())
@@ -506,7 +513,9 @@ def attach_fleet(bp, project_for):
         device = text(body, "device")
         peer(device, pid, scope["Org"])
         node = FleetNode.query.filter_by(id=device, project=pid, org=scope["Org"]).first_or_404()
-        event = next((e for e in node.status.get("events", []) if
+        archive=ControlRecord.query.filter_by(org=scope["Org"],project=pid,kind="events",subject=device).first()
+        events=node.status.get("events",[])+(archive.data.get("events",[]) if archive else [])
+        event = next((e for e in events if
                       all(body.get(k) == e.get(k) for k in ("task","app","time"))), None)
         if not event or event["time"] < now()-86400:
             raise ValueError("此告警已超出保留时间，请刷新")

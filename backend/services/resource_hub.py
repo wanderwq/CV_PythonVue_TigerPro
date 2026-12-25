@@ -13,7 +13,7 @@ from pathlib import Path
 from flask import current_app, jsonify, request
 from werkzeug.exceptions import Forbidden
 from extensions import db
-from models.project import AppPublication, Project, Release, Grant, Activity, ImportReview, ResourceDelivery
+from models.project import AppPublication, Project, Release, Grant, Activity, ImportReview, ResourceDelivery, ControlRecord
 from models.ai_model import AiModel
 from models.pipeline import AiPipeline, AiPipelineVersion
 from security import current_user, has_perm, permission_required
@@ -60,8 +60,24 @@ def public_path(m):
     return path
 
 
+def recipients(row):
+    policy=ControlRecord.query.filter_by(org=row.customer,project=row.target,kind="audience",subject=str(row.id)).first()
+    return policy.data["members"] if policy else []
+
+
+def in_audience(row):
+    members=recipients(row)
+    if not members:
+        return True
+    from flask import has_request_context
+    if has_request_context():
+        user=current_user()
+        return bool(user and (user.is_admin or user.id in members))
+    return rel.worker_actor.get() in members
+
+
 def enabled_offer(row):
-    if row.revoked or row.expires <= datetime.utcnow():
+    if row.revoked or row.expires <= datetime.utcnow() or not in_audience(row):
         return False
     if row.grant_id:
         grant = db.session.get(Grant, row.grant_id)
@@ -234,7 +250,7 @@ def review_data(r):
 
 
 def delivery_data(r):
-    info = dict(id=r.id, target=r.target, customer=r.customer, name=r.name, kind=r.kind, version=r.version,
+    info = dict(id=r.id, members=recipients(r) if platform() else [], target=r.target, customer=r.customer, name=r.name, kind=r.kind, version=r.version,
                 digest=r.digest, rights=r.rights, expires=r.expires.isoformat()+"Z", issuer=r.issuer,
                 active=enabled_offer(r), revoked=r.revoked, asset=r.content.get("asset"), created=r.created.isoformat()+"Z")
     if info["active"] and "graph" in r.rights and has_perm(current_user(), "ai:pipeline:query"):
@@ -258,13 +274,13 @@ def attach_resources(bp, project_for):
                 project_for(p.id)
             except Forbidden:
                 continue
-            projects.append(dict(id=p.id, name=p.name, customer=p.org, company=org_map()[p.org].dept_name,
+            projects.append(dict(id=p.id, name=p.name, customer=p.org, company=org_map()[p.org].dept_name,members=sorted(set(p.members+[p.owner])) if admin else [],
                                  manage=user.is_admin or p.owner == user.id))
         ids = {p["id"]:p["customer"] for p in projects}
         rows = ResourceDelivery.query.filter(ResourceDelivery.target.in_(ids)).order_by(ResourceDelivery.id.desc())
         reviews = ImportReview.query.filter(ImportReview.project.in_(ids)).order_by(ImportReview.id.desc())
         return ok(dict(platform=admin, projects=projects, sources=sources() if admin else [],
-                       deliveries=[delivery_data(r) for r in rows if ids[r.target] == r.customer],
+                       deliveries=[delivery_data(r) for r in rows if ids[r.target] == r.customer and in_audience(r)],
                        reviews=[review_data(r) for r in reviews if r.author == user.id or
                                 has_perm(user, "ai:resource:review")]))
 
@@ -279,6 +295,9 @@ def attach_resources(bp, project_for):
         p = project_for(d["target"])
         if not p.org or p.org != d["customer"] or not active_org(p.org):
             raise Forbidden("客户与接收项目不匹配")
+        members=d.get("members",[])
+        if not isinstance(members,list) or not all(type(v)==int and v in p.members+[p.owner] for v in members):
+            raise ValueError("接收人必须是接收项目的成员")
         days = d.get("days")
         if type(days) is not int or not 1 <= days <= 3650:
             raise ValueError("有效期须为 1 至 3650 天")
@@ -323,6 +342,9 @@ def attach_resources(bp, project_for):
                                 grant_id=grant_id, expires=expires)
         db.session.add(item)
         db.session.flush()
+        if members:
+            db.session.add(ControlRecord(org=p.org,project=p.id,kind="audience",actor=author,
+                          subject=str(item.id),data={"members":sorted(set(members))}))
         record(p.id, "接收定向资源", a.id if a else None, delivery=item.id, digest=digest, rights=rights)
         db.session.commit()
         return ok(delivery_data(item))

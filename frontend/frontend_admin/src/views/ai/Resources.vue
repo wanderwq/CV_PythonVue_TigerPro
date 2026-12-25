@@ -31,7 +31,7 @@
       </div>
       <el-table v-if="tab==='grants'" :data="filtered" :empty-text="platform?'暂无下发记录，点击「定向下发」选择客户和版本。':'当前项目暂未收到授权。'">
         <el-table-column label="资源 / 版本" min-width="185"><template #default="{row}"><strong>{{row.name}}</strong><small>{{kinds[row.kind]}} · V{{row.version}}</small></template></el-table-column>
-        <el-table-column label="客户 / 项目" min-width="160"><template #default="{row}">{{byId(row.target)?.company}}<small>{{byId(row.target)?.name}}</small></template></el-table-column>
+        <el-table-column label="客户 / 项目" min-width="160"><template #default="{row}">{{byId(row.target)?.company}}<small>{{byId(row.target)?.name}}</small><small v-if="row.members?.length">仅账号 #{{row.members.join("、#")}}</small></template></el-table-column>
         <el-table-column label="权限" min-width="154"><template #default="{row}">{{row.rights.map(k=>rights[k]).join('、')}}</template></el-table-column>
         <el-table-column label="授权有效期" width="156"><template #default="{row}">
           <el-tag :type="row.active?'success':'info'" size="small">{{row.active?'有效':row.revoked?'已撤销':'已失效'}}</el-tag>
@@ -64,9 +64,15 @@
         <el-form-item label="接收客户"><el-select v-model="form.customer" filterable placeholder="选择客户" @change="form.target=null">
           <el-option v-for="c in customers" :key="c.customer" :label="c.company" :value="c.customer"/>
         </el-select></el-form-item>
-        <el-form-item label="接收项目"><el-select v-model="form.target" placeholder="选择客户下的项目" filterable>
+        <el-form-item label="接收项目"><el-select v-model="form.target" @change="form.members=[]" placeholder="选择客户下的项目" filterable>
           <el-option v-for="p in projects.filter(p=>p.customer===form.customer)" :key="p.id" :value="p.id" :label="p.name"/>
         </el-select></el-form-item>
+        <el-form-item label="接收成员（留空即全项目）">
+          <el-select multiple clearable v-model="form.members" placeholder="全部项目成员">
+            <el-option v-for="m in byId(form.target)?.members" :key="m" :value="m" :label="'账号 #'+m"/>
+          </el-select>
+          <small>限定原始资源的访问和使用。复制、下载和训练产生的派生文件由接收项目管理。</small>
+        </el-form-item>
         <el-form-item label="资源类型"><el-radio-group v-model="sendKind" @change="form.source='';form.rights=[]">
           <el-radio-button v-for="(name,k) in kinds" :key="k" :value="k">{{name}}</el-radio-button>
         </el-radio-group></el-form-item>
@@ -180,7 +186,7 @@ async function load(){
 }
 function startSend(){
   sendKind.value=kind.value||'data'
-  form.value={customer:byId(project.value)?.customer,target:project.value,days:30,source:'',rights:[]}
+  form.value={customer:byId(project.value)?.customer,target:project.value,days:30,members:[],source:'',rights:[]}
   dialog.value='send'
 }
 function startImport(){

@@ -38,11 +38,18 @@ def fingerprint(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+from contextvars import ContextVar
+worker_actor=ContextVar("worker_actor",default=None)
+
+
 def accessible(grant):
     if current_app.config.get("EDGE_V4_PREVIEW") and grant:
         from models.project import ResourceDelivery
         record = ResourceDelivery.query.filter_by(grant_id=grant.id).first()
         if record:
+            from services.resource_hub import in_audience
+            if not in_audience(record):
+                return False
             from flask import has_request_context
             from security import has_perm, current_user
             if has_request_context() and not has_perm(current_user(), "ai:resource:list"):

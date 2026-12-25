@@ -302,8 +302,12 @@ def consume():
         if claimed:
             gpu=row.plan.get("device")=="gpu"
             allowed=os.environ.get("CUDA_VISIBLE_DEVICES","")
-            with tenant_scope.worker_scope(row.org):
-                process(row)
+            token=rel.worker_actor.set(row.author)
+            try:
+                with tenant_scope.worker_scope(row.org):
+                    process(row)
+            finally:
+                rel.worker_actor.reset(token)
             if gpu:
                 # Release the CUDA context and allocator between customers.
                 db.session.remove()

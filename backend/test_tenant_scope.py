@@ -497,7 +497,8 @@ def test_resource_hub_entitlements_and_scope(tenants, monkeypatch):
     assert client.post(f"{prefix}/fork/{asset}",headers=a).status_code == 403
     assert client.post(f"{path}/{data['id']}/revoke",headers=admin).status_code == 200
     assert client.get(prefix,headers=a).json["data"]["assets"] == []
-    again = dict(payload, rights=["use","train","download"])
+    assert client.post(path+"/send",headers=admin,json=dict(payload,members=[-1])).status_code==400
+    again = dict(payload, rights=["use","train","download"],members=[10])
     assert client.post(path+"/send",headers=admin,json=again).status_code == 200
     assert client.get(f"{prefix}/download/{asset}",headers=a).status_code == 200
     assert client.post(prefix+"/jobs",headers=a,json={"snapshotId":asset}).status_code == 200
@@ -600,7 +601,7 @@ def test_p4_admission_controls_and_revocation(tenants, monkeypatch):
     state["Limits"]["GB"] = 0
     assert client.post(path, headers=a, json=plan).status_code == 400
     state["Limits"]["GB"] = 2
-    for bad in (dict(device="cuda"), dict(parent=999), dict(epochs=True), dict(optimizer="other"),
+    for bad in (dict(batch=100),dict(size=640.0),dict(augmentation="oops"),dict(device="cuda"), dict(parent=999), dict(epochs=True), dict(optimizer="other"),
                 dict(lr=0), dict(iou=1), dict(target="other"), dict(weights="unreviewed.pt")):
         assert client.post(path, headers=a, json=plan|bad).status_code == 400
     run = client.post(path,headers=a,json=plan).json["data"]
@@ -707,7 +708,12 @@ def test_p5_publish_freeze_delivery_and_tamper(tenants, tmp_path, monkeypatch):
     assert client.post(prefix+"/publish",headers=a,json=payload).status_code==400
     fields["Confidence"]["Default"]=50
     assert client.post(prefix+"/publish",headers=b,json=payload).status_code==403
-    assert client.post(prefix+"/publish",headers=a,json=payload).status_code==200
+    assert client.post(prefix+"/review",headers=a,json=dict(payload,action="submit")).status_code==200
+    assert client.post(prefix+"/publish",headers=a,json=payload).status_code==403
+    assert client.post(prefix+"/review",headers=admin,json=dict(action="reject",note="请复核",digest=payload["digest"])).status_code==200
+    assert client.post(prefix+"/publish",headers=admin,json=payload).status_code==400
+    assert client.post(prefix+"/review",headers=a,json=dict(payload,action="submit")).status_code==200
+    assert client.post(prefix+"/publish",headers=admin,json=payload).status_code==200
     assert client.post(prefix+"/publish",headers=a,json=payload).status_code==400
     assert client.post(send,headers=admin,json=grant).status_code==200
     monkeypatch.setattr(account,"call",lambda _: {"History":[]})
@@ -734,3 +740,17 @@ def test_p5_publish_freeze_delivery_and_tamper(tenants, tmp_path, monkeypatch):
     chip.write_bytes(b"changed")
     assert check(fields).json["data"]["issues"]
     assert not apps(10,a) and not apps(20,b)
+
+def test_v46_scheduler_and_fields():
+    from services import publications as pub, p4_worker
+    gb=1024**3
+    assert p4_worker.choose_gpu(["A","B"],[2*gb,8*gb])=="B"
+    with pytest.raises(ValueError):
+        p4_worker.choose_gpu(["A"],[gb])
+    fields=pub.defaults()
+    fields["Region"]["Options"]=fields["Region"]["Options"]+["polygon"]
+    fields["Advanced"]={"Mode":{"Min":1,"Max":4,"Default":2,"Editable":True}}
+    pub.validate_fields(fields)
+    fields["Advanced"]["Mode"]["Max"]=5
+    with pytest.raises(ValueError):
+        pub.validate_fields(fields)

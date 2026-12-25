@@ -6,7 +6,7 @@ from werkzeug.exceptions import Forbidden
 
 from extensions import db
 from models.pipeline import AiApplicationInfo, AiPipeline, AiPipelineVersion
-from models.project import Activity, AppPublication, BuildRun, Project
+from models.project import Activity, AppPublication, BuildRun, Project, ControlRecord
 from security import current_user, permission_required, has_perm
 from services import builds, releases as rel, resource_hub
 from services.account_preview import model_identity
@@ -192,6 +192,47 @@ def attach_publications(bp, project_for):
             raise Forbidden("应用版本不属于当前项目")
         return v
 
+    def review_for(p,vid):
+        return ControlRecord.query.filter_by(org=p.org,project=p.id,kind="app-review",subject=str(vid)).first()
+
+    @bp.post("/<int:pid>/publications/<int:vid>/review")
+    @permission_required("ai:pipeline:edit")
+    def review_release(pid,vid):
+        p=scope(pid,True)
+        v=revision(p,vid)
+        if AppPublication.query.filter_by(revision=vid).first():
+            raise ValueError("版本已发布")
+        body=request.get_json(silent=True)
+        if not isinstance(body,dict):
+            raise ValueError("请求格式无效")
+        row=review_for(p,vid)
+        actor=current_user().id
+        action=body.get("action")
+        if action=="submit":
+            if row and row.data["state"]=="pending":
+                raise ValueError("此版本已送审")
+            manifest,issues=inspect_version(p,v,body.get("fields"))
+            if issues or rel.fingerprint(manifest)!=body.get("digest"):
+                raise ValueError("请重新预检后送审")
+            if not row:
+                row=ControlRecord(org=p.org,project=pid,kind="app-review",subject=str(vid))
+                db.session.add(row)
+            row.actor=actor
+            row.data=dict(fields=body["fields"],digest=body["digest"],state="pending")
+        elif action in ("withdraw","reject"):
+            if not row or row.data["state"]!="pending" or body.get("digest")!=row.data["digest"]:
+                raise ValueError("送审记录已变化")
+            if action=="withdraw" and row.actor!=actor or action=="reject" and row.actor==actor:
+                raise Forbidden("仅提交人可以撤回，退回需要独立审核人")
+            note=resource_hub.text(body.get("note"),200)
+            row.data=dict(row.data,state="rejected" if action=="reject" else "withdrawn",note=note,reviewer=actor)
+        else:
+            raise ValueError("无效操作")
+        db.session.add(Activity(project=pid,author=actor,action="应用审核 · "+action,
+                      info=dict(revision=vid,digest=row.data["digest"],note=row.data.get("note"))))
+        db.session.commit()
+        return resource_hub.ok(True)
+
     @bp.get("/publication-projects")
     @permission_required("ai:pipeline:query")
     def publication_projects():
@@ -225,11 +266,12 @@ def attach_publications(bp, project_for):
             pub = AppPublication.query.filter_by(revision=v.id,project=pid,org=p.org).first()
             conf = next((n.get("config",{}).get("conf",.5) for n in dag.get("nodes",[])
                          if n.get("type")=="detect.yolo"),.5)
-            rows.append(dict(id=v.id, app=v.pipeline_id,name=pub.manifest["name"] if pub else v.pipeline.name,
+            review=review_for(p,v.id)
+            rows.append(dict(review=dict(review.data,actor=review.actor,mine=review.actor==current_user().id) if review else None,id=v.id, app=v.pipeline_id,name=pub.manifest["name"] if pub else v.pipeline.name,
                              version=v.version, active=v.pipeline.status=="0",
                              digest=pub.digest if pub else None,
-                             fields=pub.manifest["fields"] if pub else defaults(max(1,round(conf*100)))))
-        return resource_hub.ok(dict(versions=rows,models=models))
+                             fields=pub.manifest["fields"] if pub else review.data["fields"] if review else defaults(max(1,round(conf*100)))))
+        return resource_hub.ok(dict(versions=rows,models=models,direct=resource_hub.platform()))
 
     @bp.post("/<int:pid>/publications/indicator")
     @permission_required("ai:pipeline:edit")
@@ -283,6 +325,17 @@ def attach_publications(bp, project_for):
             raise ValueError("预检未通过或清单已变化，请重新预检")
         if AppPublication.query.filter_by(revision=vid).first():
             raise ValueError("此版本已发布，请保存新版本后再发布")
+        review=review_for(p,vid)
+        if review:
+            if review.actor==current_user().id:
+                raise Forbidden("须由另一位项目负责人或管理员审核发布")
+            if review.data["state"]!="pending" or review.data["digest"]!=body["digest"]:
+                raise ValueError("请重新提交与清单一致的版本")
+            approved=dict(review.data,state="approved",reviewer=current_user().id)
+            if ControlRecord.query.filter_by(id=review.id,data=review.data).update(dict(data=approved),synchronize_session=False)!=1:
+                raise ValueError("审核记录已变化")
+        elif current_app.config.get("EDGE_P6_PREVIEW") and not resource_hub.platform():
+            raise Forbidden("客户发布需先送审")
         pub = AppPublication(org=p.org,project=pid,pipeline=v.pipeline_id,revision=vid,version=v.version,
                              manifest=m,digest=body["digest"],author=current_user().id)
         db.session.add(pub)

@@ -102,6 +102,13 @@
     </template>
     <template v-if="jobs.length">
       <h3>操作记录</h3>
+      <div v-for="batch in batches" :key="batch.id" class="row">
+        <div><b>{{batch.name}} · 批次 {{batch.id.slice(0,6)}}</b>
+          <p>已完成 {{batch.done}} / {{batch.total}} 台 · 失败 {{batch.failed.length}} 台 · 已取消 {{batch.cancelled}} 台</p>
+          <el-progress :percentage="Math.floor(100*(batch.done+batch.failed.length+batch.cancelled)/batch.total)" :status="batch.failed.length?'exception':undefined"/>
+        </div>
+        <el-button v-if="batch.failed.length&&can('deliver')" @click="redo(batch.failed)">重新预检失败设备</el-button>
+      </div>
       <div class="row" v-for="j in jobs.slice(0,limit)" :key="j.id">
         <span>{{stamp(j.created)}} · {{j.device.slice(0,10)}} · {{names[j.op]}} {{j.app}} {{j.streams?j.streams+" 路":""}} · 批次 {{j.batch?.slice(0,6)}} · 操作人 #{{j.author}}</span>
         <b :class="{failed:j.state==='failed'}">{{ j.verify?'回执超时，待核实':j.state==='queued'&&j.due>now?'预约 '+stamp(j.due):stages[j.state] }} {{j.reason}}</b>
@@ -195,7 +202,7 @@
               </template>
               <el-form-item v-for="(r,k) in a.Contract.Advanced" :key="k" :label="advanced[k]">
                 <el-input-number v-model="form.Settings[a.ID].Params[k]" :min="r.Min" :max="r.Max" :disabled="!r.Editable"/>
-                <small v-if="k==='Mode'">0 常规、1 区域入侵、2 越界、3 聚集、4 计数</small>
+                <small v-if="k==='Mode'">1 常规检测、2 越界、3 聚集、4 计数</small>
               </el-form-item>
             </div>
           </div>
@@ -222,6 +229,7 @@
 import {computed,onMounted,onBeforeUnmount,ref,watch} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import request from '../../../api/request'
+import { nextTick } from 'vue'
 import {key,labels,makeRequest} from './catalog'
 const props=defineProps({state:Object,pid:Number,can:Function,mode:String,projects:Array})
 const emit=defineEmits(['refresh'])
@@ -238,11 +246,35 @@ const box=computed(()=>boxes.value.find(b=>b.ID===chosen.value)||boxes.value[0])
 const node=computed(()=>data.value.nodes[box.value?.ID]||{})
 const status=computed(()=>node.value.status||{})
 const jobs=computed(()=>data.value.jobs)
+const batches=computed(()=>{
+ const map=new Map()
+ for(const j of jobs.value){
+   if(j.op!=='deploy'||!j.appId)continue
+   if(!map.has(j.batch))map.set(j.batch,{id:j.batch,name:j.app,total:0,done:0,cancelled:0,failed:[]})
+   const b=map.get(j.batch)
+   b.total++
+   if(j.state==='done')b.done++
+   if(j.state==='cancelled')b.cancelled++
+   if(j.state==='failed')b.failed.push(j)
+ }
+ return [...map.values()].filter(b=>b.total>1||b.failed.length).slice(0,8)
+})
+async function redo(rows){
+ const a=props.state.Apps.find(a=>a.ID===rows[0].appId&&a.Version===rows[0].version)
+ const available=rows.filter(j=>boxes.value.some(b=>b.ID===j.device)&&!data.value.nodes[j.device]?.pending)
+ if(!a||!available.length)return ElMessage.warning('原版本或设备已不可用，请刷新核实')
+ chosen.value=available[0].device
+ open('deploy')
+ release.value=key(a)
+ targets.value=available.map(j=>j.device)
+ await nextTick()
+ for(const j of available)allocation.value[j.device]=j.streams
+}
 const choices=computed(()=>props.state.Apps.filter(a=>a.Contract&&(!form.value?.ID||a.ID===form.value.ID)&&a.Version>=(box.value?.Apps[a.ID]?.Version||0)))
 const selected=computed(()=>choices.value.find(a=>key(a)===release.value))
 
 const advanced={MinObjects:'最少目标数',MinFrames:'连续帧',Duration:'持续时间（秒）',TrackAge:'轨迹保留帧数',LineY:'越界线高度（%）',MinArea:'最小目标面积（%）',Mode:'规则模式'}
-const quote=ref(),allocation=ref({}),group=ref(''),onlineOnly=ref(false),history=ref([]),retryMembers=ref([])
+const quote=ref(),allocation=ref({}),group=ref(''),onlineOnly=ref(false),history=ref([])
 const groups=computed(()=>[...new Set(boxes.value.map(b=>b.Group))])
 const currentStreams=b=>b.Apps[selected.value?.ID]?.Streams||0
 const balance=k=>quote.value.Limits[k]===-1?'无限制':quote.value.Limits[k]-quote.value.Held[k]
@@ -374,14 +406,21 @@ async function submit(){
       App:{ID:a.ID,Version:a.Version,Streams:allocation.value[device]},due:!f.offline&&due.value?Math.floor(due.value.getTime()/1000):0}))
   }
   for(const body of list)for(const s of Object.values(body.Settings||{}))if(s.Region!=='polygon')delete s.Polygon
+  const rejected=[]
   let sent=0
   busy.value=true
   try{
     for(const body of list){
-      try{await request.post(url,body,{timeout:90000});sent++}catch{if(list.length===1)return}
+      try{await request.post(url,body,{timeout:90000});sent++}catch{if(list.length===1)return;rejected.push(body.device)}
     }
     if(sent===list.length)ElMessage.success('已提交，请查看盒端执行结果')
-    else ElMessage.warning('已提交 '+sent+' / '+list.length+' 台，请检查失败设备')
+    else {
+      ElMessage.warning('已提交 '+sent+' / '+list.length+' 台，请复核未提交的设备')
+      targets.value=rejected
+      f.request=makeRequest()
+      quote.value=null
+      return
+    }
     visible.value=false
   }finally{busy.value=false;await load();emit('refresh')}
 }

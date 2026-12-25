@@ -15,7 +15,7 @@
         <header><h3>应用版本</h3><el-button link @click="load(vid)">刷新</el-button></header>
         <button v-for="r in versions" :key="r.id" class="revision" :class="{chosen:r.id===vid}" @click="pick(r)">
           <strong>{{r.name}}</strong>
-          <span><b>V{{r.version}} · #{{r.app}}</b><el-tag size="small" :type="r.digest&&r.active?'success':'info'">{{!r.active?'已停用':r.digest?'已发布':'待发布'}}</el-tag></span>
+          <span><b>V{{r.version}} · #{{r.app}}</b><el-tag size="small" :type="r.digest&&r.active?'success':'info'">{{!r.active?'已停用':r.digest?'已发布':r.review?.state==='pending'?'待审核':'待发布'}}</el-tag></span>
         </button>
         <p v-if="!versions.length">项目内暂无已保存的 EVA 版本。</p>
         <el-button link type="primary" @click="go('aiApplications')">进入应用管理</el-button>
@@ -55,6 +55,7 @@
         </section>
         <section v-if="fields">
           <h3>现场参数</h3>
+          <p v-if="current.review">提交人 #{{current.review.actor}} · {{pending?'待其他管理员审核':current.review.state==='approved'?'审核通过':current.review.state==='rejected'?'已退回':'已撤回'}} {{current.review.note}}</p>
           <p>可调项由每个任务单独保存。关闭开关后，盒子只能使用云端默认值。</p>
           <p>规则模式 1 常规检测 · 2 越过水平线 · 3 聚集 · 4 目标计数。持续时间与连续帧作用于告警节点。多边形由现场绘制，请在检测区域中加入该选项并保留常规默认值。</p>
           <el-checkbox v-for="(v,k) in extra" :key="k" :disabled="locked" :model-value="!!fields.Advanced?.[k]" @change="toggleRule(k,$event)">{{v[0]}}</el-checkbox>
@@ -85,7 +86,19 @@
             <el-tag :type="ready?'success':'warning'">{{ready?(current.digest?'已发布 · 依赖有效':'预检通过'):report?.issues.length?'预检未通过':'请重新预检'}}</el-tag>
             <div class="actions">
               <el-button @click="check">重新预检</el-button>
-              <el-button v-if="canEdit&&!current.digest" type="primary" :disabled="!ready" @click="publish">发布应用</el-button>
+              <template v-if="canEdit&&!current.digest">
+                <template v-if="pending">
+                  <el-button v-if="current.review.mine" @click="decide('withdraw')">撤回送审</el-button>
+                  <template v-else>
+                    <el-button @click="decide('reject')">退回修改</el-button>
+                    <el-button type="primary" :disabled="!ready" @click="publish">审核并发布</el-button>
+                  </template>
+                </template>
+                <template v-else>
+                  <el-button type="primary" :disabled="!ready" @click="decide('submit')">提交审核</el-button>
+                  <el-button v-if="direct&&!current.review" :disabled="!ready" @click="publish">平台直接发布</el-button>
+                </template>
+              </template>
               <el-button v-if="canEdit&&current.digest" @click="go('aiPipeline',{app:current.app,from:'apps'})">编辑并保存新版本</el-button>
             </div>
           </header>
@@ -138,7 +151,9 @@ function toggleRule(k,on){
 const project=computed(()=>projects.value.find(p=>p.id===pid.value))
 const current=computed(()=>versions.value.find(r=>r.id===vid.value))
 const canEdit=computed(()=>project.value?.manage&&user.hasPerm('ai:pipeline:edit'))
-const locked=computed(()=>!!current.value?.digest||!canEdit.value)
+const direct=ref(false)
+const pending=computed(()=>current.value?.review?.state==='pending')
+const locked=computed(()=>pending.value||!!current.value?.digest||!canEdit.value)
 const manifest=computed(()=>report.value?.manifest)
 const ready=computed(()=>manifest.value&&!report.value.issues.length&&snapshot.value===JSON.stringify(fields.value))
 const path=()=>'/ai/projects/'+pid.value+'/publications'
@@ -178,6 +193,7 @@ async function load(id){
   try{
     const {data}=await request.get(path())
     versions.value=data.versions
+    direct.value=data.direct
     models.value=data.models
     if(!models.value.some(m=>m.id===model.value))model.value=models.value[0]?.id
     await pick(versions.value.find(r=>r.id===id)||versions.value[0])
@@ -194,6 +210,22 @@ async function create(){
     const {data}=await request.post(path()+'/indicator',{name:name.value,model:model.value})
     createDialog.value=false
     await load(data)
+  }finally{loading.value=false}
+}
+async function decide(action){
+  const id=vid.value
+  const body={action,digest:current.value.review?.digest}
+  if(action==='submit'){
+    if(!ready.value)return
+    Object.assign(body,{fields:fields.value,digest:report.value.digest})
+  }else{
+    body.note=(await ElMessageBox.prompt('请填写原因',action==='reject'?'退回修改':'撤回送审').catch(()=>null))?.value
+    if(!body.note?.trim())return
+  }
+  loading.value=true
+  try{
+    await request.post(path()+'/'+id+'/review',body,{timeout:40000})
+    await load(id)
   }finally{loading.value=false}
 }
 async function publish(){
