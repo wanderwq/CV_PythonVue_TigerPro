@@ -462,3 +462,116 @@ def test_v4_batch_input_and_audit(tenants, monkeypatch):
     assert client.post(url, json=dict(payload, Action="batch"), headers=a).status_code == 200
     with client.application.app_context():
         assert v4.EdgeRequest.query.one().status == "accepted"
+
+
+def resource_setup(tenants):
+    client, a, b, *_ = tenants
+    client.application.config.update(EDGE_V4_PREVIEW=True, EDGE_PREVIEW_WRITES=True)
+    with client.application.app_context():
+        db.session.add(User(id=1, username="platform-owner", password_hash="-"))
+        member = Role.query.filter_by(role_key="member").one()
+        for perm in ["ai:resource:*", "ai:edge:*"]:
+            member.menus.append(Menu(menu_name=perm, perms=perm))
+        db.session.commit()
+        admin = {"Authorization":"Bearer " + create_access_token(identity="1")}
+    return client, a, b, admin
+
+
+def test_resource_hub_entitlements_and_scope(tenants, monkeypatch):
+    from services import account_preview
+    client, a, b, admin = resource_setup(tenants)
+    path = "/api/ai/projects/resources"
+    payload = dict(source="data:lamp", target=10, customer=10, rights=["use"], days=5)
+    assert client.post(path+"/send", headers=a, json=payload).status_code == 403
+    assert client.post(path+"/send", headers=admin, json=dict(payload, customer=20)).status_code == 403
+    send = client.post(path+"/send", headers=admin, json=payload)
+    assert send.status_code == 200
+    data = send.json["data"]
+    assert len(data["quality"]) == 8 and not data["quality"]["分散度"]
+    assert len(client.get(path, headers=a).json["data"]["deliveries"]) == 1
+    assert not client.get(path, headers=b).json["data"]["deliveries"]
+    asset = data["asset"]
+    prefix = "/api/ai/projects/10"
+    assert client.get(f"{prefix}/download/{asset}",headers=a).status_code == 403
+    assert client.post(prefix+"/jobs",headers=a,json={"snapshotId":asset}).status_code == 403
+    assert client.post(f"{prefix}/fork/{asset}",headers=a).status_code == 403
+    assert client.post(f"{path}/{data['id']}/revoke",headers=admin).status_code == 200
+    assert client.get(prefix,headers=a).json["data"]["assets"] == []
+    again = dict(payload, rights=["use","train","download"])
+    assert client.post(path+"/send",headers=admin,json=again).status_code == 200
+    assert client.get(f"{prefix}/download/{asset}",headers=a).status_code == 200
+    assert client.post(prefix+"/jobs",headers=a,json={"snapshotId":asset}).status_code == 200
+    monkeypatch.setattr(account_preview, "call", lambda op: {"History":[]})
+    row = client.post(path+"/send",headers=admin,json=dict(payload,source="app:lamp",rights=["deploy"])).json["data"]
+    assert "graph" not in row
+    url = "/api/ai/projects/accounts/10/10"
+    apps = client.get(url,headers=a).json["data"]["Apps"]
+    received = next(v for v in apps if v.get("Policy"))
+    assert received["Policy"]["Customer"] == 10
+    assert "graph" not in received
+    assert client.post(f"{path}/{row['id']}/revoke",headers=admin).status_code == 200
+    assert not any(v.get("Policy") for v in client.get(url,headers=a).json["data"]["Apps"])
+
+
+def test_resource_import_binding(tenants, monkeypatch):
+    from services import resource_hub
+    from models.project import Release, ImportReview
+    client, a, b, admin = resource_setup(tenants)
+    path = "/api/ai/projects/resources"
+    url = path+"/10/imports"
+
+    def submit():
+        return client.post(url,headers=a,data={"name":"sample","file":(BytesIO(b"fixture"),"test.onnx")})
+
+    result = submit().json["data"]
+    assert result["status"] == "blocked"
+    monkeypatch.setattr(resource_hub, "scan", lambda p: dict(ok=True))
+    result = submit().json["data"]
+    review = path+f"/imports/{result['id']}/decision"
+    d = dict(approve=True,digest=result["digest"],note="reviewed")
+    for user in [a,b]:
+        assert client.post(review,headers=user,json=d).status_code == 403
+    assert client.post(review,headers=admin,json=dict(d,digest="changed")).status_code == 400
+    with client.application.app_context():
+        assert Release.query.count() == 0
+        original = resource_hub.quarantine() / db.session.get(ImportReview,result["id"]).blob
+        original.write_bytes(b"changed")
+    assert client.post(review,headers=admin,json=d).status_code == 400
+    original.write_bytes(b"fixture")
+    assert client.post(review,headers=admin,json=d).json["data"]["status"] == "approved"
+    assert client.post(review,headers=admin,json=d).status_code == 400
+    with client.application.app_context():
+        assert Release.query.one().digest == result["digest"]
+
+
+def test_p3_freeze_group_and_review(tenants, tmp_path):
+    from services import releases, annotation_reviews
+    client, a, _, _ = resource_setup(tenants)
+    with client.application.app_context():
+        ds = db.session.get(TrainingDataset, 10)
+        ds.status, ds.owner_ref = "ready", "user:10"
+        ds.set_class_list(["lamp"])
+        ds.yaml_path = "datasets/10/built/data.yaml"
+        db.session.commit()
+        base = tmp_path/"datasets/10"
+        for i, source in enumerate(["A", "B", "A", "B"]):
+            split = "train" if i < 2 else "val"
+            stem = f"{source}__{i}"
+            img = base/"built/images"/split/(stem+".jpg")
+            label = base/"built/labels"/split/(stem+".txt")
+            img.parent.mkdir(parents=True, exist_ok=True)
+            label.parent.mkdir(parents=True, exist_ok=True)
+            img.write_bytes(bytes([i]))
+            label.write_text("0 0.5 0.5 0.1 0.2")
+        r = dict(version=0, priority=True, resolved=False, reason="复核")
+        annotation_reviews.save_review(base,stem,img,r,"user:10")
+    endpoint = "/api/ai/projects/10/data"
+    body = dict(datasetId=10, groupSources=True)
+    assert client.post(endpoint,json=body,headers=a).status_code == 400
+    annotation_reviews.save_review(base,stem,img,dict(r,version=1,resolved=True),"user:10")
+    result = client.post(endpoint,json=body,headers=a)
+    assert result.status_code == 200
+    info = result.json["data"]["info"]
+    assert info["reviewers"] == ["user:10"]
+    assert set(info["sourceGroups"].values()) == {"train","val"}
+    assert info["counts"] == {"train":2,"val":2,"test":0}

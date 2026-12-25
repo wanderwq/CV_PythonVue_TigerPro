@@ -207,7 +207,7 @@
         <template v-if="action==='deploy'">
           <el-form-item label="应用版本">
             <el-select v-model="chosen" placeholder="选择应用版本" @change="choose">
-              <el-option v-for="a in options" :key="key(a)" :value="key(a)" :label="(a.Sample?'[示例] ':'')+a.Name+' · V'+a.Version" />
+              <el-option v-for="a in options" :key="key(a)" :value="key(a)" :label="(a.Sample?'[示例] ':a.Policy?'[定向] ':'')+a.Name+' · V'+a.Version" />
             </el-select>
           </el-form-item>
           <p>可选示例应用或当前项目已绑定模型的 BM1684X 应用。测试只验证授权和依赖，不传输权重。</p>
@@ -290,7 +290,7 @@ const title=computed(()=>labels[action.value]||'')
 const isCloud=computed(()=>['activate','issue'].includes(action.value))
 const can=right=>store.hasPerm('ai:edge:'+right)&&(right==='activate'||project.value?.manage)
 const occupied=id=>tasks.value.filter(t=>t.Running&&t.Settings[id]).length
-const storage=computed(()=>Object.entries({Datasets:'数据集',Models:'已登记模型',Weights:'训练权重',Runs:'训练运行目录'})
+const storage=computed(()=>Object.entries({Datasets:'数据集',Models:'已登记模型',Weights:'训练权重',Runs:'训练运行目录',Versions:'自有冻结版本',PendingModels:'待审模型'})
   .map(([key,name])=>({name,bytes:state.value?.StorageBreakdown?.[key]||0})))
 const metrics=computed(()=>fields.map(([key,name,unit,icon])=>{
   const s=state.value

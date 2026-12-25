@@ -78,7 +78,7 @@ def attach_reviews(root, samples):
     return rule
 
 
-def save_review(root, stem, image, body):
+def save_review(root, stem, image, body, reviewer=None):
     """Write one marker. A stale browser must never replace another review."""
     if not isinstance(body, dict) or type(body.get("version")) is not int:
         raise ValueError("缺少复核版本")
@@ -107,6 +107,8 @@ def save_review(root, stem, image, body):
             if review["resolved"] and body.get("beltVersion") != rule["version"]:
                 raise ReviewConflict("占比已变化，请刷新后按新比例复核")
             review["beltPercent"] = rule["percent"]
+        if reviewer:
+            review["reviewer"] = reviewer
         review["version"] = version + 1
         review["updatedAt"] = datetime.now(timezone.utc).isoformat()
         conn.execute("INSERT OR REPLACE INTO reviews VALUES (?, ?, ?)",

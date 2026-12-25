@@ -230,6 +230,8 @@ def get_model(mid):
 @ai_model_bp.post("/upload")
 @permission_required("ai:model:add")
 def upload_weight():
+    if current_app.config.get("EDGE_V4_PREVIEW"):
+        return jsonify(code=403, message="请前往资源中心提交 PT 或 ONNX 文件并完成独立审核"), 403
     file = request.files.get("file")
     if file is None or not file.filename:
         return jsonify(code=400, message="未接收到文件"), 400
@@ -632,6 +634,8 @@ def convert_standalone():
             access.check_weight(owned_model.file_path)
         out_mode, custom_subdir = "custom", access.new_model_folder(access.actor())
 
+    if current_app.config.get("EDGE_V4_PREVIEW") and (has_upload or not model_id):
+        return jsonify(code=403, message="请使用已审核并登记的模型"), 403
     if has_upload:
         filename = secure_filename(upload_file.filename)
         ext = os.path.splitext(filename)[1].lower()
@@ -1299,6 +1303,8 @@ def _fetch_person_reid_weight(folder, sub):
 @permission_required("ai:model:add")
 def fetch_weight(mid):
     """从模型来源拉取权重到服务器（按来源 URL 自动分流 HuggingFace / ModelScope / Roboflow）。"""
+    if current_app.config.get("EDGE_V4_PREVIEW"):
+        raise Forbidden("请使用资源中心的模型送审入口")
     m = AiModel.query.get_or_404(mid)
     access.require_owner(m)
     if m.public_base:

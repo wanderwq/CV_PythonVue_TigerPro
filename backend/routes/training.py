@@ -604,7 +604,7 @@ def annotate_review(did, stem):
         return jsonify(code=400, message="该数据集不支持在线复核"), 400
     try:
         image = get_sample_image_path(root / "raw", stem)
-        review = save_review(root, stem, image, request.get_json(silent=True))
+        review = save_review(root, stem, image, request.get_json(silent=True), reviewer=access.actor())
     except FileNotFoundError:
         return jsonify(code=404, message="图片不存在"), 404
     except ValueError as exc:

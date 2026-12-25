@@ -33,7 +33,7 @@ export function activeMenuKey({ path, query }) {
   return path
 }
 
-export function buildNavigation(routers, canListModels, canManageApps = true, canListEdge = false) {
+export function buildNavigation(routers, canListModels, canManageApps = true, canListEdge = false, canListResources = false) {
   const available = new Map(leaves(routers).map(m => [m.path, m]))
   // The workshop is a client route. The scenarios page also supports older menu seeds.
   available.delete('/index')
@@ -74,6 +74,7 @@ export function buildNavigation(routers, canListModels, canManageApps = true, ca
     { name: '工作空间', items: [
       { path: '/index', name: '工作台', icon: 'House' },
       project,
+      canListResources && {path:'/ai/resources',name:'资源中心',icon:'Files'},
       submenu('data', '数据中心', 'Coin', [trains[1], trains[2]]),
       submenu('models', '模型中心', 'Box', [
         take('/ai/model'), take('/ai/model/convert'), take('/ai/image', shortcuts[0]), trains[0], trains[3],

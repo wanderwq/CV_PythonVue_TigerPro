@@ -90,6 +90,7 @@ const routes = [
       { path: 'ai/edge-deploy', name: 'edgeDeploy', component: () => import('../views/ai/Edge.vue'), meta: { title: '应用下发' } },
       { path: 'ai/edge-tasks', name: 'edgeTasks', component: () => import('../views/ai/Edge.vue'), meta: { title: '模拟盒子' } },
       { path: 'ai/edge-devices', name: 'edgeDevices', component: () => import('../views/ai/Edge.vue'), meta: { title: '边缘设备' } },
+      { path: 'ai/resources', name: 'resources', component: () => import('../views/ai/Resources.vue'), meta: { title: '资源中心' } },
       { path: 'ai/edge-licenses', name: 'edgeLicenses', component: () => import('../views/ai/Edge.vue'), meta: { title: '账户授权' } },
       { path: 'ai/projects', name: 'aiProjects', component: () => import('../views/ai/projects/index.vue'), meta: { title: '项目中心' } },
       { path: 'ai/training', name: 'aiTraining', component: () => import('../views/ai/training/index.vue'), meta: { title: '模型训练' } }
@@ -140,7 +141,7 @@ router.beforeEach(async (to) => {
     }
   }
   const permission = {
-    edgeDeploy:'ai:edge:list', edgeTasks:'ai:edge:list', edgeDevices:'ai:edge:list', edgeLicenses:'ai:edge:list',
+    resources:'ai:resource:list', edgeDeploy:'ai:edge:list', edgeTasks:'ai:edge:list', edgeDevices:'ai:edge:list', edgeLicenses:'ai:edge:list',
     aiProjects:'ai:training:list', aiTraining:'ai:training:list',
     aiModel:'ai:model:list', aiModelConvert:'ai:model:list',
     aiPipeline:'ai:pipeline:list', aiPipelineMetrics:'ai:pipeline:query',

@@ -722,6 +722,10 @@ def seed_ai_menus():
                               (2609, "模拟离线交付", "deliver"),
                               (2610, "客户套餐激活", "activate"), (2611, "边缘任务操作", "operate")]:
         _ensure_ai_menu(mid, 260, name, "F", "ai:edge:" + action)
+    for mid, name, action in [(2612, "资源中心", "list"), (2613, "定向下发", "send"),
+                              (2614, "导入 PT", "pt"), (2615, "导入 ONNX", "onnx"),
+                              (2616, "审核模型", "review")]:
+        _ensure_ai_menu(mid, 260, name, "F", "ai:resource:" + action)
     _ensure_ai_menu(2604, 260, "训练删除", "F", "ai:training:remove")
     _regroup_model_menus()
     _regroup_eva_pipeline_menus()

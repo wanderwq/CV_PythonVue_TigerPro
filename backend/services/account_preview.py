@@ -88,6 +88,9 @@ def catalog(org, pid):
         return []
     apps = [dict(ID=key, Name=name, Version=v, Models=models, Chip="BM1684X", Sample=True)
             for key, name, v, models in SAMPLES]
+    if has_perm(current_user(), "ai:resource:list"):
+        from services.resource_hub import app_catalog
+        apps.extend(app_catalog(pid, org))
     if not has_perm(current_user(), "ai:pipeline:query"):
         return apps
     from services.eva_catalog import MODELS
@@ -105,9 +108,15 @@ def catalog(org, pid):
                 if node["type"] not in MODELS:
                     continue
                 r = require(pid, node["config"]["releaseId"], kind="model")
+                if current_app.config.get("EDGE_V4_PREVIEW"):
+                    from services.releases import rights, verify
+                    allowed = rights(pid, r)
+                    if r.project != pid and "deploy" not in allowed:
+                        raise Forbidden("共享模型未授权设备下发")
+                    verify(r)
                 # Identity follows the model family across independent release versions.
                 models.add(model_identity(r))
-        except (Forbidden, KeyError, TypeError, ValueError):
+        except (Forbidden, KeyError, TypeError, ValueError, OSError):
             continue
         if models:
             apps.append(dict(ID=f"eva-{app.id}", Name=app.name, Version=version.version,
@@ -166,6 +175,8 @@ def validated(body, scope):
         if not item:
             raise Forbidden("应用版本不可用，请重新选择")
         data["App"] = {k: item[k] for k in ("ID", "Name", "Version", "Models", "Chip")}
+        if "Policy" in item:
+            data["App"]["Policy"] = item["Policy"]
         if "Targets" not in fields:
             data["App"]["Streams"] = integer(x["Streams"], 1, 16)
         else:
@@ -207,8 +218,19 @@ def usage(org):
     for job in jobs:
         roots.append(("Weights", base / "training" / "weights" / str(job.id)))
         roots.append(("Runs", base / "training" / "runs" / str(job.id)))
+    if current_app.config.get("EDGE_V4_PREVIEW"):
+        from services.releases import root as version_dir
+        from services.resource_hub import quarantine
+        from models.project import ImportReview
+        breakdown.update(Versions=0, PendingModels=0)
+        owned = db.session.query(Project.id).filter_by(org=org)
+        roots.extend(("Versions", version_dir(v)) for v in Release.query.filter(Release.project.in_(owned)))
+        roots.extend(("PendingModels", quarantine() / r.blob) for r in
+                     ImportReview.query.filter(ImportReview.project.in_(owned), ImportReview.status=="pending"))
     for kind, root in roots:
-        if not root.is_relative_to(base) or root == base or root.is_symlink() or root.resolve() != root:
+        if kind not in {"Versions","PendingModels"} and (not root.is_relative_to(base) or root == base):
+            continue
+        if root.is_symlink() or root.resolve() != root:
             continue
         for f in ([root] if root.is_file() else root.rglob("*")):
             if f.is_symlink() or not f.is_file():
@@ -304,6 +326,11 @@ def attach_account(bp, project_for):
                 t = next((t for t in customer_state(scope)["Pending"] if t["ID"] == data["ID"]), None)
                 if not t or not has_perm(current_user(), "ai:edge:" + ACTIONS[t["Action"]][0]):
                     raise Forbidden("无权处理此离线订单或已完成")
+                if op != "confirm" and t.get("App") and t["App"].get("Policy"):
+                    app = t["App"]
+                    if not any(a.get("Policy") == app["Policy"] and a["ID"] == app["ID"]
+                               for a in catalog(customer, pid)):
+                        raise Forbidden("应用定向授权已失效，无法继续导入")
             if op in ("file", "receive", "estimate", "quote", "batchEstimate"):
                 return jsonify(code=0, data=call(data))
             # Persist the intent before dispatch. Codes and signed files are never logged.

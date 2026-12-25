@@ -6,7 +6,7 @@
       <div class="choices">
         <el-select v-model="version" placeholder="选择应用版本" :disabled="busy" @change="reset">
           <el-option v-for="a in state.Apps" :key="key(a)" :value="key(a)"
-                     :label="(a.Sample?'[示例] ':'')+a.Name+' · V'+a.Version"/>
+                     :label="(a.Sample?'[示例] ':a.Policy?'[定向] ':'')+a.Name+' · V'+a.Version"/>
         </el-select>
         <el-select v-model="group" clearable placeholder="全部分组" :disabled="busy" @change="reset">
           <el-option v-for="g in groups" :key="g" :value="g" :label="g"/>

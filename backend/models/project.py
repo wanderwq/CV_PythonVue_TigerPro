@@ -70,3 +70,39 @@ class Binding(db.Model):
     previous = db.Column(db.JSON)
     candidate = db.Column(db.JSON)
     __table_args__ = (db.UniqueConstraint("pipeline", "camera"),)
+
+
+class ResourceDelivery(db.Model):
+    __tablename__ = "p3_resource_delivery"
+    id = db.Column(db.Integer, primary_key=True)
+    customer = db.Column(db.Integer, nullable=False)
+    target = db.Column(db.Integer, nullable=False, index=True)
+    issuer = db.Column(db.Integer, nullable=False)
+    kind = db.Column(db.String(12), nullable=False)
+    name = db.Column(db.String(150), nullable=False)
+    version = db.Column(db.Integer, nullable=False)
+    digest = db.Column(db.String(64), nullable=False)
+    content = db.Column(db.JSON, nullable=False)
+    grant_id = db.Column(db.Integer, unique=True)
+    rights = db.Column(db.JSON, nullable=False)
+    expires = db.Column(db.DateTime, nullable=False)
+    revoked = db.Column(db.Boolean, default=False, nullable=False)
+    created = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class ImportReview(db.Model):
+    __tablename__ = "p3_import_review"
+    id = db.Column(db.Integer, primary_key=True)
+    project = db.Column(db.Integer, nullable=False, index=True)
+    author = db.Column(db.Integer, nullable=False)
+    name = db.Column(db.String(100), nullable=False)
+    blob = db.Column(db.String(64), nullable=False)
+    digest = db.Column(db.String(64), nullable=False)
+    size = db.Column(db.Integer, nullable=False)
+    report = db.Column(db.JSON, nullable=False)
+    status = db.Column(db.String(20), nullable=False)
+    reviewer = db.Column(db.Integer)
+    note = db.Column(db.String(400))
+    asset = db.Column(db.Integer)
+    created = db.Column(db.DateTime, default=datetime.utcnow)
+    decided = db.Column(db.DateTime)

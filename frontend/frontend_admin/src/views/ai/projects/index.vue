@@ -34,7 +34,7 @@
           <el-button v-if="store.hasPerm('ai:edge:list') && state.project.org" @click="router.push({name:'edgeDeploy',query:{project:pid}})">边缘应用下发</el-button>
         <el-button type="primary" @click="router.push({path:'/ai/applications',query:{project:pid}})">应用管理与编排</el-button>
       </div>
-      <p v-if="tab === 4">这里管理项目之间的数据与模型版本共享。<el-button v-if="store.hasPerm('ai:edge:list') && state.project.org" link type="primary" @click="router.push({ name:'edgeLicenses', query:{project:pid} })">查看客户账户授权</el-button></p>
+      <p v-if="tab === 4">这里管理项目之间的数据与模型版本共享。<el-button v-if="store.hasPerm('ai:resource:list')" link type="primary" @click="router.push({name:'resources',query:{project:pid}})">进入资源中心</el-button><el-button v-if="store.hasPerm('ai:edge:list') && state.project.org" link type="primary" @click="router.push({ name:'edgeLicenses', query:{project:pid} })">查看客户账户授权</el-button></p>
       <template v-if="tab === 0">
         <div class="tools">
           <h3>数据集版本</h3>
@@ -67,7 +67,7 @@
             >
               <el-option
                 v-for="a in models.filter(
-                  (a) => a.rights.includes('copy') && a.info.filename.endsWith('.pt'),
+                  (a) => a.rights.includes(a.rights.includes('view')?'train':'copy') && a.info.filename.endsWith('.pt'),
                 )"
                 :key="a.id"
                 :label="label(a)"
@@ -133,7 +133,7 @@
             ><template #default="{ row }"
               ><b>{{ label(row) }}</b>
               <p>
-                {{ row.project === pid ? '本项目' : '授权自项目 #' + row.project }} ·
+                {{ row.project === pid ? '本项目' : row.project ? '授权自项目 #' + row.project : '平台定向下发' }} ·
                 {{ row.digest.slice(0, 10) }}
               </p></template
             ></el-table-column
@@ -141,7 +141,7 @@
           <el-table-column label="来源" min-width="160"
             ><template #default="{ row }">
               <div>
-                {{ row.info.job ? '训练 #' + row.info.job : row.info.modelKey || '数据集 #' + row.source }}
+                {{ row.info.job ? '训练 #' + row.info.job : row.info.modelKey || (row.source?'数据集 #' + row.source:row.info.splitBasis||'指定版本') }}
               </div>
               <span v-if="row.parent">父版本 #{{ row.parent }}</span>
               <span v-if="row.info.snapshotId">数据 #{{ row.info.snapshotId }}</span>
@@ -201,7 +201,7 @@
           >
           <el-table-column label="权限"
             ><template #default="{ row }">{{
-              row.rights.map((k) => rights[k]).join('、')
+              row.rights.map((k) => ({...rights,train:'二次训练',view:'查看',deploy:'下发设备'})[k]).join('、')
             }}</template></el-table-column
           >
           <el-table-column label="到期时间"
@@ -264,6 +264,8 @@
           <el-form-item label="数据系列名称"
             ><el-input v-model="data.family" placeholder="默认沿用父版本或数据集名称"
           /></el-form-item>
+          <el-checkbox v-model="data.groupSources">按拍摄来源划分训练与验证集</el-checkbox>
+          <p v-if="data.groupSources">使用「来源__帧号」命名，例如 A01__0001.jpg。同一拍摄来源只进入一个集合，独立测试集保持锁定。</p>
           <el-checkbox v-model="data.negative">我已确认空标注是负样本</el-checkbox>
           <p>请先检查标注。发布会复制文件、校验重复图片和标注坐标，并冻结训练、验证及测试划分。</p>
           <el-button type="primary" :disabled="!data.datasetId" @click="submit('data', data)"
@@ -450,7 +452,7 @@ const visibleTabs = computed(() => [
   ...(steps.value.find(step => step.tabs.includes(tab.value))?.tabs || []), 4, 5,
 ])
 const label = (a) => a.family + ' · v' + a.version + ' (#' + a.id + ')'
-const usable = (a) => a.rights.includes('use')
+const usable = (a) => a.kind==='data' && a.rights.includes('view') ? a.rights.includes('train') : a.rights.includes('use')
 const date = (x) => new Date(x + 'Z').toLocaleString()
 const metrics = (m) =>
   Object.entries(m || {})

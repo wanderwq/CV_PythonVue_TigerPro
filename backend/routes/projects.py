@@ -23,6 +23,7 @@ from services import releases as rel, asset_access as access
 from services.organization_auth import current_context
 from services.edge_preview import attach_edge
 from services.account_preview import attach_account
+from services.resource_hub import attach_resources
 from services.training import normalize_train_hyperparams, test_predict
 
 project_bp = Blueprint("projects", __name__, url_prefix="/api/ai/projects")
@@ -56,6 +57,7 @@ def project_for(pid, owner=False):
 
 attach_edge(project_bp, project_for)
 attach_account(project_bp, project_for)
+attach_resources(project_bp, project_for)
 
 
 def audit(pid, action, aid=None, **info):
@@ -140,6 +142,9 @@ def members(pid):
 
 
 def asset_data(pid, a):
+    shared = pid != a.project and current_app.config.get("EDGE_V4_PREVIEW")
+    info = {k:v for k,v in a.info.items() if k in {"counts","classes","filename","modelKey","splitBasis",
+                                                  "added","modified","removed"}} if shared else a.info
     return dict(
         id=a.id,
         kind=a.kind,
@@ -147,9 +152,9 @@ def asset_data(pid, a):
         family=a.family,
         version=a.version,
         parent=a.parent,
-        source=a.source,
+        source=None if shared else a.source,
         digest=a.digest,
-        info=a.info,
+        info=info,
         rights=sorted(rel.rights(pid, a)),
         created=a.created.isoformat(),
         author=a.author,
@@ -208,10 +213,12 @@ def overview(pid):
 @project_bp.post("/<int:pid>/data")
 @permission_required("ai:training:edit")
 def freeze(pid):
-    project_for(pid, True)
+    project = project_for(pid, True)
     d = request.json
     ds = TrainingDataset.query.get_or_404(int(d["datasetId"]))
     access.require_owner(ds)
+    if current_app.config.get("EDGE_V4_PREVIEW") and ds.work_org != project.org:
+        raise Forbidden("数据集与项目所属客户不一致，历史资产须先核实归属")
     marker = Path(current_app.config["UPLOAD_FOLDER"]) / "datasets" / str(ds.id) / ".project"
     if marker.exists() and int(marker.read_text()) != pid:
         raise Forbidden("草稿属于其他项目")
@@ -237,7 +244,7 @@ def freeze(pid):
         "data",
         family,
         ds.id,
-        lambda dest: rel.snapshot_data(ds, dest, parent, d.get("negative") is True),
+        lambda dest: rel.snapshot_data(ds, dest, parent, d.get("negative") is True, d.get("groupSources") is True),
         parent.id if parent else None,
     )
     return ok(asset_data(pid, a))
@@ -286,14 +293,14 @@ def fork(pid, aid):
 def plan_job(pid):
     project_for(pid, owner=bool(access.bridge_owner()))
     d = request.json
-    a = rel.require(pid, d["snapshotId"], kind="data")
+    a = rel.require(pid, d["snapshotId"], "train", "data")
     base = d.get("baseModel", "yolo11s.pt")
     if base not in {"yolo11n.pt", "yolo11s.pt", "yolov8n.pt", "yolov8s.pt"}:
         raise ValueError("基座模型不可用")
     hp = normalize_train_hyperparams(d)
     hp.update(snapshotId=a.id, projectId=pid, createdBy=current_user().id, digest=a.digest)
     if d.get("parentModelId"):
-        parent = rel.require(pid, d["parentModelId"], "copy", "model")
+        parent = rel.require(pid, d["parentModelId"], "train", "model")
         if not parent.info["filename"].endswith(".pt"):
             raise ValueError("微调需要 PT 权重")
         if parent.info.get("classes") and parent.info["classes"] != a.info["classes"]:
@@ -318,12 +325,14 @@ def plan_job(pid):
 @project_bp.post("/<int:pid>/models")
 @permission_required("ai:training:edit")
 def register(pid):
-    project_for(pid, True)
+    project = project_for(pid, True)
     d = request.json
     parent = None
     if d.get("jobId"):
         job = TrainingJob.query.get_or_404(int(d["jobId"]))
         access.require_owner(job)
+        if current_app.config.get("EDGE_V4_PREVIEW") and job.work_org != project.org:
+            raise Forbidden("训练任务与项目客户不一致")
         hp = job.hyperparams_dict()
         if hp.get("projectId", pid) != pid:
             raise Forbidden("任务不属于此项目")
@@ -349,6 +358,8 @@ def register(pid):
 
         m = AiModel.query.get_or_404(int(d["modelId"]))
         access.require_owner(m)
+        if current_app.config.get("EDGE_V4_PREVIEW") and (m.work_org != project.org or m.public_base):
+            raise Forbidden("请通过资源中心指定客户和版本，不能直接导出公共权重")
         if (
             m.task
             not in {
@@ -473,6 +484,8 @@ def grant(pid):
         or (target.org != p.org and not current_user().is_admin)
     ):
         raise ValueError("目标项目无效")
+    if current_app.config.get("EDGE_V4_PREVIEW") and target.org != p.org:
+        raise Forbidden("跨客户下发请使用资源中心")
     allowed = set(d.get("rights") or [])
     if not allowed or allowed - rel.RIGHTS:
         raise ValueError("请选择授权范围")
@@ -533,6 +546,8 @@ def validation_image(pid, aid, position):
 def download(pid, aid):
     project_for(pid)
     a = rel.require(pid, aid, "download")
+    if a.kind == "model" and current_app.config.get("EDGE_V4_PREVIEW") and not has_perm(current_user(), "ai:model:download"):
+        raise Forbidden("缺少模型下载权限")
     path = rel.verify(a)
     audit(pid, "下载版本", aid)
     if a.kind == "model":

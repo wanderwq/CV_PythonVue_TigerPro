@@ -19,6 +19,10 @@ RIGHTS = {"use", "copy", "download", "delegate"}
 
 
 def storage():
+    if current_app.config.get("EDGE_V4_PREVIEW"):
+        if current_app.testing:
+            return Path(current_app.config["UPLOAD_FOLDER"]) / ".test-releases"
+        return Path(current_app.instance_path) / "releases"
     return Path(current_app.config["UPLOAD_FOLDER"]).resolve().parent / ".ai-releases"
 
 
@@ -35,6 +39,17 @@ def fingerprint(data):
 
 
 def accessible(grant):
+    if current_app.config.get("EDGE_V4_PREVIEW") and grant:
+        from models.project import ResourceDelivery
+        record = ResourceDelivery.query.filter_by(grant_id=grant.id).first()
+        if record:
+            from flask import has_request_context
+            from security import has_perm, current_user
+            if has_request_context() and not has_perm(current_user(), "ai:resource:list"):
+                return False
+            project = db.session.get(Project, grant.target)
+            if not project or record.revoked or record.customer != project.org or record.target != project.id:
+                return False
     visited = set()
     while grant:
         if grant.id in visited or grant.revoked or grant.expires <= datetime.utcnow():
@@ -59,7 +74,10 @@ def rights(project, asset):
 
 def require(project, aid, action="use", kind=None):
     a = db.session.get(Release, int(aid))
-    if not a or (kind and a.kind != kind) or action not in rights(project, a):
+    allowed = rights(project, a) if a else set()
+    if action == "train" and "view" not in allowed:
+        action = "copy" if kind == "model" else "use"
+    if not a or (kind and a.kind != kind) or action not in allowed:
         raise Forbidden("未获得指定版本的操作权限，或授权已失效")
     return a
 
@@ -71,7 +89,15 @@ def root(a):
 def verify(a):
     folder = root(a)
     if a.kind == "model":
-        path = folder / a.info["filename"]
+        if a.info.get("publicId"):
+            from models.ai_model import AiModel
+            from services.resource_hub import public_path
+            m = db.session.get(AiModel, a.info["publicId"])
+            if not m:
+                raise Forbidden("公共模型不可用")
+            path = public_path(m)
+        else:
+            path = folder / a.info["filename"]
         if not path.is_file() or sha(path) != a.digest:
             raise ValueError("模型权重缺失或指纹不符")
         return path
@@ -97,7 +123,7 @@ def spec(folder, classes):
     return dict(path=str(folder), train="images/train", val="images/val", names=classes, nc=len(classes))
 
 
-def snapshot_data(ds, dest, parent=None, negative=False):
+def snapshot_data(ds, dest, parent=None, negative=False, group_sources=False):
     uploads = Path(current_app.config["UPLOAD_FOLDER"]).resolve()
     folder = uploads / "datasets" / str(ds.id)
     draft = folder / "raw"
@@ -132,7 +158,31 @@ def snapshot_data(ds, dest, parent=None, negative=False):
         previous = {}
         previous_split = {}
 
+    groups = {}
+    if group_sources:
+        # Only a declared camera prefix is evidence of capture origin.
+        candidates = {im.stem.partition("__")[0] for im in (source / "images").rglob("*")
+                      if im.suffix.lower() in IMG_EXTENSIONS and "__" in im.stem}
+        previous_groups = parent.info.get("sourceGroups", {}) if parent else {}
+        if len(candidates) < 2:
+            raise ValueError("按拍摄来源划分至少需要两个来源，请使用 来源__帧号 文件名")
+        holdout = {im.stem.partition("__")[0] for im in (source / "images/test").rglob("*")
+                   if im.suffix.lower() in IMG_EXTENSIONS}
+        available = sorted(candidates - holdout, key=lambda key: hashlib.sha256(key.encode()).digest())
+        if len(available) < 2:
+            raise ValueError("除独立测试集外需至少两个拍摄来源")
+        cut = max(1, min(len(available)-1, round(len(available)*(ds.split_ratio or 0.8))))
+        groups = {key: previous_groups.get(key, "train" if i < cut else "val") for i,key in enumerate(available)}
+        groups.update({key: "test" for key in holdout})
+
     def add(image, label, split):
+        if group_sources:
+            camera, separator, frame = image.stem.partition("__")
+            if not camera or not separator or not frame or camera not in groups:
+                raise ValueError("全部样本需按 来源__帧号 命名，确保同一来源不会跨集合")
+            if (split == "test") != (groups[camera] == "test"):
+                raise ValueError("独立测试集与训练或验证集包含相同拍摄来源")
+            split = groups[camera]
         if (
             image.is_symlink()
             or label.is_symlink()
@@ -200,25 +250,45 @@ def snapshot_data(ds, dest, parent=None, negative=False):
     if not counts["train"] or not counts["val"]:
         raise ValueError("训练集和验证集都不能为空")
     manifest = dict(classes=classes, files=files)
+    if current_app.config.get("EDGE_V4_PREVIEW"):
+        import sqlite3
+        from contextlib import closing
+        reviews = folder / ".annotation-reviews.sqlite3"
+        reviewers = set()
+        if reviews.is_file():
+            with closing(sqlite3.connect(reviews.resolve().as_uri()+"?mode=ro", uri=True)) as conn:
+                for stem, sha256, raw in conn.execute("select stem, image_sha, data from reviews"):
+                    if sha256 not in seen:
+                        continue
+                    row = json.loads(raw)
+                    if not row.get("resolved"):
+                        raise ValueError(f"样本 {stem} 有未解决的复核意见")
+                    if row.get("reviewer"):
+                        reviewers.add(row["reviewer"])
+        manifest["sourceGroups"] = groups
+        manifest["reviewers"] = sorted(reviewers)
+        manifest["splitBasis"] = "按拍摄来源分组" if groups else "沿用构建或派生划分"
     (dest / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False))
     (dest / "data.yaml").write_text(yaml.safe_dump(spec(dest, classes), allow_unicode=True))
     return fingerprint(manifest), dict(
         classes=classes,
         counts=counts,
+        **{k:manifest[k] for k in ("sourceGroups","reviewers","splitBasis") if k in manifest},
         added=len(files.keys() - previous.keys()),
         removed=len(previous.keys() - files.keys()),
         modified=sum(files[k] != previous[k] for k in files.keys() & previous.keys()),
     )
 
 
-def publish(project, author, kind, family, source, builder, parent=None):
+def publish(project, author, kind, family, source, builder, parent=None, *, commit=True):
     if not family or len(family) > 100:
         raise ValueError("请输入版本系列名，最长 100 字")
     dest = storage() / uuid.uuid4().hex
     dest.mkdir(parents=True)
     try:
         digest, info = builder(dest)
-        db.session.query(Project).filter_by(id=project).with_for_update().one()
+        if project:
+            db.session.query(Project).filter_by(id=project).with_for_update().one()
         q = Release.query.filter_by(project=project, kind=kind, family=family)
         latest = q.order_by(Release.version.desc()).with_for_update().first()
         old = q.filter_by(digest=digest).first()
@@ -240,7 +310,8 @@ def publish(project, author, kind, family, source, builder, parent=None):
         db.session.add(asset)
         db.session.flush()
         db.session.add(Activity(project=project, author=author, action="发布版本", asset=asset.id))
-        db.session.commit()
+        if commit:
+            db.session.commit()
         return asset
     except Exception:
         db.session.rollback()
@@ -263,12 +334,12 @@ def job_inputs(job, check=True):
     hp = job.hyperparams_dict()
     if not hp.get("snapshotId"):
         return job.dataset, None
-    a = require(hp["projectId"], hp["snapshotId"], kind="data")
+    a = require(hp["projectId"], hp["snapshotId"], "train", "data")
     if check:
         verify(a)
     base = None
     if hp.get("parentModelId"):
-        m = require(hp["projectId"], hp["parentModelId"], "copy", "model")
+        m = require(hp["projectId"], hp["parentModelId"], "train", "model")
         base = verify(m) if check else root(m) / m.info["filename"]
     from types import SimpleNamespace
 
