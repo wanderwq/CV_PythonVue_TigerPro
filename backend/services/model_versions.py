@@ -81,7 +81,8 @@ def protected_path(relative):
     path = resolve_managed_model_path(current_app.config["UPLOAD_FOLDER"], relative)
     if not path:
         return False
-    paths = db.session.query(AiModel.file_path).join(ModelRevision, ModelRevision.model_id == AiModel.id)
+    paths = db.session.query(AiModel.file_path).filter(
+        db.or_(AiModel.public_base.is_(True), AiModel.id.in_(db.session.query(ModelRevision.model_id))))
     for (value,) in paths:
         target = resolve_managed_model_path(current_app.config["UPLOAD_FOLDER"], value)
         if target and (target == path or path in target.parents):

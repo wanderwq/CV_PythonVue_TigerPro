@@ -197,3 +197,34 @@ def test_mapping_covers_scoped_models(tenants):
     from models.org_asset import OrgAsset
     expected = {c.__tablename__ for c in OrgAsset.__subclasses__()}
     assert set(ASSETS) == expected | {"ai_project"}
+
+
+def test_catalog_is_opt_in_and_read_only_even_with_model_edit_rights(tenants):
+    client, a, b, switched, _ = tenants
+    root = "/api/ai/model"
+    with client.application.app_context():
+        db.session.add_all([
+            AiModel(id=101, model_name="published", public_base=True, source_url="kyeeai"),
+            AiModel(id=102, model_name="disabled", public_base=True, status="1"),
+            AiModel(id=103, model_name="unreviewed", source_url="kyeeai"),
+        ])
+        db.session.commit()
+    for h, own in ((a, 10), (b, 20), (switched, 20)):
+        rows = client.get(root, headers=h).get_json()["data"]["rows"]
+        assert {row["id"] for row in rows} == {own,101}
+        assert next(row for row in rows if row["id"] == 101)["catalogReadOnly"]
+        for path in ("/101/download", "/101/versions"):
+            assert client.get(root+path, headers=h).status_code == 403
+        assert client.delete(root+"/101", headers=h).status_code == 403
+        assert client.put(root+"/101", headers=h, json={"status":"1"}).status_code == 403
+        assert client.post(root+"/batch-delete", headers=h, json={"ids":[101]}).status_code == 403
+        assert client.get(root+"/102", headers=h).status_code == 404
+    r = client.post(root, headers=a,json={"modelName":"untrusted","sourceUrl":"kyeeai","publicBase":True})
+    assert r.status_code == 201 and not r.json["data"]["publicBase"]
+    assert client.get(root+"/"+str(r.json["data"]["id"]),headers=b).status_code == 404
+    with client.application.app_context():
+        role = Role.query.filter_by(role_key="member").one()
+        role.menus = [m for m in role.menus if m.perms != "ai:model:*"]
+        db.session.commit()
+    assert client.get(root, headers=a).status_code == 403
+    assert client.get("/inventory", headers=a).json["models"] == 2

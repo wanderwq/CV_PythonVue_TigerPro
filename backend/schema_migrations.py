@@ -28,6 +28,9 @@ def migrate_schema(db):
     ):
         add_columns(table, [("work_org", "ADD COLUMN work_org INTEGER NULL")])
 
+    # Never grant public visibility based on a source label or missing organization.
+    add_columns("ai_model", [("public_base", "ADD COLUMN public_base BOOLEAN NOT NULL DEFAULT 0")])
+
     # Unknown historical owners stay NULL. Do not infer them from the shared bridge account.
     for table in ("ai_model", "training_dataset", "training_job", "ai_project"):
         add_columns(table, [("owner_ref", "ADD COLUMN owner_ref VARCHAR(80) NULL")])

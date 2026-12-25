@@ -136,7 +136,9 @@ def version_options():
 @permission_required("ai:model:query")
 @permission_required("ai:training:query")
 def list_versions(mid):
-    history = model_versions.history(AiModel.query.get_or_404(mid))
+    model = AiModel.query.get_or_404(mid)
+    access.require_catalog_admin(model)
+    history = model_versions.history(model)
     return jsonify(code=0, data=kyeeai_inventory.attach_parameters(history))
 
 
@@ -180,7 +182,7 @@ def recommend_version(mid, number):
 
 
 def _protected():
-    return jsonify(code=409, message="权重已纳入版本管理，请保留原版并新建版本"), 409
+    return jsonify(code=409, message="原版权重受保护，请保留原版并新建版本"), 409
 
 
 @ai_model_bp.get("/categories")
@@ -240,7 +242,7 @@ def upload_weight():
     # 以模型标识作为子文件夹名；新增时可能还没标识，回退到临时名
     key = (request.form.get("modelKey") or "").strip()
     sub = secure_filename(key) or f"_unkeyed_{int(time.time())}"
-    if access.restricted():
+    if access.restricted() or tenant_scope.current() is not None:
         sub = access.new_model_folder(access.actor())
     folder = os.path.join(current_app.config["MODEL_FOLDER"], sub)
     _ensure_dir(folder)
@@ -298,7 +300,10 @@ def update_model(mid):
     data = request.get_json(silent=True) or {}
     if data.get("filePath") != m.file_path:
         access.check_weight(data.get("filePath"), upload=True)
-    if model_versions.tracked([mid]) and any(
+    if m.public_base and any(k in data and data[k] != getattr(m, attr) for k, attr in
+                             (("sourceUrl", "source_url"), ("fileSize", "file_size"))):
+        return _protected()
+    if (m.public_base or model_versions.tracked([mid])) and any(
         k in data and data[k] != getattr(m, attr) for k, attr in
         (("filePath", "file_path"), ("task", "task"), ("library", "library"), ("modelKey", "model_key"), ("version", "version"))
     ):
@@ -351,7 +356,7 @@ def delete_model(mid):
     m = AiModel.query.get_or_404(mid)
     access.confirm_delete(m)
     access.check_weight(m.file_path)
-    if model_versions.tracked([mid]) or model_versions.protected_path(m.file_path):
+    if m.public_base or model_versions.tracked([mid]) or model_versions.protected_path(m.file_path):
         return _protected()
     _remove_weight_file(m)
     db.session.delete(m)
@@ -372,7 +377,7 @@ def batch_delete():
     for model in models:
         access.require_owner(model)
         access.check_weight(model.file_path)
-    if model_versions.tracked(ids) or any(model_versions.protected_path(m.file_path) for m in models):
+    if model_versions.tracked(ids) or any(m.public_base or model_versions.protected_path(m.file_path) for m in models):
         return _protected()
     for m in models:
         _remove_weight_file(m)
@@ -455,6 +460,7 @@ def download_weight(mid):
     可选 ?ext=onnx|pt|torchscript 指定下载哪种权重（默认主权重）。
     """
     m = AiModel.query.get_or_404(mid)
+    access.require_catalog_admin(m)
     ext = (request.args.get("ext") or "").strip().lower()
     if ext in ("pt", "onnx", "torchscript"):
         variants = _weight_variants(m)
@@ -617,7 +623,7 @@ def convert_standalone():
 
     upload_root = current_app.config["UPLOAD_FOLDER"]
     models_root = current_app.config["MODEL_FOLDER"]
-    if access.restricted():
+    if access.restricted() or tenant_scope.current() is not None:
         if not has_upload and not model_id:
             raise Forbidden("请使用本人上传的文件或模型")
         if not has_upload:
@@ -1295,6 +1301,8 @@ def fetch_weight(mid):
     """从模型来源拉取权重到服务器（按来源 URL 自动分流 HuggingFace / ModelScope / Roboflow）。"""
     m = AiModel.query.get_or_404(mid)
     access.require_owner(m)
+    if m.public_base:
+        return _protected()
     lib = _detect_lib(m)
     sub = secure_filename(m.model_key or f"model{m.id}")
     if access.restricted():
@@ -1958,6 +1966,7 @@ def detect(mid):
     m = AiModel.query.get_or_404(mid)
     publish = request.form.get("publishExample") == "1"
     if publish:
+        access.require_catalog_admin(m)
         from security import current_user, has_perm
         if not has_perm(current_user(), "ai:model:edit"):
             return jsonify(code=403, message="没有发布模型样例的权限"), 403

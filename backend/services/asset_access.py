@@ -40,7 +40,20 @@ def own_flags(row):
     return {"ownedByMe": owner == row.owner_ref} if owner else {}
 
 
+def catalog_readonly(row):
+    if not getattr(row, "public_base", False):
+        return False
+    from services.tenant_scope import current
+    return current() is not None or bool(bridge_owner())
+
+
+def require_catalog_admin(row):
+    if catalog_readonly(row):
+        raise Forbidden("公共基础模型仅允许平台管理员在全部组织身份下管理和导出")
+
+
 def require_owner(row):
+    require_catalog_admin(row)
     if restricted() and (not row.owner_ref or row.owner_ref != actor()):
         raise Forbidden("仅资源创建者或平台管理员可修改或删除，历史无归属资源请联系管理员")
 
@@ -70,7 +83,8 @@ def new_model_folder(owner):
 
 def check_weight(value, *, upload=False):
     """A model must not adopt or delete somebody else's managed file."""
-    if not value or not restricted():
+    from services.tenant_scope import current
+    if not value or (not restricted() and current() is None):
         return
     folder = Path(current_app.config["MODEL_FOLDER"]).resolve() / model_namespace(actor())
     if not isinstance(value, str):

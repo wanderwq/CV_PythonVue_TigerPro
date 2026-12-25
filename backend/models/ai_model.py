@@ -5,6 +5,8 @@
 """
 from datetime import datetime
 
+from sqlalchemy.ext.hybrid import hybrid_property
+
 from extensions import db
 from models.org_asset import OrgAsset
 
@@ -17,6 +19,7 @@ class AiModel(OrgAsset, db.Model):
     __tablename__ = "ai_model"
 
     id = db.Column(db.Integer, primary_key=True)
+    public_base = db.Column(db.Boolean, nullable=False, default=False, server_default="0")
     owner_ref = db.Column(db.String(80), nullable=True)
     model_name = db.Column(db.String(128), nullable=False)        # 模型名称
     category = db.Column(db.String(64), index=True)               # 模型分类
@@ -34,6 +37,14 @@ class AiModel(OrgAsset, db.Model):
     create_time = db.Column(db.DateTime, default=datetime.utcnow)
     update_time = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
+    @hybrid_property
+    def in_catalog(self):
+        return self.public_base and self.status == "0" and self.work_org is None
+
+    @in_catalog.expression
+    def in_catalog(cls):
+        return cls.public_base.is_(True) & (cls.status == "0") & cls.work_org.is_(None)
+
     @staticmethod
     def _hub_label(url):
         """根据来源名称或仓库 URL 生成列表中的来源标识。"""
@@ -49,11 +60,13 @@ class AiModel(OrgAsset, db.Model):
         return "other"
 
     def to_dict(self):
-        from services.asset_access import own_flags
+        from services.asset_access import own_flags, catalog_readonly
         lib = (self.library or "").lower()
         result = {
             "id": self.id,
             **own_flags(self),
+            "publicBase": bool(self.public_base),
+            "catalogReadOnly": catalog_readonly(self),
             "modelName": self.model_name,
             "category": self.category,
             "modelKey": self.model_key,

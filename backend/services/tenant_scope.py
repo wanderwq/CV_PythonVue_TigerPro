@@ -25,6 +25,9 @@ def bind(user):
     org = current_context(user)
     if org is None and not user.is_admin:
         raise Forbidden("请选择有效的企业或部门身份")
+    if org is not None:
+        from security import has_perm
+        request.environ["platform.catalog_read"] = has_perm(user, "ai:model:list")
     request.environ[KEY] = org
 
 
@@ -49,9 +52,14 @@ def filter_assets(state):
     if org is None or not (state.is_select or state.is_update or state.is_delete):
         return
     # SQL predicates apply before pagination, aggregates and relationship loading.
+    # Public visibility applies to reads only. Releases, jobs and version lineage
+    # deliberately retain their own narrower organization checks below.
+    if state.is_select and has_request_context() and request.environ.get("platform.catalog_read"):
+        predicate = lambda model: (model.work_org == org) | model.in_catalog
+    else:
+        predicate = lambda model: model.work_org == org
     state.statement = state.statement.options(
-        with_loader_criteria(OrgAsset, lambda model: model.work_org == org,
-                             include_aliases=True, propagate_to_loaders=False))
+        with_loader_criteria(OrgAsset, predicate, include_aliases=True, propagate_to_loaders=False))
     for child, fk, parent in (
         (AiApplicationInfo, "pipeline_id", AiPipeline),
         (AiPipelineVersion, "pipeline_id", AiPipeline),
@@ -75,6 +83,8 @@ def stamp_assets(session, *_):
     for item in session.new | session.dirty | session.deleted:
         if not isinstance(item, OrgAsset):
             continue
+        if isinstance(item, AiModel) and (item.public_base or inspect(item).attrs.public_base.history.has_changes()):
+            raise Forbidden("仅平台管理员可管理公共基础模型")
         if item in session.new and item.work_org is None:
             item.work_org = org
         if item.work_org != org or (item not in session.new and inspect(item).attrs.work_org.history.has_changes()):
