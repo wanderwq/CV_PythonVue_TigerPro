@@ -1,10 +1,11 @@
 """认证 / 鉴权工具：JWT 守卫、功能权限校验装饰器、数据权限范围。"""
 from functools import wraps
 
-from flask import g, jsonify
+from flask import g, jsonify, request
 from flask_jwt_extended import verify_jwt_in_request, get_jwt_identity
 
 from models import User, Dept
+from services import tenant_scope
 
 
 def current_user():
@@ -43,6 +44,8 @@ def login_required(fn):
         verify_jwt_in_request()
         if current_user() is None:
             return jsonify(code=401, message="用户不存在或已禁用"), 401
+        if request.blueprint != "auth":
+            tenant_scope.bind(current_user())
         return fn(*args, **kwargs)
     return wrapper
 
@@ -58,6 +61,7 @@ def permission_required(perm):
                 return jsonify(code=401, message="未登录"), 401
             if not has_perm(user, perm):
                 return jsonify(code=403, message="没有访问权限"), 403
+            tenant_scope.bind(user)
             g.required_perm = perm
             return fn(*args, **kwargs)
         return wrapper

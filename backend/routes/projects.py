@@ -96,13 +96,39 @@ def create():
     return ok(project_detail(p))
 
 
+def _eligible_members(org):
+    from models.organization import OrgMembership
+    from services.organization_auth import active_org
+    if not org or not active_org(org):
+        raise Forbidden("项目未关联有效组织")
+    now = datetime.utcnow()
+    current = db.session.query(OrgMembership.user_id).filter(
+        OrgMembership.org_id == org, OrgMembership.status == "0",
+        OrgMembership.valid_from <= now,
+        db.or_(OrgMembership.valid_to.is_(None), OrgMembership.valid_to > now))
+    legacy = db.and_(User.org_auth_migrated.is_(False), User.dept_id == org,
+                     ~User.id.in_(db.session.query(OrgMembership.user_id)))
+    return User.query.filter(User.status == "0", User.del_flag == "0",
+                             db.or_(User.id.in_(current), legacy))
+
+
+@project_bp.get("/<int:pid>/member-options")
+@permission_required("ai:training:edit")
+def member_options(pid):
+    p = project_for(pid, True)
+    rows = _eligible_members(p.org).filter(User.id != p.owner).order_by(User.id)
+    return ok([dict(id=u.id, name=u.nickname or u.username) for u in rows])
+
+
 @project_bp.put("/<int:pid>/members")
 @permission_required("ai:training:edit")
 def members(pid):
     p = project_for(pid, True)
     ids = set(map(int, request.json.get("members", [])))
-    if any(not db.session.get(User, i) for i in ids):
-        raise ValueError("成员不存在")
+    candidates = (_eligible_members(p.org) if p.org is not None else
+                  User.query.filter_by(status="0", del_flag="0"))
+    if ids and candidates.filter(User.id.in_(ids)).count() != len(ids):
+        raise Forbidden("请选择项目所属组织内的有效成员")
     p.members = sorted(ids)
     return audit(pid, "更新成员", members=p.members)
 

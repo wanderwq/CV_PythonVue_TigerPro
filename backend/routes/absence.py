@@ -11,6 +11,7 @@ from flask import Blueprint, current_app, jsonify, request, send_file
 from werkzeug.utils import secure_filename
 
 from models import AiModel, FacePerson
+from services import tenant_scope
 from security import permission_required
 from services.model_paths import resolve_managed_model_path
 
@@ -488,7 +489,7 @@ def track_video_api():
     session_id = uuid.uuid4().hex
 
     video_folder = current_app.config["VIDEO_FOLDER"]
-    out_folder = current_app.config["OUTPUT_FOLDER"]
+    out_folder = tenant_scope.output_folder()
     os.makedirs(video_folder, exist_ok=True)
     os.makedirs(out_folder, exist_ok=True)
     ts = int(time.time())
@@ -527,7 +528,7 @@ def track_video_api():
         "progress_cb": progress_cb,
     }
     with _video_jobs_lock:
-        _video_jobs[job_id] = {
+        _video_jobs[job_id] = {"_work_org": tenant_scope.current(),
             "status": "running", "processed": 0, "total": 0, "stats": None, "error": None,
         }
     threading.Thread(target=_absence_worker, args=(job_id, cfg), daemon=True).start()
@@ -538,7 +539,7 @@ def track_video_api():
 @permission_required("ai:absence:list")
 def video_progress(job_id):
     with _video_jobs_lock:
-        j = _video_jobs.get(job_id)
+        j = tenant_scope.visible_video_job(_video_jobs.get(job_id))
     if j is None:
         return jsonify(code=404, message="任务不存在"), 404
     return jsonify(code=0, data=j)
@@ -547,9 +548,9 @@ def video_progress(job_id):
 @absence_bp.get("/output/<path:name>")
 @permission_required("ai:absence:list")
 def output_video(name):
-    if not name.endswith("_absence.mp4"):
+    if os.path.basename(name) != name or not name.endswith("_absence.mp4"):
         return jsonify(code=400, message="非法文件名"), 400
-    path = os.path.join(current_app.config["OUTPUT_FOLDER"], name)
+    path = os.path.join(tenant_scope.output_folder(), name)
     if not os.path.isfile(path):
         return jsonify(code=404, message="文件不存在"), 404
     return send_file(path, mimetype="video/mp4", conditional=True)

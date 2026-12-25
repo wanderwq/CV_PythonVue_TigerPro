@@ -2,7 +2,7 @@
   <section class="login-box" :class="{ shake: shaking }" aria-labelledby="login-box-title">
     <header class="box-head">
       <h2 id="login-box-title" class="box-title">登录控制台</h2>
-      <p class="box-desc">使用平台账号进入模型工作台</p>
+      <p class="box-desc">使用平台账号进入云边协同工作台</p>
     </header>
 
     <el-form

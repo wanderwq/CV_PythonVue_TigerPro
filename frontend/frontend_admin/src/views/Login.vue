@@ -4,7 +4,7 @@
       <canvas v-point-cloud="theme" aria-hidden="true"></canvas>
       <div>
         <h1>{{ platformName }}</h1>
-        <p>模型测试、数据标注与训练平台</p>
+        <p>从数据标注、模型训练到边缘部署</p>
       </div>
     </section>
     <div class="auth">

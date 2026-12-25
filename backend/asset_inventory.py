@@ -5,7 +5,13 @@ import json
 from pathlib import Path
 import sqlite3
 
-ASSETS = ("ai_project", "training_dataset", "training_job", "ai_model", "ai_pipeline", "camera")
+ASSETS = (
+    "ai_project", "training_dataset", "training_job", "ai_model", "ai_pipeline", "camera",
+    "camera_topology", "mtmc_global_person", "mtmc_global_vehicle",
+    "mtmc_track_event", "mtmc_tracklet", "mtmc_association_edge",
+    "mtmc_cross_camera_event", "mtmc_candidate_pair", "mtmc_search_job",
+    "mtmc_vehicle_pass", "alert_event", "face_person",
+)
 
 
 def inventory(snapshot):

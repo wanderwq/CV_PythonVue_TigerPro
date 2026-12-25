@@ -4,7 +4,7 @@
       <el-icon><component :is="item.icon" /></el-icon>
       <span class="nav-name" :title="item.name">{{ item.name }}</span>
     </template>
-    <MenuItem v-for="child in item.children" :key="child.path" :item="child" />
+    <MenuItem v-for="child in item.children" :key="child.key || activeMenuKey(child)" :item="child" />
   </el-sub-menu>
 
   <el-menu-item v-else :index="activeMenuKey(item)" :route="{ path: item.path, query: item.query }">

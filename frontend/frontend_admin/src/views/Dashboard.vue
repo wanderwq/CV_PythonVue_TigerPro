@@ -1,14 +1,35 @@
 <template>
   <div class="desk">
     <section class="launch">
-      <canvas v-point-cloud aria-hidden="true"></canvas>
-      <h1>模型工作台</h1>
+      <div>
+        <h1>{{ organization }}</h1>
+        <p>项目工作台 · 数据、模型与部署</p>
+      </div>
       <nav aria-label="开始工作">
         <router-link v-for="item in actions" :key="item.name" :to="{ path:item.path, query:item.query }">
           <el-icon><component :is="item.icon" /></el-icon>{{ item.name }}
         </router-link>
         <span v-if="!actions.length">请从左侧导航选择可用功能</span>
       </nav>
+    </section>
+
+    <section v-if="training" class="panel projects-home">
+      <header>
+        <h2>最近项目</h2>
+        <router-link to="/ai/projects">项目中心 <el-icon><ArrowRight /></el-icon></router-link>
+      </header>
+      <div v-if="!projects?.length" class="project-empty">
+        <span>{{ projects ? '当前工作组织还没有可访问的项目' : loading ? '正在读取项目…' : '项目列表加载失败' }}</span>
+        <button v-if="!projects && !loading" @click="refresh">重试</button>
+      </div>
+      <div v-else class="project-list">
+        <router-link v-for="p in projects" :key="p.id" :to="{path:'/ai/projects', query:{project:p.id, tab:p.lastTab}}">
+          <el-icon><FolderOpened /></el-icon>
+          <span><strong>{{ p.name }}</strong><small>#{{ p.id }} · {{ p.manage ? '管理' : '成员' }}</small></span>
+          <span class="resume">{{ ['数据版本','训练任务','模型评估','应用部署','共享授权','操作记录'][p.lastTab] }}</span>
+          <el-icon><ArrowRight /></el-icon>
+        </router-link>
+      </div>
     </section>
 
     <section class="totals panel" v-if="stats.length" aria-label="资产概览">
@@ -92,7 +113,7 @@
 
     <section class="panel scenes" v-if="scenes.length">
       <header>
-        <h2>应用场景</h2>
+        <h2>扩展中心</h2>
         <el-input class="scene-search" v-model="keyword" placeholder="搜索场景" clearable prefix-icon="Search" />
         <button v-if="!keyword && scenes.length > 8" @click="toggle" :aria-expanded="expanded">
           {{ expanded ? '收起' : '全部 ' + scenes.length }}<el-icon><ArrowUp v-if="expanded" /><ArrowDown v-else /></el-icon>
@@ -114,7 +135,8 @@ import { modelApi, trainingApi } from '../api/ai'
 import { menuLinks, shortcuts } from '../layout/navigation'
 import { useUserStore } from '../store/user'
 import { sceneCards, taskLabel } from './dashboardCatalog'
-import { vPointCloud } from '../../../shared/pointCloud'
+import request from '../api/request'
+import { recentProjects } from './ai/projects/history'
 
 const store = useUserStore()
 const available = computed(() => new Set(menuLinks(store.routers).map(item => item.path)))
@@ -123,9 +145,12 @@ const datasetPath = trainPath + '?tab=dataset'
 const jobPath = trainPath + '?tab=job'
 const training = computed(() => available.value.has(trainPath))
 const library = computed(() => available.value.has('/ai/model'))
+const organization = computed(() => store.contexts.find(c => c.orgId === store.contextOrgId)?.orgName || (store.isAdmin ? '平台总览' : '我的工作台'))
+const projects = ref(null)
 const actions = computed(() => [
+  ...(training.value && store.hasPerm('ai:training:add') ? [{path:'/ai/projects',query:{create:'1'},name:'新建项目',icon:'Plus'}] : []),
   ...(library.value ? [{path:'/ai/workshop',name:'算法工坊',icon:'Grid'}] : shortcuts.slice(0,1).filter(item=>available.value.has(item.path))),
-  ...(training.value ? [shortcuts[1], {path:trainPath,query:{tab:'guide'},name:'训练向导',icon:'Guide'}] : []),
+  ...(training.value ? [shortcuts[1]] : []),
 ])
 
 const models = ref(null)
@@ -178,17 +203,19 @@ async function refresh() {
   clearTimeout(poll)
   loading.value = true
   const page = { pageNum:1, pageSize:3 }
-  const [model, ds, job] = await Promise.allSettled([
+  const [model, ds, job, work] = await Promise.allSettled([
     library.value ? allModels() : null,
     training.value ? trainingApi.listDatasets(page) : null,
     training.value ? trainingApi.listJobs(page) : null,
+    training.value ? request.get('/ai/projects') : null,
   ])
   if (disposed) return
+  projects.value = work.value ? recentProjects(store, work.value.data) : null
   models.value = model.value ?? null
   datasets.value = ds.value?.data ?? null
   jobs.value = job.value?.data ?? null
   loading.value = false
-  updated.value = [model, ds, job].some(result => result.status === 'rejected') ? '' : new Date().toTimeString().slice(0,8)
+  updated.value = [model, ds, job, work].some(result => result.status === 'rejected') ? '' : new Date().toTimeString().slice(0,8)
   if (jobs.value?.rows.some(row => ['running','cancelling'].includes(row.status))) {
     poll = setTimeout(refresh, 15000)
   }
@@ -198,6 +225,7 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(poll) })
 
 const scenes = computed(() => sceneCards.filter(item => {
   const path = item.to.path
+  if (['/ai/training','/ai/alert','/camera','/camera/wall'].includes(path) || item.title === '模型管理') return false
   return available.value.has(path) || (path.startsWith('/ai/scenarios') && store.hasPerm('ai:model:list'))
 }))
 const keyword = ref('')
@@ -220,8 +248,19 @@ const filtered = computed(() => {
 a { color:inherit; text-decoration:none; }
 button { border:0; padding:0; background:none; font:inherit; color:inherit; cursor:pointer; }
 button:disabled { cursor:wait; }
-.launch { background:#eaf3ff; border:1px solid #d9e7f8; position:relative; isolation:isolate; border-radius:12px; overflow:hidden; padding:30px 34px 32px; color:#172e48; }
-.launch canvas { position:absolute; right:0; top:0; width:69%; height:100%; z-index:-1; mask-image:linear-gradient(90deg,transparent,#000 28%); }
+.launch { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:16px; padding:6px 0; }
+.launch p { margin:6px 0 0; color:#536980; }
+.launch nav { margin:0; flex-wrap:wrap; }
+.launch nav a { white-space:nowrap; padding-inline:14px; }
+.project-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); }
+.project-list a { padding:19px 22px; display:flex; align-items:center; gap:12px; min-width:0; }
+.project-list a:hover { background:var(--el-fill-color-light); }
+.project-list a>span:first-of-type { min-width:0; flex:1; }
+.project-list strong { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:15px; }
+.project-list .el-icon:first-child { font-size:22px; color:#147a83; }
+.resume,.project-list a>.el-icon:last-child { color:var(--el-color-primary); font-size:13px; }
+.project-empty { display:flex; align-items:center; gap:16px; padding:22px; color:var(--el-text-color-secondary); }
+.project-empty button { color:var(--el-color-primary); }
 h1,h2 { margin:0; line-height:1.35; font-weight:650; }
 h1 { font-size:30px; letter-spacing:1px; }
 h2 { font-size:18px; }
@@ -299,7 +338,8 @@ footer { margin-top:auto; height:48px; color:#62768c; }
 @media(max-width:680px) { .desk { gap:12px; } }
 @container (max-width:650px) {
  .panels { gap:12px; }
- .launch { padding:24px 14px 18px; }
+ .launch nav { width:100%; }
+ .launch nav a { padding-inline:5px; }
  .launch canvas { width:76%; height:78%; }
  h1 { font-size:24px; }
  nav { gap:6px; margin-top:30px; }

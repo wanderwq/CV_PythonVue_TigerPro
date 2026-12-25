@@ -19,7 +19,13 @@ def migrate_schema(db):
                     connection.execute(text(f"ALTER TABLE {table} {ddl}"))
 
     # Deliberately leave legacy rows unassigned pending an ownership review.
-    for table in ("training_dataset", "training_job", "ai_model", "ai_pipeline", "camera"):
+    for table in (
+        "training_dataset", "training_job", "ai_model", "ai_pipeline", "camera",
+        "camera_topology", "mtmc_global_person", "mtmc_global_vehicle",
+        "mtmc_track_event", "mtmc_tracklet", "mtmc_association_edge",
+        "mtmc_cross_camera_event", "mtmc_candidate_pair", "mtmc_search_job",
+        "mtmc_vehicle_pass", "alert_event", "face_person",
+    ):
         add_columns(table, [("work_org", "ADD COLUMN work_org INTEGER NULL")])
 
     # Unknown historical owners stay NULL. Do not infer them from the shared bridge account.

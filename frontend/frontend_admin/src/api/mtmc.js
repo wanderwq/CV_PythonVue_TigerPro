@@ -1,3 +1,4 @@
+import { mediaContext } from '../utils/organizationContext'
 import request from './request'
 import { useUserStore } from '../store/user'
 
@@ -53,12 +54,12 @@ export const mtmcApi = {
     const token = useUserStore().token
     const q = bust ? `&_=${encodeURIComponent(bust)}` : ''
     const origin = streamOrigin()
-    return `${origin}/api/ai/mtmc/overlay/${sessionId}/${cameraId}/stream?jwt=${encodeURIComponent(token)}${q}`
+    return `${origin}/api/ai/mtmc/overlay/${sessionId}/${cameraId}/stream?jwt=${encodeURIComponent(token)}${mediaContext(useUserStore().contextOrgId)}${q}`
   },
   rawUrl: (sessionId, cameraId, bust = '') => {
     const token = useUserStore().token
     const q = bust ? `&_=${encodeURIComponent(bust)}` : ''
     const origin = streamOrigin()
-    return `${origin}/api/ai/mtmc/raw/${sessionId}/${cameraId}/stream?jwt=${encodeURIComponent(token)}${q}`
+    return `${origin}/api/ai/mtmc/raw/${sessionId}/${cameraId}/stream?jwt=${encodeURIComponent(token)}${mediaContext(useUserStore().contextOrgId)}${q}`
   },
 }

@@ -24,6 +24,7 @@ const training = [
 ]
 
 export function activeMenuKey({ path, query }) {
+  if (path === '/ai/projects' && ['3','4'].includes(String(query?.tab))) return path + '?tab=' + query.tab
   if (path === '/ai/training') {
     const tab = training.find(m => m.query.tab === query?.tab)?.query.tab || 'dataset'
     return path + '?tab=' + tab
@@ -51,37 +52,50 @@ export function buildNavigation(routers, canListModels, canManageApps = true) {
     if (children.length) return { key: id, name, icon, children }
   }
   const vision = take('/ai/vl')
+  if (vision) for (const suffix of ['algorithms','prompts','history','settings'])
+    available.delete('/ai/vl/' + suffix)
   const train = take('/ai/training')
   if (available.has('/ai/pipeline')) {
     if (canManageApps) available.set('/ai/applications', { path: '/ai/applications', name: '应用管理', icon: 'Grid' })
     available.set('/ai/pipeline', { ...available.get('/ai/pipeline'), name: '应用编排', alias: '视频分析流水线' })
   }
+  const submenu = (key, name, icon, items) => {
+    const children = items.filter(Boolean)
+    return children.length ? { key, name, icon, children } : null
+  }
+  const cloud = vision && submenu('vl', '大模型识别', 'Aim', [
+    { ...vision, name: '智能分析' },
+    ...[['algorithms','算法管理'],['prompts','提示词管理'],['history','分析记录'],['settings','大模型配置']]
+      .map(([key,name]) => ({path:'/ai/vl/' + key, name, icon:'Document'}))
+  ])
+  const trains = train ? training.map(m => ({ ...m, alias: train.name })) : []
+  const project = take('/ai/projects') || (train && { path: '/ai/projects', name: '项目中心', icon: 'FolderOpened' })
   const sections = [
-    { name: '常用功能', items: [
+    { name: '工作空间', items: [
       { path: '/index', name: '工作台', icon: 'House' },
-      take('/camera/wall', shortcuts[3]),
+      project,
+      submenu('data', '数据中心', 'Coin', [trains[1], trains[2]]),
+      submenu('models', '模型中心', 'Box', [
+        take('/ai/model'), take('/ai/model/convert'), take('/ai/image', shortcuts[0]), trains[0], trains[3],
+      ]),
+      submenu('apps', '应用中心', 'Grid', [
+        take('/ai/applications'), take('/ai/pipeline'), take('/ai/pipeline/metrics'),
+      ]),
     ] },
-    { name: '小模型识别', items: [
+    { name: '交付与运维', items: [
+      submenu('devices', '设备中心', 'Monitor', [take('/camera'), take('/camera/wall', shortcuts[3]), take('/ai/alert')]),
+      project && { ...project, query:{tab:'4'}, name:'授权中心', alias:'项目资产共享授权', icon:'Key' },
+      project && canManageApps && { ...project, query:{tab:'3'}, name:'部署中心', alias:'项目应用部署', icon:'Promotion' },
+    ] },
+  ]
+  const extensions = [
       canListModels && { path: '/ai/workshop', name: '算法工坊', icon: 'Grid' },
-      take('/ai/image', shortcuts[0]),
-      train && { path: '/ai/projects', name: '项目中心', icon: 'FolderOpened' },
-      group('models', '模型管理', 'Files', ['/ai/model', '/ai/model/convert']),
-      ...(train ? training.map(m => ({ ...m, alias: train.name })) : []),
-    ] },
-    { name: '大模型识别', items: vision ? [
-      { ...vision, name: '智能分析', icon: 'Aim' },
-      { path: '/ai/vl/algorithms', name: '算法管理', icon: 'Grid' },
-      { path: '/ai/vl/prompts', name: '提示词管理', icon: 'EditPen' },
-      { path: '/ai/vl/history', name: '分析记录', icon: 'Timer' },
-      { path: '/ai/vl/settings', name: '大模型配置', icon: 'Setting' },
-    ] : [] },
-    { name: '智能应用', items: [
-      take('/ai/applications'),
+      cloud,
       group('vision', '图像与视频', 'Picture', [
         '/ai/video', '/ai/camera', '/ai/imgcls', '/ai/livecls', '/ai/segment', '/ai/inpaint',
       ]),
       group('tracking', '目标与行为', 'View', [
-        '/ai/track', '/ai/face', '/ai/reid', '/ai/mtmc', '/ai/pose', '/ai/handpose', '/ai/fall',
+        '/ai/track', '/ai/face', '/ai/reid', '/ai/mtmc', '/ai/pose', '/ai/handpose', '/ai/fall', '/ai/absence', '/ai/vehicle',
       ]),
       group('documents', '文本与文档', 'Document', [
         '/ai/ocr', '/ai/paddleocr', '/ai/table', '/ai/text', '/ai/generate', '/ai/ner', '/ai/qa',
@@ -90,24 +104,21 @@ export function buildNavigation(routers, canListModels, canManageApps = true) {
       group('scenes', '行业场景', 'Collection', [
         '/ai/scenarios', '/ai/defect', '/ai/offshore-fire', '/ai/water', '/ai/badminton', '/ai/radar',
       ]),
-      group('pipeline', 'EVA 流水编排', 'Share', ['/ai/pipeline', '/ai/pipeline/metrics']),
-    ] },
-    { name: '运行管理', items: [
-      take('/camera'), take('/ai/alert'),
-      group('system', '系统管理', 'Setting', [...available.keys()].filter(p => p.startsWith('/system/'))),
-    ] },
   ]
-  // Retain newly configured or custom destinations without duplicating known links.
-  if (available.size) sections.push({ name: '其他功能', items: [...available.values()] })
+  const system = group('system', '系统管理', 'Setting', [...available.keys()].filter(p => p.startsWith('/system/')))
+  sections.push({name:'更多', items:[
+    submenu('extensions', '扩展中心', 'Connection', [...extensions, ...available.values()]), system
+  ]})
   return sections.map(s => ({ ...s, items: s.items.filter(Boolean) })).filter(s => s.items.length)
 }
 
 export function navigationEntries(sections) {
-  return sections.flatMap(section => section.items.flatMap(m =>
-    m.children
-      ? m.children.map(child => ({ ...child, parent: m.key, group: m.name }))
-      : [{ ...m, group: section.name }]
-  ))
+  function flatten(items, group, parents = []) {
+    return items.flatMap(m => m.children
+      ? flatten(m.children, m.name, [...parents, m.key])
+      : [{ ...m, parents, parent: parents.at(-1), group }])
+  }
+  return sections.flatMap(section => flatten(section.items, section.name))
 }
 
 export function searchNavigation(entries, input) {

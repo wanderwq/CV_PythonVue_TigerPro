@@ -1,3 +1,4 @@
+import { mediaContext } from '../utils/organizationContext'
 import request from './request'
 import { useUserStore } from '../store/user'
 
@@ -38,11 +39,11 @@ export const pipelineApi = {
   overlayUrl: (runKey, bust = '') => {
     const token = useUserStore().token
     const q = bust ? `&_=${encodeURIComponent(String(bust))}` : ''
-    return `${streamOrigin()}/api/ai/pipeline/runs/${encodeURIComponent(runKey)}/overlay/stream?jwt=${encodeURIComponent(token)}${q}`
+    return `${streamOrigin()}/api/ai/pipeline/runs/${encodeURIComponent(runKey)}/overlay/stream?jwt=${encodeURIComponent(token)}${mediaContext(useUserStore().contextOrgId)}${q}`
   },
   overlayByCameraUrl: (cameraId, bust = '') => {
     const token = useUserStore().token
     const q = bust ? `&_=${encodeURIComponent(String(bust))}` : ''
-    return `${streamOrigin()}/api/ai/pipeline/by-camera/${cameraId}/overlay/stream?jwt=${encodeURIComponent(token)}${q}`
+    return `${streamOrigin()}/api/ai/pipeline/by-camera/${cameraId}/overlay/stream?jwt=${encodeURIComponent(token)}${mediaContext(useUserStore().contextOrgId)}${q}`
   },
 }

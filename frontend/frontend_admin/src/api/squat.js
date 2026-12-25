@@ -1,3 +1,4 @@
+import { mediaContext } from '../utils/organizationContext'
 import request from './request'
 import { useUserStore } from '../store/user'
 
@@ -22,10 +23,10 @@ export const squatApi = {
   stopSession: (sessionId) => request.delete(`/ai/squat/sessions/${sessionId}`),
   streamUrl: (sessionId) => {
     const token = useUserStore().token
-    return `${apiOrigin()}/api/ai/squat/sessions/${sessionId}/stream?jwt=${encodeURIComponent(token)}`
+    return `${apiOrigin()}/api/ai/squat/sessions/${sessionId}/stream?jwt=${encodeURIComponent(token)}${mediaContext(useUserStore().contextOrgId)}`
   },
   outputUrl: (name) => {
     const token = useUserStore().token
-    return `${apiOrigin()}/api/ai/squat/output/${encodeURIComponent(name)}?jwt=${encodeURIComponent(token)}`
+    return `${apiOrigin()}/api/ai/squat/output/${encodeURIComponent(name)}?jwt=${encodeURIComponent(token)}${mediaContext(useUserStore().contextOrgId)}`
   },
 }

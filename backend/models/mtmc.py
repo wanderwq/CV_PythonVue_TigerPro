@@ -4,9 +4,10 @@ from __future__ import annotations
 from datetime import datetime
 
 from extensions import db
+from models.org_asset import OrgAsset
 
 
-class CameraTopology(db.Model):
+class CameraTopology(OrgAsset, db.Model):
     """相机拓扑边：from_cam → to_cam 的通行时间窗约束。"""
     __tablename__ = "camera_topology"
 
@@ -36,7 +37,7 @@ class CameraTopology(db.Model):
         }
 
 
-class MtmcGlobalPerson(db.Model):
+class MtmcGlobalPerson(OrgAsset, db.Model):
     """匿名/已知人员全局 ID。"""
     __tablename__ = "mtmc_global_person"
 
@@ -63,7 +64,7 @@ class MtmcGlobalPerson(db.Model):
         }
 
 
-class MtmcGlobalVehicle(db.Model):
+class MtmcGlobalVehicle(OrgAsset, db.Model):
     """车辆全局身份：车牌 + 视觉 ReID 组合。"""
     __tablename__ = "mtmc_global_vehicle"
 
@@ -90,7 +91,7 @@ class MtmcGlobalVehicle(db.Model):
         }
 
 
-class MtmcTrackEvent(db.Model):
+class MtmcTrackEvent(OrgAsset, db.Model):
     """跨镜轨迹事件（人员/车辆）。"""
     __tablename__ = "mtmc_track_event"
 
@@ -143,7 +144,7 @@ class MtmcTrackEvent(db.Model):
         }
 
 
-class MtmcTracklet(db.Model):
+class MtmcTracklet(OrgAsset, db.Model):
     """局部轨迹片段（Tracklet First）。"""
     __tablename__ = "mtmc_tracklet"
 
@@ -197,7 +198,7 @@ class MtmcTracklet(db.Model):
         }
 
 
-class MtmcAssociationEdge(db.Model):
+class MtmcAssociationEdge(OrgAsset, db.Model):
     """跨镜关联证据（Observation 与 Association 分层）。"""
     __tablename__ = "mtmc_association_edge"
 
@@ -239,7 +240,7 @@ class MtmcAssociationEdge(db.Model):
         }
 
 
-class MtmcCrossCameraEvent(db.Model):
+class MtmcCrossCameraEvent(OrgAsset, db.Model):
     """跨镜通行事件（轻量模式 P2）：同一 Global 在不同相机出现。"""
     __tablename__ = "mtmc_cross_camera_event"
 
@@ -284,7 +285,7 @@ class MtmcCrossCameraEvent(db.Model):
         }
 
 
-class MtmcCandidatePair(db.Model):
+class MtmcCandidatePair(OrgAsset, db.Model):
     """三档候选配对（P1 产生，P2 可晋升/驳回）。"""
     __tablename__ = "mtmc_candidate_pair"
 
@@ -337,7 +338,7 @@ class MtmcCandidatePair(db.Model):
         }
 
 
-class MtmcSearchJob(db.Model):
+class MtmcSearchJob(OrgAsset, db.Model):
     """跨镜检索任务队列（P2）：全局轨迹 / 多视频 ReID。"""
     __tablename__ = "mtmc_search_job"
 
@@ -391,7 +392,7 @@ class MtmcSearchJob(db.Model):
         }
 
 
-class MtmcVehiclePass(db.Model):
+class MtmcVehiclePass(OrgAsset, db.Model):
     """跨镜过车记录（挂载在车辆全局身份上）。"""
     __tablename__ = "mtmc_vehicle_pass"
 

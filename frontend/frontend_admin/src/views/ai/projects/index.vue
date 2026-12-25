@@ -2,35 +2,44 @@
   <div class="projects" v-loading="busy">
     <header>
       <div>
-        <h2>项目中心</h2>
+        <h2>{{ state.project?.name || '项目中心' }}</h2>
         <p>从数据发布到应用运行，按版本追溯每一次变更。</p>
       </div>
       <div class="tools">
-        <el-select v-model="pid" style="width: 220px" placeholder="选择项目" @change="switchProject">
+        <el-select v-model="pid" filterable style="width: 220px;max-width:100%" placeholder="选择项目" @change="switchProject">
           <el-option
             v-for="p in projects"
             :key="p.id"
             :label="p.name + ' · #' + p.id"
             :value="p.id"
           /> </el-select
-        ><el-button @click="create">新建项目</el-button
+        ><el-button v-if="store.hasPerm('ai:training:add')" @click="create">新建项目</el-button
         ><el-button :disabled="!pid" @click="load">刷新</el-button>
       </div>
     </header>
     <el-empty v-if="!pid" description="先新建项目，再选择已有数据集或上传新数据。不会自动迁移历史任务。" />
     <section v-else-if="state.project">
-      <nav>
-        <button v-for="(t, i) in tabs" :key="t" :class="{ active: i === tab }" @click="tab = i">
-          <small>0{{ i + 1 }}</small
-          >{{ t }}
+      <div class="steps" role="group" aria-label="项目步骤">
+        <button v-for="(step,i) in steps" :key="step.name" :class="{chosen:step.tabs.includes(tab)}"
+          :aria-current="step.tabs.includes(tab) ? 'step' : undefined" @click="tab = step.tabs[0]">
+          <span>{{ i + 1 }}</span><b>{{ step.name }}</b><small>{{ step.summary }}</small>
         </button>
+      </div>
+      <nav aria-label="项目功能">
+        <button v-for="i in visibleTabs" :key="i" :class="{active:i===tab,secondary:i===4}"
+          :aria-pressed="i===tab" @click="tab=i">{{ tabs[i] }}</button>
       </nav>
+      <div class="tools" v-if="tab === 3 && canDeploy">
+        <h3>应用部署</h3>
+        <el-button type="primary" @click="router.push({path:'/ai/applications',query:{project:pid}})">应用管理与编排</el-button>
+      </div>
+      <p v-if="tab === 4">这里管理项目之间的数据与模型版本共享。设备许可由设备授权服务单独管理。</p>
       <template v-if="tab === 0">
         <div class="tools">
           <h3>数据集版本</h3>
           <el-button @click="training('dataset')">上传与构建</el-button>
           <el-button @click="training('annotate', data.datasetId)">检查标注</el-button>
-          <el-button type="primary" @click="panel = 'data'">发布数据快照</el-button>
+          <el-button v-if="canEdit" type="primary" @click="panel = 'data'">发布数据快照</el-button>
         </div>
         <p>保留训练、验证和独立测试划分。派生草稿只复制训练与验证图片，追加的图片默认用于训练。</p>
       </template>
@@ -77,7 +86,7 @@
           <label>设备<el-input v-model="job.device" placeholder="0 或 cpu" /></label>
         </div>
         <div class="tools">
-          <el-button :disabled="!job.snapshotId" type="primary" @click="submit('jobs', job)"
+          <el-button v-if="store.hasPerm('ai:training:add')" :disabled="!job.snapshotId" type="primary" @click="submit('jobs', job)"
             >创建待启动任务</el-button
           ><span>创建后请手动启动，断点续训沿用原快照。</span>
         </div>
@@ -97,7 +106,7 @@
               <el-button link type="primary" @click="training('job', row.id)">查看 / 启动</el-button>
               <el-button
                 link
-                v-if="row.status === 'done'"
+                v-if="canEdit && row.status === 'done'"
                 @click="() => {
                   model.jobId = row.id
                   model.modelId = null
@@ -112,7 +121,7 @@
       <template v-if="tab === 2">
         <div class="tools">
           <h3>模型版本与评估</h3>
-          <el-button @click="panel = 'model'">登记模型版本</el-button
+          <el-button v-if="canEdit" @click="panel = 'model'">登记模型版本</el-button
           ><el-button type="primary" @click="panel = 'compare'">同图对比与审核</el-button>
         </div>
         <p>训练指标仅供参考，评估集、预处理与阈值相同才可直接比较。历史任务未绑定快照时标记为未核实。</p>
@@ -160,7 +169,7 @@
               }}</el-button>
               <el-button
                 link
-                v-if="row.rights.includes('delegate')"
+                v-if="canEdit && row.rights.includes('delegate')"
                 @click="() => {
                   grant.asset = row.id
                   panel = 'grant'
@@ -175,11 +184,12 @@
           >
         </el-table>
       </template>
-      <Deployments v-if="tab === 3" :key="pid" :pid="pid" />
+      <p v-if="tab === 3 && !canDeploy">当前工作身份没有应用查看权限，请联系企业管理员。</p>
+      <Deployments v-if="tab === 3 && canDeploy" :key="pid" :pid="pid" />
       <template v-if="tab === 4">
         <div class="tools">
           <h3>版本授权</h3>
-          <el-button v-if="state.project.manage" @click="members">设置项目成员</el-button>
+          <el-button v-if="canEdit" @click="members">设置项目成员</el-button>
         </div>
         <p>
           仅覆盖选中的版本。复制允许派生独立副本及微调，已导出文件无法收回。再授权不能超出上游权限或期限。
@@ -198,7 +208,7 @@
           >
           <el-table-column label="操作"
             ><template #default="{ row }"
-              ><el-button link type="danger" v-if="row.active && row.issuer === pid" @click="revoke(row)"
+              ><el-button link type="danger" v-if="canEdit && row.active && row.issuer === pid" @click="revoke(row)"
                 >撤销</el-button
               ><span v-else>{{ row.active ? '有效' : '已失效' }}</span></template
             ></el-table-column
@@ -224,6 +234,15 @@
     </section>
     <el-dialog v-model="panelOpen" width="min(840px,94vw)" :title="titles[panel]" destroy-on-close>
       <el-form label-position="top" v-loading="busy">
+        <template v-if="panel === 'members'">
+          <el-form-item label="项目成员">
+            <el-select v-model="selectedMembers" multiple filterable placeholder="按姓名搜索本组织成员">
+              <el-option v-for="m in memberOptions" :key="m.id" :value="m.id" :label="m.name + ' · #' + m.id" />
+            </el-select>
+          </el-form-item>
+          <p>仅显示当前组织的有效成员。保存后移除已失效的任职，项目负责人保持不变。</p>
+          <el-button type="primary" @click="saveMembers">保存成员</el-button>
+        </template>
         <template v-if="panel === 'data'">
           <el-form-item label="已构建数据集或派生草稿"
             ><el-select v-model="data.datasetId" filterable
@@ -361,12 +380,16 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { useUserStore } from '../../../store/user'
+import { rememberProject, validTab } from './history'
 import Deployments from './Deployments.vue'
 import request from '../../../api/request'
 const router = useRouter(),
   route = useRoute()
+const store = useUserStore()
 const tabs = ['数据版本', '训练任务', '模型评估', '应用部署', '共享授权', '操作记录']
 const titles = {
+  members: '设置项目成员',
   data: '发布数据快照',
   model: '登记模型版本',
   grant: '按版本授权',
@@ -386,7 +409,10 @@ const busy = ref(false),
   state = ref({}),
   panel = ref(''),
   detail = ref(),
-  tab = ref(+route.query.tab || 0)
+  tab = ref(validTab(route.query.tab))
+const canEdit = computed(() => state.value.project?.manage && store.hasPerm('ai:training:edit'))
+const canDeploy = computed(() => store.hasPerm('ai:pipeline:list') && store.hasPerm('ai:pipeline:query'))
+const memberOptions = ref([]), selectedMembers = ref([])
 const job = reactive({
   jobName: '',
   baseModel: 'yolo11s.pt',
@@ -414,6 +440,14 @@ const panelOpen = computed({
 })
 const datasets = computed(() => state.value.assets?.filter((a) => a.kind === 'data') || [])
 const models = computed(() => state.value.assets?.filter((a) => a.kind === 'model') || [])
+const steps = computed(() => [
+  { name:'数据', tabs:[0], summary:datasets.value.length + ' 个数据版本' },
+  { name:'模型', tabs:[1,2], summary:models.value.length + ' 个模型版本' },
+  { name:'部署', tabs:[3], summary:'应用与实例' },
+])
+const visibleTabs = computed(() => [
+  ...(steps.value.find(step => step.tabs.includes(tab.value))?.tabs || []), 4, 5,
+])
 const label = (a) => a.family + ' · v' + a.version + ' (#' + a.id + ')'
 const usable = (a) => a.rights.includes('use')
 const date = (x) => new Date(x + 'Z').toLocaleString()
@@ -441,14 +475,19 @@ async function load() {
   if (!pid.value) return
   const id = pid.value
   const res = await request.get(base())
-  if (id === pid.value) state.value = res.data
+  if (id === pid.value) {
+    state.value = res.data
+    rememberProject(store, id, tab.value)
+  }
 }
 async function init(id) {
   projects.value = (await request.get('/ai/projects')).data
-  pid.value = projects.value.find((p) => p.id === Number(id))?.id || projects.value[0]?.id
+  pid.value = id ? projects.value.find((p) => p.id === Number(id))?.id : projects.value[0]?.id
+  if (id && !pid.value) ElMessage.warning('当前组织无法访问此项目，请重新选择')
   await load()
 }
-async function switchProject() {
+async function switchProject(fromUrl = false) {
+  panel.value = ''
   state.value = {}
   evaluationSet.value = null
   report.value = null
@@ -457,19 +496,39 @@ async function switchProject() {
   job.snapshotId = job.parentModelId = data.datasetId = data.parent = model.jobId = model.modelId = undefined
   data.family = model.family = ''
   data.negative = false
-  tab.value = 0
-  await router.replace({ path: '/ai/projects', query: { project: pid.value } })
+  tab.value = fromUrl === true ? validTab(route.query.tab) : 0
+  if (fromUrl !== true) await router.replace({ path: '/ai/projects', query: { project: pid.value } })
   await load()
 }
 async function create() {
+  const revision = store.contextRevision
   const name = await prompt('项目名称')
+  if (revision !== store.contextRevision || route.name !== 'aiProjects') return
   if (name?.trim()) {
-    const p = (await request.post('/ai/projects', { name })).data
+    const p = (await request.post('/ai/projects', { name: name.trim() })).data
     await init(p.id)
     await switchProject()
   }
 }
+async function saveMembers() {
+  if (busy.value) return
+  busy.value = true
+  try {
+    await request.put(base() + '/members', {members: selectedMembers.value})
+    panel.value = ''
+    await load()
+  } finally { busy.value = false }
+}
 async function members() {
+  if (state.value.project.org) {
+    const id = pid.value
+    const options = (await request.get(base() + '/member-options')).data
+    if (id !== pid.value) return
+    memberOptions.value = options
+    selectedMembers.value = options.filter(m => state.value.project.members.includes(m.id)).map(m => m.id)
+    panel.value = 'members'
+    return
+  }
   const v = await prompt(
     '成员用户 ID，以英文逗号分隔。保存后替换现有成员列表。',
     state.value.project.members.join(','),
@@ -575,7 +634,25 @@ watch(panel, async (v) => {
     available.value = (await rows('/ai/model')).filter((m) => ['object-detection', 'image-classification', 'pose-estimation', 'instance-segmentation', 'image-segmentation', 'oriented-object-detection'].includes(m.task))
   }
 })
-onMounted(() => init(route.query.project))
+watch(tab, value => {
+  if (!pid.value || !state.value.project || route.name !== 'aiProjects') return
+  rememberProject(store, pid.value, value)
+  if (validTab(route.query.tab) !== value)
+    router.replace({path:'/ai/projects',query:{project:pid.value,tab:value}})
+})
+watch(() => route.query.project, id => {
+  if (route.name !== 'aiProjects' || !id || Number(id) === pid.value) return
+  pid.value = projects.value.find(p => p.id === Number(id))?.id
+  if (!pid.value) ElMessage.warning('当前组织无法访问此项目，请重新选择')
+  switchProject(true)
+})
+watch(() => route.query.tab, value => { tab.value = validTab(value) })
+onMounted(async () => {
+  const opening = route.query.create === '1'
+  if (opening) await router.replace({path:'/ai/projects'})
+  await init(route.query.project)
+  if (opening && store.hasPerm('ai:training:add') && route.name === 'aiProjects') await create()
+})
 </script>
 <style scoped>
 .projects {
@@ -617,6 +694,15 @@ header p {
   color: #46617d;
   margin: 6px 0 0;
 }
+.steps {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:1px solid var(--el-border-color);border-radius:9px;overflow:hidden;margin-bottom:14px}
+.steps button {display:flex;align-items:center;gap:10px;padding:16px;background:transparent;color:var(--el-text-color-regular);border:0;cursor:pointer}
+.steps button + button {border-left:1px solid var(--el-border-color)}
+.steps span {display:grid;place-items:center;width:24px;height:24px;border:1px solid currentColor;border-radius:50%}
+.steps b {font-size:16px}
+.steps small {margin-left:auto;font-size:13px}
+.steps .chosen,.steps button:hover {background:var(--el-color-primary-light-9);color:var(--el-color-primary)}
+.steps .chosen span {background:var(--el-color-primary);color:white}
+@media(max-width:1000px){.steps small {display:none}.steps button {padding:12px 4px;justify-content:center;gap:6px}.steps b{font-size:14px}}
 nav,
 .tools {
   display: flex;
@@ -638,6 +724,7 @@ nav button {
   font-size: 14px;
   padding: 11px 14px;
 }
+nav .secondary { margin-left: auto; }
 nav button:hover {
   color: #115bce;
 }

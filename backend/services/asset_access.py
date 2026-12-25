@@ -58,7 +58,10 @@ def confirm_delete(row):
 
 
 def model_namespace(owner):
-    return "_owned/" + hashlib.sha256(owner.encode()).hexdigest()
+    from services.tenant_scope import current
+    org = current()
+    namespace = owner if org is None else f"org:{org}/{owner}"
+    return "_owned/" + hashlib.sha256(namespace.encode()).hexdigest()
 
 
 def new_model_folder(owner):

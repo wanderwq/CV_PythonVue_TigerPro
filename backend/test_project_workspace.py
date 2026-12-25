@@ -48,6 +48,8 @@ def workspace(tmp_path, monkeypatch):
         app.register_blueprint(getattr(api, name + "_bp"))
     monkeypatch.setattr("security.has_perm", lambda *a: True)
     monkeypatch.setattr(module, "current_context", lambda u: None)
+    # Legacy project ACL tests use a synthetic identity without an organization.
+    monkeypatch.setattr("services.tenant_scope.bind", lambda u: None)
     user = SimpleNamespace(id=1, is_admin=True)
 
     @app.before_request

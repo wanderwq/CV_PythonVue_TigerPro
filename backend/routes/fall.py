@@ -14,6 +14,7 @@ from werkzeug.utils import secure_filename
 from extensions import db
 from models import AiModel
 from models.alert import AlertEvent
+from services import tenant_scope
 from security import permission_required
 from services.alert_engine import (
     active_overlay_style,
@@ -283,7 +284,7 @@ def detect_video():
     rules_payload = serialize_alert_rules_payload(load_enabled_alert_rules(rule_keys))
 
     video_folder = current_app.config["VIDEO_FOLDER"]
-    out_folder = current_app.config["OUTPUT_FOLDER"]
+    out_folder = tenant_scope.output_folder()
     os.makedirs(video_folder, exist_ok=True)
     os.makedirs(out_folder, exist_ok=True)
 
@@ -296,7 +297,7 @@ def detect_video():
 
     job_id = uuid.uuid4().hex
     with _video_jobs_lock:
-        _video_jobs[job_id] = {
+        _video_jobs[job_id] = {"_work_org": tenant_scope.current(),
             "status": "running", "processed": 0, "total": 0, "stats": None, "error": None,
         }
     threading.Thread(
@@ -313,7 +314,7 @@ def detect_video():
 def video_progress(job_id):
     """查询跌倒检测视频任务进度。"""
     with _video_jobs_lock:
-        j = _video_jobs.get(job_id)
+        j = tenant_scope.visible_video_job(_video_jobs.get(job_id))
         if j is None:
             return jsonify(code=404, message="任务不存在或已过期"), 404
         data = dict(j)
@@ -332,7 +333,7 @@ def output_video(name):
     safe_name = secure_filename(name)
     if not safe_name or safe_name != name:
         return jsonify(code=400, message="非法文件名"), 400
-    path = os.path.join(current_app.config["OUTPUT_FOLDER"], safe_name)
+    path = os.path.join(tenant_scope.output_folder(), safe_name)
     if not os.path.isfile(path):
         return jsonify(code=404, message="文件不存在"), 404
     return send_file(path, mimetype="video/mp4", conditional=True)

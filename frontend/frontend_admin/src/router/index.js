@@ -135,6 +135,13 @@ router.beforeEach(async (to) => {
       return { path: '/login', query: { redirect: to.fullPath } }
     }
   }
+  const permission = {
+    aiProjects:'ai:training:list', aiTraining:'ai:training:list',
+    aiModel:'ai:model:list', aiModelConvert:'ai:model:list',
+    aiPipeline:'ai:pipeline:list', aiPipelineMetrics:'ai:pipeline:query',
+    camera:'camera:list', cameraWall:'camera:list', aiAlert:'ai:alert:list',
+  }[to.name]
+  if (permission && !store.hasPerm(permission)) return '/index'
   if (to.meta.vl && !store.hasPerm('ai:vl:list')) return '/index'
   if (to.name === 'workshop' && !store.hasPerm('ai:model:list')) return '/index'
   if (to.name === 'aiApplications' && (!store.hasPerm('ai:pipeline:list') || !store.hasPerm('ai:pipeline:query'))) return '/index'

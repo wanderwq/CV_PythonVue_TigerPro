@@ -1,4 +1,4 @@
-# 大小模型协同平台 · 门户前端（frontend_home）
+# AI 云边协同平台 · 门户前端（frontend_home）
 
 对外宣传与入口门户。基于 **Vue 3 + Vite + lucide-vue-next**，无 Element Plus / 无登录表单。
 业务能力在 [`../frontend_admin`](../frontend_admin) 控制台完成。

@@ -30,7 +30,7 @@ test('only permitted links and nonempty sections remain for restricted roles', (
   assert.deepEqual(links([]).map(x => x.path), ['/index'])
   assert.deepEqual(links([], true).map(x => x.path), ['/index', '/ai/workshop', '/ai/scenarios'])
   const sections = buildNavigation([tree[2]], false)
-  assert.deepEqual(sections.map(s => s.name), ['常用功能', '运行管理'])
+  assert.deepEqual(sections.map(s => s.name), ['工作空间', '更多'])
   assert.deepEqual(navigationEntries(sections).map(m => m.path), ['/index', '/system/role'])
 })
 
@@ -46,8 +46,8 @@ test('preserve absolute, relative, custom and duplicate server destinations exac
 
 test('training links share a permission and keep their tab active across deep links', () => {
   const entries = links(tree).filter(e => e.path === '/ai/training')
-  assert.deepEqual(entries.map(e => e.query.tab), ['guide', 'dataset', 'annotate', 'job'])
-  assert.equal(activeMenuKey({ path: '/ai/training' }), activeMenuKey(entries[1]))
+  assert.deepEqual(entries.map(e => e.query.tab), ['dataset', 'annotate', 'guide', 'job'])
+  assert.equal(activeMenuKey({ path: '/ai/training' }), activeMenuKey(entries[0]))
   assert.equal(activeMenuKey({ path: '/ai/training', query: { tab: 'job', jobId: 42 } }), activeMenuKey(entries[3]))
   assert.equal(links([tree[1]], true).some(m => m.path === '/ai/training'), false)
 })
@@ -66,5 +66,19 @@ test('cloud analysis stays separate and follows its own permission', () => {
   assert.ok(!local.some(e => e.path.startsWith('/ai/vl')))
   const entries = links([...tree,{path:'/ai/vl',name:'大模型识别'}])
   assert.equal(entries.filter(e => e.group==='大模型识别').length,5)
-  assert.equal(entries.find(e=>e.path==='/ai/image').group,'小模型识别')
+  assert.equal(entries.find(e=>e.path==='/ai/image').group,'模型中心')
+})
+
+test('the ten centers preserve permission-filtered destinations and project shortcuts', () => {
+  const sections = buildNavigation([...tree, { path:'/ai/pipeline' }], true)
+  assert.deepEqual(sections.flatMap(s => s.items.map(m => m.name)), [
+    '工作台', '项目中心', '数据中心', '模型中心', '应用中心',
+    '设备中心', '授权中心', '部署中心', '扩展中心', '系统管理'
+  ])
+  const entries = navigationEntries(sections)
+  for (const [name, tab] of [['部署中心', '3'], ['授权中心', '4']]) {
+    assert.equal(activeMenuKey(entries.find(m => m.name === name)), '/ai/projects?tab=' + tab)
+  }
+  assert.deepEqual(entries.find(m => m.path === '/ai/ocr').parents, ['extensions','documents'])
+  assert.equal(links([tree[2]]).some(m => m.path === '/ai/projects'), false)
 })

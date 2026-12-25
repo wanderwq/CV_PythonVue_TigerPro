@@ -3,9 +3,10 @@ import json
 from datetime import datetime
 
 from extensions import db
+from models.org_asset import OrgAsset
 
 
-class TrainingDataset(db.Model):
+class TrainingDataset(OrgAsset, db.Model):
     __tablename__ = "training_dataset"
 
     id = db.Column(db.Integer, primary_key=True)
@@ -56,7 +57,7 @@ class TrainingDataset(db.Model):
         }
 
 
-class TrainingJob(db.Model):
+class TrainingJob(OrgAsset, db.Model):
     __tablename__ = "training_job"
 
     id = db.Column(db.Integer, primary_key=True)

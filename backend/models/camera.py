@@ -5,9 +5,10 @@
 from datetime import datetime
 
 from extensions import db
+from models.org_asset import OrgAsset
 
 
-class Camera(db.Model):
+class Camera(OrgAsset, db.Model):
     __tablename__ = "camera"
 
     id = db.Column(db.Integer, primary_key=True)

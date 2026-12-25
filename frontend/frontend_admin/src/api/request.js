@@ -11,6 +11,7 @@ const request = axios.create({
 
 request.interceptors.request.use((config) => {
   const userStore = useUserStore()
+  config.workRevision = userStore.contextRevision
   if (userStore.token) {
     config.headers.Authorization = `Bearer ${userStore.token}`
   }
@@ -22,6 +23,8 @@ request.interceptors.request.use((config) => {
 
 request.interceptors.response.use(
   (response) => {
+    if (response.config.workRevision !== useUserStore().contextRevision)
+      return Promise.reject(new axios.CanceledError('工作组织已切换'))
     const res = response.data
     // blob/arraybuffer（视频下载等）直接返回，勿按业务 JSON 解析
     if (response.config?.responseType === 'blob' || response.config?.responseType === 'arraybuffer') {
@@ -34,6 +37,8 @@ request.interceptors.response.use(
     return res
   },
   async (error) => {
+    if (error.config && error.config.workRevision !== useUserStore().contextRevision)
+      return Promise.reject(new axios.CanceledError('工作组织已切换'))
     if (axios.isCancel(error)) return Promise.reject(error)
     const status = error.response?.status
     let message = error.message

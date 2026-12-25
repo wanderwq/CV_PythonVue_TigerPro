@@ -13,6 +13,7 @@ from flask_jwt_extended import get_jwt_identity, verify_jwt_in_request
 from werkzeug.utils import secure_filename
 
 from models import AiModel, Camera
+from services import tenant_scope
 from security import current_user, has_perm, permission_required
 from services.squat_counter import SquatConfig
 from services.squat_video import PoseFrameEstimator
@@ -90,11 +91,15 @@ def _resolve_estimator(model_id, conf):
     return PoseFrameEstimator(library, model.model_key or "", weight_path, conf=float(conf))
 
 
+def _session_owner():
+    return f"{tenant_scope.current()}:{get_jwt_identity()}"
+
+
 def _owned_job(job_id):
-    owner_id = str(get_jwt_identity())
+    owner_id = _session_owner()
     with _video_jobs_lock:
         job = _video_jobs.get(job_id)
-        return dict(job) if job and job.get("ownerId") == owner_id else None
+        return tenant_scope.visible_video_job(job) if job and job.get("ownerId") == owner_id else None
 
 
 def _video_worker(job_id, estimator, source: Path, output: Path, output_name: str, config):
@@ -169,7 +174,7 @@ def create_video_job():
         return jsonify(code=413, message="video exceeds size limit"), 413
 
     video_dir = Path(current_app.config["VIDEO_FOLDER"])
-    output_dir = Path(current_app.config["OUTPUT_FOLDER"])
+    output_dir = Path(tenant_scope.output_folder())
     video_dir.mkdir(parents=True, exist_ok=True)
     output_dir.mkdir(parents=True, exist_ok=True)
     job_id = uuid.uuid4().hex
@@ -178,9 +183,9 @@ def create_video_job():
     output_name = f"{base}_{job_id}_squat.mp4"
     output = output_dir / output_name
     uploaded.save(source)
-    owner_id = str(get_jwt_identity())
+    owner_id = _session_owner()
     with _video_jobs_lock:
-        _video_jobs[job_id] = {
+        _video_jobs[job_id] = {"_work_org": tenant_scope.current(),
             "ownerId": owner_id, "status": "running", "processed": 0,
             "total": 0, "stats": None, "error": None,
         }
@@ -207,18 +212,19 @@ def output_video(name):
         return jsonify(code=401, message="authentication required"), 401
     if not has_perm(current_user(), "ai:model:query"):
         return jsonify(code=403, message="permission denied"), 403
+    tenant_scope.bind(current_user())
     safe_name = secure_filename(name)
     if safe_name != name or not name.endswith("_squat.mp4"):
         return jsonify(code=400, message="invalid squat output name"), 400
     job = None
     with _video_jobs_lock:
         for candidate in _video_jobs.values():
-            if candidate.get("ownerId") == str(get_jwt_identity()) and (candidate.get("stats") or {}).get("output") == name:
+            if candidate.get("_work_org") == tenant_scope.current() and candidate.get("ownerId") == _session_owner() and (candidate.get("stats") or {}).get("output") == name:
                 job = candidate
                 break
     if not job or job.get("status") != "done":
         return jsonify(code=404, message="squat output not found"), 404
-    path = Path(current_app.config["OUTPUT_FOLDER"]) / safe_name
+    path = Path(tenant_scope.output_folder()) / safe_name
     if not path.is_file():
         return jsonify(code=404, message="squat output not found"), 404
     return send_file(path, mimetype="video/mp4", conditional=True)
@@ -235,7 +241,7 @@ def create_session():
         model_id = int(data.get("modelId", 0))
         config = _config_from_json(data)
         estimator = _resolve_estimator(model_id, data.get("conf", 0.25))
-        owner_id = str(get_jwt_identity())
+        owner_id = _session_owner()
         if source_type == "local":
             if data.get("cameraId") is not None:
                 raise SessionError("local session must not include cameraId")
@@ -271,7 +277,7 @@ def submit_session_frame(session_id):
     try:
         result = _session_manager.submit_frame(
             session_id,
-            str(get_jwt_identity()),
+            _session_owner(),
             int(request.form.get("sequence", -1)),
             float(request.form.get("capturedAt", 0)),
             uploaded.read(),
@@ -290,7 +296,7 @@ def submit_session_frame(session_id):
 @permission_required("ai:model:query")
 def get_session(session_id):
     try:
-        data = _session_manager.snapshot(session_id, str(get_jwt_identity()))
+        data = _session_manager.snapshot(session_id, _session_owner())
     except SessionError as exc:
         return jsonify(code=404, message=str(exc)), 404
     return jsonify(code=0, data=data)
@@ -300,7 +306,7 @@ def get_session(session_id):
 @permission_required("ai:model:query")
 def stop_session(session_id):
     try:
-        data = _session_manager.stop(session_id, str(get_jwt_identity()))
+        data = _session_manager.stop(session_id, _session_owner())
     except SessionError as exc:
         return jsonify(code=404, message=str(exc)), 404
     return jsonify(code=0, data=data)
@@ -315,8 +321,9 @@ def stream_session(session_id):
     user = current_user()
     if not has_perm(user, "ai:model:query"):
         return jsonify(code=403, message="permission denied"), 403
+    tenant_scope.bind(user)
     try:
-        frames = _session_manager.mjpeg(session_id, str(get_jwt_identity()))
+        frames = _session_manager.mjpeg(session_id, _session_owner())
     except SessionError as exc:
         return jsonify(code=404, message=str(exc)), 404
     return Response(frames, mimetype="multipart/x-mixed-replace; boundary=frame", headers={

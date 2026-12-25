@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import threading
+from services import tenant_scope
 import time
 import uuid
 from contextlib import nullcontext
@@ -459,6 +460,7 @@ def _initialize_runtime_status(session) -> None:
 
 class MtmcSession:
     def __init__(self, session_id: str, cfg: MtmcConfig, associator, app=None):
+        self.work_org = tenant_scope.current()
         self.session_id = session_id
         self.cfg = cfg
         self.associator = associator
@@ -562,12 +564,16 @@ _detect_model_locks_guard = threading.Lock()
 
 def get_session(session_id: str) -> MtmcSession | None:
     with _sessions_lock:
-        return _sessions.get(session_id)
+        session = _sessions.get(session_id)
+        org = tenant_scope.current()
+        return session if org is None or getattr(session, "work_org", None) == org else None
 
 
 def list_sessions() -> list[dict]:
     with _sessions_lock:
-        return [s.to_dict() for s in _sessions.values()]
+        org = tenant_scope.current()
+        return [s.to_dict() for s in _sessions.values()
+                if org is None or getattr(s, "work_org", None) == org]
 
 
 def _record_finalization_failure(
@@ -668,7 +674,7 @@ def _schedule_post_worker_finalizer(session: MtmcSession) -> None:
         return
     session._stop_finalizer_started = True
     threading.Thread(
-        target=_post_worker_finalizer,
+        target=tenant_scope.scoped_target(_post_worker_finalizer),
         args=(session,),
         name=f"mtmc-{session.session_id}-finalizer",
         daemon=True,
@@ -677,8 +683,7 @@ def _schedule_post_worker_finalizer(session: MtmcSession) -> None:
 
 def stop_session_status(session_id: str) -> dict:
     """Stop with an explicit not-found/pending/stopped/failed state."""
-    with _sessions_lock:
-        s = _sessions.get(session_id)
+    s = get_session(session_id)
     if not s:
         return {
             "status": "not_found", "retryable": False, "accepted": False,
@@ -3756,7 +3761,7 @@ def start_session(
 
     for cam in cam_rows:
         th = threading.Thread(
-            target=_cam_worker,
+            target=tenant_scope.scoped_target(_cam_worker),
             args=(session, cam, upload_folder),
             name=f"mtmc-{sid}-cam{cam.id}",
             daemon=True,

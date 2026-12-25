@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 import time
 
-from services import job_store
+from services import job_store, tenant_scope
 
 
 CAPABILITIES = [
@@ -27,7 +27,7 @@ def enqueue(capability: str, *, args: list, model_id: int | None = None,
     if capability not in CAPABILITIES:
         raise ValueError(f"Unsupported management task: {capability}")
     return job_store.create_job(
-        capability, meta={"args": args, "modelId": model_id, "display": display or {}},
+        capability, meta={"workOrg": tenant_scope.current(), "args": args, "modelId": model_id, "display": display or {}},
     )
 
 
@@ -36,6 +36,9 @@ def state(job_id: str, *, model_id: int | None = None) -> dict | None:
     if not job or job["capability"] not in CAPABILITIES:
         return None
     meta = job.get("meta") or {}
+    org = tenant_scope.current()
+    if org is not None and meta.get("workOrg") != org:
+        return None
     if model_id is not None and meta.get("modelId") != model_id:
         return None
     status = {"queued": "queued", "running": "running",

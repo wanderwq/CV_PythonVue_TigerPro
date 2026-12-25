@@ -74,6 +74,9 @@ def current_context(user):
     if key in g:
         return g.get(key)
     raw = request.headers.get("X-Org-Id")
+    # Media elements cannot attach headers. Validate the selected identity exactly as for Axios.
+    if raw is None and request.method == "GET" and "jwt" in request.args:
+        raw = request.args.get("workOrg")
     memberships = valid_memberships(user)
     if raw is not None:
         try:

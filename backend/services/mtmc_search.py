@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+from services import tenant_scope
 import time
 import uuid
 
@@ -43,7 +44,7 @@ def submit_job(app, job_type: str, params: dict) -> str:
         db.session.add(row)
         db.session.commit()
     th = threading.Thread(
-        target=_run_job,
+        target=tenant_scope.scoped_target(_run_job),
         args=(app, job_id),
         name=f"mtmc-search-{job_id}",
         daemon=True,

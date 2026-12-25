@@ -14,6 +14,7 @@ from werkzeug.utils import secure_filename
 
 from extensions import db
 from models import AiModel
+from services import tenant_scope
 from security import permission_required
 from services.model_paths import resolve_managed_model_path
 from services import admin_jobs, model_versions, asset_access as access
@@ -2252,7 +2253,7 @@ def segment_video_route(mid):
     classes = request.form.get("classes")
 
     video_folder = current_app.config["VIDEO_FOLDER"]
-    out_folder = current_app.config["OUTPUT_FOLDER"]
+    out_folder = tenant_scope.output_folder()
     _ensure_dir(video_folder)
     _ensure_dir(out_folder)
 
@@ -2403,7 +2404,7 @@ def detect_video_route(mid):
         rules_payload = serialize_alert_rules_payload(enabled_rules)
 
     video_folder = current_app.config["VIDEO_FOLDER"]
-    out_folder = current_app.config["OUTPUT_FOLDER"]
+    out_folder = tenant_scope.output_folder()
     _ensure_dir(video_folder)
     _ensure_dir(out_folder)
 
@@ -2485,7 +2486,7 @@ def pose_video_route(mid):
         conf = 0.25
 
     video_folder = current_app.config["VIDEO_FOLDER"]
-    out_folder = current_app.config["OUTPUT_FOLDER"]
+    out_folder = tenant_scope.output_folder()
     _ensure_dir(video_folder)
     _ensure_dir(out_folder)
 
@@ -2640,7 +2641,7 @@ def track_video_route(mid):
         rules_payload = serialize_alert_rules_payload(enabled_rules)
 
     video_folder = current_app.config["VIDEO_FOLDER"]
-    out_folder = current_app.config["OUTPUT_FOLDER"]
+    out_folder = tenant_scope.output_folder()
     _ensure_dir(video_folder)
     _ensure_dir(out_folder)
 
@@ -2722,7 +2723,7 @@ def track_frame_route(mid):
 @permission_required("ai:model:query")
 def get_output(name):
     """返回带框输出视频（防目录穿越）。"""
-    out_folder = current_app.config["OUTPUT_FOLDER"]
+    out_folder = tenant_scope.output_folder()
     abs_path = os.path.abspath(os.path.join(out_folder, name))
     if not abs_path.startswith(os.path.abspath(out_folder) + os.sep):
         return jsonify(code=400, message="非法路径"), 400
@@ -2779,7 +2780,7 @@ def talking_head_route(mid):
 
     video_folder = current_app.config["VIDEO_FOLDER"]
     audio_folder = current_app.config["AUDIO_FOLDER"]
-    out_folder = current_app.config["OUTPUT_FOLDER"]
+    out_folder = tenant_scope.output_folder()
     for d in (video_folder, audio_folder, out_folder):
         _ensure_dir(d)
 

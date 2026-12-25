@@ -85,17 +85,16 @@ def _check_project_access():
 
     args = request.view_args or {}
     if "jid" in args:
-        job = db.session.get(TrainingJob, args["jid"])
-        if job and request.method not in ("GET", "HEAD") and request.endpoint != "training.test_job":
+        job = TrainingJob.query.get_or_404(args["jid"])
+        if request.method not in ("GET", "HEAD") and request.endpoint != "training.test_job":
             access.require_owner(job)
-        pid = job and job.hyperparams_dict().get("projectId")
+        pid = job.hyperparams_dict().get("projectId")
         if pid:
             project_for(pid)
     if "did" in args:
+        dataset = TrainingDataset.query.get_or_404(args["did"])
         if request.method not in ("GET", "HEAD") and request.endpoint != "training.analyze_quality":
-            dataset = db.session.get(TrainingDataset, args["did"])
-            if dataset:
-                access.require_owner(dataset)
+            access.require_owner(dataset)
         marker = _dataset_dir(args["did"]) / ".project"
         if marker.exists():
             project_for(int(marker.read_text()))

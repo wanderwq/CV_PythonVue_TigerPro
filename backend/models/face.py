@@ -6,9 +6,10 @@ face_embedding  人员特征向量（与模型 pack 绑定，换模型需重提�
 from datetime import datetime
 
 from extensions import db
+from models.org_asset import OrgAsset
 
 
-class FacePerson(db.Model):
+class FacePerson(OrgAsset, db.Model):
     __tablename__ = "face_person"
 
     id = db.Column(db.Integer, primary_key=True)

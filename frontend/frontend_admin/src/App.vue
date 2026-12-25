@@ -3,6 +3,10 @@
 </template>
 
 <script setup>
+import { watchEffect } from 'vue'
+import { useLoginTheme } from './composables/useLoginTheme'
+const { isDark } = useLoginTheme()
+watchEffect(() => document.documentElement.classList.toggle('dark', isDark.value))
 </script>
 
 <style>

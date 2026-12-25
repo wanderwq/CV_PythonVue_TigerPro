@@ -8,6 +8,7 @@ from services.pipeline_graph import Graph
 from services.eva_catalog import REMOTE
 from services import eva_io
 import threading
+from services import tenant_scope
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -354,7 +355,7 @@ def start_run(
 
     _register(sess)
     sess._thread = threading.Thread(
-        target=_worker_loop,
+        target=tenant_scope.scoped_target(_worker_loop),
         args=(sess, source_type, source, width, fps),
         name=f"pipeline-{rk}",
         daemon=True,

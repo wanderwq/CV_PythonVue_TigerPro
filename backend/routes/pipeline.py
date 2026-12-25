@@ -7,6 +7,7 @@ from datetime import datetime
 from flask import Blueprint, Response, current_app, jsonify, request
 from flask_jwt_extended import get_jwt_identity
 
+from services import tenant_scope
 from extensions import db
 from services.eva_catalog import MODELS
 from services import application_templates as presets
@@ -743,6 +744,7 @@ def overlay_stream(run_key):
     user = current_user()
     if not has_perm(user, "ai:pipeline:query") and not has_perm(user, "ai:pipeline:list"):
         return jsonify(code=403, message="没有访问权限"), 403
+    tenant_scope.bind(user)
     live = pipeline_runtime.get_session(run_key)
     _check_run_access(live)
     if not live:
@@ -772,6 +774,7 @@ def overlay_by_camera(cid):
         or has_perm(user, "camera:query")
     ):
         return jsonify(code=403, message="没有访问权限"), 403
+    tenant_scope.bind(user)
     live = pipeline_runtime.get_session_for_camera(cid, request.args.get("runKey"))
     _check_run_access(live)
     if not live or not live.running:

@@ -25,7 +25,7 @@ from models.mtmc import (
     MtmcVehiclePass,
 )
 from security import current_user, has_perm, permission_required
-from services import mtmc_engine
+from services import mtmc_engine, tenant_scope
 from services.mtmc_engine import MtmcConfig, VirtualVideoSource, next_virtual_cam_id
 
 mtmc_bp = Blueprint("mtmc", __name__, url_prefix="/api/ai/mtmc")
@@ -183,6 +183,14 @@ def _resolve_mtmc_video_path(raw_path: str, upload_folder: str) -> str:
     src = (raw_path or "").strip().replace("\\", "/")
     if not src:
         raise ValueError("路径为空")
+    org = tenant_scope.current()
+    if org is not None:
+        from pathlib import Path
+        root = Path(upload_folder).resolve()
+        path = (root / src).resolve()
+        if path.parent != root / "cameras" / "organizations" / str(org) or not path.is_file():
+            raise ValueError("请使用当前工作组织的摄像头视频或直接上传")
+        return str(path)
     if os.path.isabs(src):
         p = os.path.abspath(src)
         if os.path.isfile(p):
@@ -482,6 +490,7 @@ def session_alive(sid):
     user = current_user()
     if not has_perm(user, "ai:mtmc:query") and not has_perm(user, "camera:query"):
         return jsonify(code=403, message="没有访问权限"), 403
+    tenant_scope.bind(user)
     s = mtmc_engine.get_session(sid)
     active = bool(s and s.running)
     return jsonify(code=0, data={"sessionId": sid, "active": active})
@@ -1033,6 +1042,7 @@ def overlay_stream(sid, cid):
     user = current_user()
     if not has_perm(user, "ai:mtmc:query") and not has_perm(user, "camera:query"):
         return jsonify(code=403, message="没有访问权限"), 403
+    tenant_scope.bind(user)
     s = mtmc_engine.get_session(sid)
     upload_folder = current_app.config["UPLOAD_FOLDER"]
     from services.camera_stream import mjpeg_stream_mtmc_overlay, mjpeg_stream_shared
@@ -1069,6 +1079,7 @@ def raw_stream(sid, cid):
     user = current_user()
     if not has_perm(user, "ai:mtmc:query") and not has_perm(user, "camera:query"):
         return jsonify(code=403, message="没有访问权限"), 403
+    tenant_scope.bind(user)
     s = mtmc_engine.get_session(sid)
     if not s or not s.running:
         return jsonify(code=404, message="检测会话不存在或未运行"), 404

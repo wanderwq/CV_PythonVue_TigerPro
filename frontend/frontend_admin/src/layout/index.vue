@@ -8,7 +8,12 @@
     >
       <router-link class="logo" :class="{ 'logo-collapsed': collapse }" to="/index" :aria-label="platformName"
         :title="collapse ? platformName : undefined">
-        {{ collapse ? '协同' : platformName }}
+        <svg width="27" height="28" viewBox="0 0 30 30" aria-hidden="true">
+          <path fill="#1765df" d="M15 0 30 8 15 16 0 8Z"/>
+          <path fill="#079b94" d="m0 15 5-2.7 10 5.4 10-5.4 5 2.7-15 8Z"/>
+          <path fill="#1765df" d="m0 22 5-2.7 10 5.4 10-5.4 5 2.7-15 8Z"/>
+        </svg>
+        <span v-if="!collapse">{{ platformName }}</span>
       </router-link>
       <el-menu
         :key="collapse ? 'icons' : 'expanded'"
@@ -18,7 +23,7 @@
         popper-class="nav-popup"
         :default-active="currentKey"
         :collapse="collapse"
-        :default-openeds="!collapse && currentEntry?.parent ? [currentEntry.parent] : []"
+        :default-openeds="!collapse && currentEntry?.parent ? currentEntry.parents : []"
         :show-timeout="0"
         :hide-timeout="120"
         unique-opened
@@ -69,6 +74,9 @@
           </el-breadcrumb>
         </div>
         <div class="header-right">
+          <button type="button" class="collapse-btn" :title="themeLabel" :aria-label="themeLabel" @click="toggle">
+            <el-icon><Sunny v-if="isDark"/><Moon v-else/></el-icon>
+          </button>
           <button type="button" class="finder" aria-label="搜索功能" @click="searchOpen = true">
             <el-icon><Search /></el-icon><span>搜索功能</span><kbd>{{ shortcut }}</kbd>
           </button>
@@ -76,7 +84,7 @@
             v-if="store.contexts.length"
             :model-value="store.contextOrgId"
             :placeholder="store.isAdmin ? '全部组织' : '请选择工作身份'"
-            class="context-field" aria-label="工作组织"
+            class="context-field" :disabled="switchingContext" aria-label="工作组织"
             :loading="switchingContext"
             @change="switchWorkContext"
           >
@@ -116,7 +124,7 @@
       </el-header>
 
       <el-main class="main" ref="main">
-        <router-view v-slot="{ Component }">
+        <router-view v-if="!switchingContext" v-slot="{ Component }">
           <transition name="fade" mode="out-in">
             <component :is="Component" :key="`${$route.path}:${store.contextRevision}:${$route.name === 'aiTraining' ? $route.query.project || '' : ''}`" />
           </transition>
@@ -148,6 +156,8 @@ import { activeMenuKey, buildNavigation, navigationEntries, searchNavigation } f
 import MenuItem from './MenuItem.vue'
 import { platformName } from '../../../shared/platformBrand'
 
+import { useLoginTheme } from '../composables/useLoginTheme'
+const { isDark, label: themeLabel, toggle } = useLoginTheme()
 const router = useRouter()
 const store = useUserStore()
 const narrow = ref(window.innerWidth < 830)
@@ -184,7 +194,7 @@ const results = computed(() => searchNavigation(entries.value, keyword.value))
 // Also reveal the right group when arriving from search, a deep link or browser history.
 watch([currentEntry, collapse, drawer, sideMenu], async ([entry, folded, mobileOpen, menu]) => {
   if (!menu || (narrow.value && !mobileOpen)) return
-  if (!folded && entry?.parent) menu.open(entry.parent)
+  if (!folded) for (const parent of entry?.parents || []) menu.open(parent)
   await nextTick()
   const active = menu.$el?.querySelector('.el-menu-item.is-active, .el-sub-menu.is-active > .el-sub-menu__title')
   active?.scrollIntoView({ block: 'nearest' })
@@ -209,7 +219,7 @@ onMounted(() => window.addEventListener('keydown', onShortcut))
 onBeforeUnmount(() => window.removeEventListener('keydown', onShortcut))
 
 // ---------------- 侧边栏宽度可拖拽调整（记忆到本地）
-const ASIDE_DEFAULT = 220
+const ASIDE_DEFAULT = 224
 const ASIDE_MIN = 180
 const ASIDE_MAX = 420
 const ASIDE_COLLAPSED = 64
@@ -300,7 +310,10 @@ const switchWorkContext = async (orgId) => {
   switchingContext.value = true
   try {
     await store.switchContext(orgId)
-    await router.push('/index')
+    await router.replace('/index')
+  } catch {
+    store.logout()
+    await router.replace('/login')
   } finally {
     switchingContext.value = false
   }
@@ -336,6 +349,11 @@ body.aside-resizing-global canvas {
 </style>
 
 <style scoped>
+.layout .logo { gap:10px; letter-spacing:-.3px; }
+.layout .logo svg { flex:none; }
+.layout .side-menu { --row-height:42px; padding-top:16px }
+@container (max-width:207px) { .layout .logo { font-size:14px; gap:6px; padding-inline:10px; } }
+
 .layout {
   height: 100dvh;
 }

@@ -3,6 +3,10 @@
 CRUD + 本地视频上传 + MJPEG 实时预览(ffmpeg 按需转流) + Windows 屏幕 RTSP 推流。
 """
 import os
+from pathlib import Path
+from uuid import uuid4
+
+from services import tenant_scope
 
 from flask import Blueprint, request, jsonify, current_app, Response, stream_with_context
 from flask_jwt_extended import verify_jwt_in_request
@@ -145,6 +149,11 @@ def _validate(cam):
         return "rtsp 地址须以 rtsp:// 开头"
     if not cam.source:
         return "请填写来源(本地视频/rtsp 地址/本机摄像头设备名)"
+    org = tenant_scope.current()
+    if cam.source_type == "file" and org is not None:
+        source = Path(cam.source)
+        if source.parent != Path("cameras/organizations") / str(org) or source.name in ("", ".."):
+            return "请使用当前工作组织上传的视频"
     if cam.source_type == "file" and not check_source_ready(cam):
         return f"视频文件不存在或未上传：{cam.source}"
     return None
@@ -214,13 +223,13 @@ def upload_video():
     ext = os.path.splitext(file.filename)[1].lower()
     if ext not in current_app.config["VIDEO_ALLOWED_EXT"]:
         return jsonify(code=400, message="仅支持视频文件(mp4/avi/mov/mkv 等)"), 400
-    folder = current_app.config["CAMERA_FOLDER"]
+    folder = tenant_scope.output_folder("CAMERA_FOLDER")
     os.makedirs(folder, exist_ok=True)
     base = secure_filename(os.path.splitext(file.filename)[0]) or "camera"
-    fname = f"{base}{ext}"
+    fname = f"{base}_{uuid4().hex}{ext}"
     abs_path = os.path.join(folder, fname)
     file.save(abs_path)
-    rel = f"cameras/{fname}"   # 相对 UPLOAD_FOLDER
+    rel = Path(abs_path).relative_to(current_app.config["UPLOAD_FOLDER"]).as_posix()   # 相对 UPLOAD_FOLDER
     return jsonify(code=0, message="上传成功", data={"filePath": rel, "fileName": file.filename})
 
 
@@ -234,6 +243,7 @@ def stream_camera(cid):
     user = current_user()
     if not has_perm(user, "camera:query"):
         return jsonify(code=403, message="没有访问权限"), 403
+    tenant_scope.bind(user)
     cam = Camera.query.get_or_404(cid)
     if cam.status != "0":
         return jsonify(code=409, message="摄像头已停用"), 409

@@ -1,0 +1,60 @@
+/* Shared shell. Dialogs and tables also inherit Element Plus dark tokens. */
+html.dark {
+  color-scheme: dark;
+  --el-bg-color: #152235;
+  --el-bg-color-page: #0c1523;
+  --el-bg-color-overlay: #1a2a40;
+  --el-text-color-primary: #edf4ff;
+  --el-text-color-regular: #d1dfed;
+  --el-text-color-secondary: #a7bbd1;
+  --el-color-primary: #7bb4ff;
+  --el-color-primary-light-9: #203a5c;
+  --el-fill-color-light: #20324a;
+  --el-border-color: #34465b;
+  --el-border-color-light: #30435a;
+  --el-border-color-lighter: #263a51;
+  color: var(--el-text-color-primary);
+}
+html.dark .layout .main {background:var(--el-bg-color-page)}
+html.dark .layout :is(.aside,.header,.logo,.desk .panel,.projects>section,.projects>header,.finder,.collapse-btn,.portal-link),
+html.dark .nav-popup .el-menu {
+  color:var(--el-text-color-primary);
+  background:var(--el-bg-color);
+  border-color:var(--el-border-color);
+}
+html.dark .layout .el-table {
+  --el-table-header-bg-color:#1b2d44;
+  --el-table-header-text-color:#bfd0e5;
+  --el-table-row-hover-bg-color:#20324a;
+}
+html.dark .layout .el-card {--el-card-border-color:var(--el-border-color)}
+html.dark :is(.side-menu,.nav-popup) :is(.el-menu-item,.el-sub-menu__title,.el-icon) {color:#bed1e8}
+html.dark :is(.side-menu,.nav-popup) :is(.el-menu-item.is-active,.el-menu-item:hover,.el-sub-menu__title:hover,.el-sub-menu.is-active>.el-sub-menu__title) {
+  background:#233f60;
+  color:#97c8ff;
+}
+html.dark .layout .side-menu .el-sub-menu>.el-menu {background:#101d2f}
+html.dark .layout :is(.section-label,.uname,.desk small,.desk .launch p,.desk .totals span,.desk .columns,.desk .empty,.desk footer,.projects p,.projects label,.projects .tools span) {color:#aac0d7}
+html.dark .layout :is(.desk .record,.desk .catalog a,.desk header,.desk footer,.desk .totals a,.projects nav) {border-color:#2c4056}
+html.dark .layout :is(.desk .record,.desk .switch button,.projects h2,.projects h3) {color:#dceaff}
+html.dark .layout :is(.desk nav a:not(:first-child),.desk .group,.desk .record:hover,.desk .catalog a:hover,.projects nav button:not(.active),.finder kbd) {
+  background:#20324a;color:#d8e8ff;border-color:#38516d;
+}
+html.dark .layout :is(.desk .group [aria-pressed=true],.desk .switch [aria-pressed=true],.desk header a,.desk .running,.desk .annotate,.desk .catalog a,.desk .totals .el-icon) {color:#86baff;background-color:transparent}
+html.dark .layout .desk .done {color:#58d9bc}
+html.dark .layout .desk .failed {color:#ff9996}
+html.dark .layout .desk .bar div {background:#2a4058}
+html.dark .layout .desk .record.columns {background:#1b2d44;color:#adbed4}
+html.dark .layout .el-button--primary:not(.is-plain,.is-link) {--el-button-bg-color:#1b60c6;--el-button-text-color:white;--el-button-border-color:#377ada}
+html.dark .layout .context-field .el-select__placeholder,
+html.dark .layout .side-menu .el-icon,
+html.dark .layout .user .el-icon,
+html.dark .layout .desk .group button {color:#c1d5eb}
+html.dark .layout .desk .project-list .el-icon:first-child {color:#59d9c9}
+html.dark .layout .desk footer button,
+html.dark .layout .desk .totals a b,
+html.dark .layout .desk .empty button {color:#91c2ff}
+html.dark .layout .el-select__wrapper,
+html.dark .layout .el-input__wrapper {background:#102033}
+html.dark .layout .el-table {--el-table-bg-color:#152235;--el-table-tr-bg-color:#152235}
+html.dark .layout .projects .steps .chosen span {color:#102033}

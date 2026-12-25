@@ -19,6 +19,7 @@ export const useUserStore = defineStore('user', {
   },
   actions: {
     setToken(token) {
+      this.contextRevision += 1
       this.contextOrgId = null
       setContextOrgId(null)
       this.token = token
@@ -44,6 +45,7 @@ export const useUserStore = defineStore('user', {
       return matchesPermission(this.perms, perm)
     },
     async switchContext(orgId) {
+      this.contextRevision += 1
       this.contextOrgId = orgId
       setContextOrgId(orgId)
       this.perms = []
@@ -55,6 +57,7 @@ export const useUserStore = defineStore('user', {
       }
     },
     logout() {
+      this.contextRevision += 1
       this.token = ''
       this.userInfo = null
       this.roles = []

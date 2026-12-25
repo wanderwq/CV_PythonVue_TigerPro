@@ -1,3 +1,4 @@
+import { mediaContext } from '../utils/organizationContext'
 import request from './request'
 import { useUserStore } from '../store/user'
 
@@ -35,6 +36,6 @@ export const cameraApi = {
     const q = bust ? `&_=${encodeURIComponent(bust)}` : ''
     const chk = check ? '&check=1' : ''
     const origin = forCapture ? '' : streamOrigin()
-    return `${origin}/api/camera/${id}/stream?jwt=${encodeURIComponent(token)}${q}${chk}`
+    return `${origin}/api/camera/${id}/stream?jwt=${encodeURIComponent(token)}${mediaContext(useUserStore().contextOrgId)}${q}${chk}`
   },
 }

@@ -39,6 +39,7 @@ def api(monkeypatch):
     app.register_blueprint(vl.vl_bp)
     user = SimpleNamespace(id=1, org=1, is_admin=True)
     monkeypatch.setattr(vl, "current_context", lambda u: u.org)
+    monkeypatch.setattr("services.organization_auth.current_context", lambda u: u.org)
     monkeypatch.setattr(vl, "has_perm", lambda u, p: u.is_admin)
     monkeypatch.setattr("security.has_perm", lambda u, p: u.id > 0)
     for key in ("VL_APP_BASE_URL", "VL_APP_MODEL", "VL_APP_API_KEY"):

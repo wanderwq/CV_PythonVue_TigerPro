@@ -5,9 +5,10 @@ import json
 from datetime import datetime
 
 from extensions import db
+from models.org_asset import OrgAsset
 
 
-class AiPipeline(db.Model):
+class AiPipeline(OrgAsset, db.Model):
     __tablename__ = "ai_pipeline"
 
     id = db.Column(db.Integer, primary_key=True)

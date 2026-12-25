@@ -173,7 +173,9 @@ const props = defineProps({
   initialDatasetId: { type: Number, default: null },
 })
 
-const HISTORY_KEY = 'training_quality_history'
+import { useUserStore } from '../../../store/user'
+const user = useUserStore()
+const HISTORY_KEY = ['training_quality_history', user.userInfo?.id, user.contextOrgId].join('/')
 
 const datasetOptions = ref([])
 const datasetId = ref(props.initialDatasetId)

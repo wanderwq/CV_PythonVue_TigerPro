@@ -12,6 +12,7 @@ from flask import Blueprint, current_app, jsonify, request
 from werkzeug.utils import secure_filename
 
 from models import AiModel
+from services import tenant_scope
 from security import permission_required
 from services.model_paths import resolve_managed_model_path
 
@@ -634,7 +635,7 @@ def track_video():
         alert_rules = serialize_alert_rules_payload(enabled)
 
     video_folder = current_app.config["VIDEO_FOLDER"]
-    out_folder = current_app.config["OUTPUT_FOLDER"]
+    out_folder = tenant_scope.output_folder()
     os.makedirs(video_folder, exist_ok=True)
     os.makedirs(out_folder, exist_ok=True)
 
@@ -682,7 +683,7 @@ def track_video():
     }
 
     with _video_jobs_lock:
-        _video_jobs[job_id] = {"status": "running", "processed": 0, "total": 0, "stats": None, "error": None}
+        _video_jobs[job_id] = {"_work_org": tenant_scope.current(), "status": "running", "processed": 0, "total": 0, "stats": None, "error": None}
 
     threading.Thread(target=_vehicle_worker, args=(job_id, cfg_bundle), daemon=True).start()
     return jsonify(code=0, message="任务已启动", data={"jobId": job_id, "sessionId": session_id})
@@ -692,7 +693,7 @@ def track_video():
 @permission_required("ai:vehicle:list")
 def video_progress(job_id):
     with _video_jobs_lock:
-        j = _video_jobs.get(job_id)
+        j = tenant_scope.visible_video_job(_video_jobs.get(job_id))
     if j is None:
         return jsonify(code=404, message="任务不存在"), 404
     return jsonify(code=0, data=j)
@@ -704,7 +705,7 @@ def vehicle_output(name):
     """返回车辆追踪输出视频（与模型页 output 同源目录，权限走车辆菜单）。"""
     from flask import send_file
 
-    out_folder = current_app.config["OUTPUT_FOLDER"]
+    out_folder = tenant_scope.output_folder()
     abs_path = os.path.abspath(os.path.join(out_folder, name))
     if not abs_path.startswith(os.path.abspath(out_folder) + os.sep):
         return jsonify(code=400, message="非法路径"), 400

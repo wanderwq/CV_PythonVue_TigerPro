@@ -13,6 +13,7 @@ import numpy as np
 from flask import Blueprint, current_app, jsonify, request, send_from_directory
 from werkzeug.utils import secure_filename
 
+from services import tenant_scope
 from security import permission_required
 
 handpose_bp = Blueprint("handpose", __name__, url_prefix="/api/ai/handpose")
@@ -205,7 +206,7 @@ def estimate_video():
         return jsonify(code=400, message="请至少选择一种识别模型"), 400
 
     video_folder = current_app.config["VIDEO_FOLDER"]
-    out_folder = current_app.config["OUTPUT_FOLDER"]
+    out_folder = tenant_scope.output_folder()
     os.makedirs(video_folder, exist_ok=True)
     os.makedirs(out_folder, exist_ok=True)
 
@@ -235,7 +236,7 @@ def estimate_video():
 
     job_id = uuid.uuid4().hex
     with _video_jobs_lock:
-        _video_jobs[job_id] = {
+        _video_jobs[job_id] = {"_work_org": tenant_scope.current(),
             "status": "running", "processed": 0, "total": 0, "stats": None, "error": None,
         }
     threading.Thread(
@@ -250,7 +251,7 @@ def estimate_video():
 @permission_required("ai:handpose:list")
 def video_progress(job_id):
     with _video_jobs_lock:
-        j = _video_jobs.get(job_id)
+        j = tenant_scope.visible_video_job(_video_jobs.get(job_id))
         if j is None:
             return jsonify(code=404, message="任务不存在或已过期"), 404
         data = dict(j)
@@ -267,7 +268,7 @@ def output_video(name):
     safe_name = secure_filename(name)
     if not safe_name or safe_name != name:
         return jsonify(code=400, message="非法文件名"), 400
-    folder = current_app.config["OUTPUT_FOLDER"]
+    folder = tenant_scope.output_folder()
     path = os.path.join(folder, safe_name)
     if not os.path.isfile(path):
         return jsonify(code=404, message="文件不存在"), 404

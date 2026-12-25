@@ -1,0 +1,199 @@
+"""No production application factory, databases, network or workers."""
+import importlib.util
+from io import BytesIO
+from pathlib import Path
+import sys
+
+from flask import Flask
+from flask_jwt_extended import create_access_token
+import pytest
+
+from extensions import db, jwt
+from models import Dept, User, Role, Menu
+from models.ai_model import AiModel
+from models.camera import Camera
+from models.organization import OrgMembership, OrgGrant
+from models.open_job import OpenJob
+from models.project import Project
+from models.pipeline import AiPipeline, AiPipelineVersion
+from models.training import TrainingDataset, TrainingJob
+from services import admin_jobs, tenant_scope
+from schema_migrations import migrate_schema
+from security import permission_required
+
+
+@pytest.fixture
+def tenants(tmp_path, monkeypatch):
+    app = Flask(__name__)
+    app.config.update(SQLALCHEMY_DATABASE_URI="sqlite://", JWT_SECRET_KEY="fixture-" * 6,
+                      JWT_QUERY_STRING_NAME="jwt", VIDEO_ALLOWED_EXT={".mp4"}, CAMERA_FOLDER=str(tmp_path / "cameras"),
+                      UPLOAD_FOLDER=str(tmp_path), OUTPUT_FOLDER=str(tmp_path / "outputs"), TESTING=True)
+    db.init_app(app)
+    jwt.init_app(app)
+    for name in ("projects", "training", "ai_model", "pipeline", "camera"):
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).parent / f"routes/{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        monkeypatch.setitem(sys.modules, "routes." + name, module)
+        app.register_blueprint(getattr(module, "project_bp" if name == "projects" else name + "_bp"))
+    # Both identities have identical functional rights. Actual memberships must still isolate them.
+
+
+    @app.get("/inventory")
+    @permission_required("ai:training:list")
+    def inventory():
+        return dict(models=AiModel.query.count(), cameras=Camera.query.count(),
+                    versions=[v.id for v in AiPipelineVersion.query.all()],
+                    queue=admin_jobs.state(sample_id))
+
+    monkeypatch.setattr(admin_jobs.job_store, "_cache", {})
+    with app.app_context():
+        db.create_all()
+        migrate_schema(db)
+        migrate_schema(db)
+        for i in (10, 20):
+            db.session.add_all([Dept(id=i, dept_name=f"Org {i}"),
+                                User(id=i, username=str(i), password_hash="-", org_auth_migrated=True),
+                                OrgMembership(user_id=i, org_id=i),
+                                Project(id=i, name=str(i), org=i, owner=i, members=[]),
+                                TrainingDataset(id=i, name=str(i), work_org=i),
+                                TrainingJob(id=i, job_name=str(i), work_org=i),
+                                AiPipeline(id=i, name=str(i), work_org=i),
+                                AiPipelineVersion(id=i, pipeline_id=i, version=1),
+                                AiModel(id=i, model_name=str(i), work_org=i),
+                                Camera(id=i, name=str(i), work_org=i)])
+        db.session.add_all([OrgMembership(user_id=10, org_id=20), AiModel(model_name="unassigned")])
+        db.session.flush()
+        role = Role(role_name="项目成员", role_key="member", menus=[
+            Menu(menu_name=perm, perms=perm) for perm in ("ai:model:*", "ai:training:*", "camera:*")])
+        for m in OrgMembership.query.all():
+            db.session.add(OrgGrant(membership=m, role=role, scope_anchor_org_id=m.org_id, granted_by=m.user_id, source_ref=str(m.id)))
+        db.session.commit()
+        with tenant_scope.worker_scope(10):
+            sample_id = admin_jobs.enqueue("admin:training-run", args=[10])
+        assert db.session.get(OpenJob, sample_id).meta()["workOrg"] == 10
+
+        def headers(uid, oid):
+            return {"Authorization":"Bearer " + create_access_token(identity=str(uid)),
+                    "X-Org-Id":str(oid)}
+        a, b, switched, forged = headers(10,10), headers(20,20), headers(10,20), headers(20,10)
+    return app.test_client(), a, b, switched, forged
+
+
+def test_asset_boundary(tenants):
+    client, a, b, switched, forged = tenants
+    assert client.get("/inventory", headers=forged).status_code == 403
+    for headers, own, other in ((a,10,20),(b,20,10),(switched,20,10),(a,10,20)):
+        data = client.get("/inventory", headers=headers).get_json()
+        assert data["models"] == data["cameras"] == 1
+        assert data["versions"] == [own]
+        assert bool(data["queue"]) == (own == 10)
+        for url in ("training/datasets", "training/jobs", "model"):
+            rows = client.get("/api/ai/" + url, headers=headers).get_json()["data"]["rows"]
+            assert [r["id"] for r in rows] == [own]
+            assert client.get(f"/api/ai/{url}/{other}", headers=headers).status_code == 404
+        for suffix in ("logs", "artifact/results.png"):
+            assert client.get(f"/api/ai/training/jobs/{other}/{suffix}", headers=headers).status_code == 404
+        assert client.get(f"/api/ai/projects/{other}", headers=headers).status_code == 403
+    assert client.put("/api/ai/projects/10/members", headers=a, json={"members":[20]}).status_code == 403
+
+
+def test_new_rows_and_worker_reset(tenants):
+    client, a, b, *_ = tenants
+    r = client.post("/api/ai/training/datasets", headers=a, json={"name":"draft","classNames":["x"]})
+    assert r.status_code == 200, r.data
+    did = r.get_json()["data"]["id"]
+    with client.application.app_context():
+        with tenant_scope.worker_scope(20):
+            assert TrainingDataset.query.filter_by(id=did).first() is None
+        assert tenant_scope.current() is None
+        assert db.session.get(TrainingDataset, did).work_org == 10
+    assert client.get(f"/api/ai/training/datasets/{did}", headers=b).status_code == 404
+
+
+def test_output_files_and_revocation(tenants):
+    client, a, b, switched, _ = tenants
+    folder = Path(client.application.config["OUTPUT_FOLDER"]) / "organizations" / "10"
+    folder.mkdir(parents=True)
+    (folder / "clip.mp4").write_bytes(b"tenant 10")
+    url = "/api/ai/model/output/clip.mp4"
+    assert client.get(url, headers=a).data == b"tenant 10"
+    for h in (b, switched):
+        assert client.get(url, headers=h).status_code == 404
+    with client.application.app_context():
+        grant = OrgGrant.query.join(OrgMembership).filter(
+            OrgMembership.user_id == 10, OrgMembership.org_id == 10).one()
+        grant.status = "1"
+        db.session.commit()
+    assert client.get(url, headers=a).status_code == 403
+    assert client.get("/inventory", headers=switched).status_code == 200
+
+
+def test_camera_upload_and_media_identity(tenants):
+    client, a, b, switched, _ = tenants
+    token = a["Authorization"].split()[1]
+    # Hidden cameras must fail before probing any media.
+    assert client.get("/api/camera/10/stream", query_string={"jwt":token,"workOrg":20}).status_code == 404
+    assert client.get("/api/camera/10/stream", query_string={"jwt":token,"workOrg":99}).status_code == 403
+    upload = client.post("/api/camera/upload", headers=a, data={"file":(BytesIO(b"demo"),"cam.mp4")})
+    path = upload.get_json()["data"]["filePath"]
+    assert path.startswith("cameras/organizations/10/")
+    for h in (b, switched):
+        r = client.post("/api/camera", headers=h, json={"name":"bad","sourceType":"file","source":path})
+        assert r.status_code == 400
+    client.post("/api/camera/batch-delete", headers=b, json={"ids":[10]})
+    assert client.get("/api/camera/10", headers=a).status_code == 200
+
+
+def test_member_options_and_updates_share_the_same_scope(tenants):
+    client, a, b, switched, _ = tenants
+    path = "/api/ai/projects/20/"
+    assert client.get(path + "member-options", headers=a).status_code == 403
+    assert client.get(path + "member-options", headers=switched).status_code == 403
+    choices = client.get(path + "member-options", headers=b).get_json()["data"]
+    assert [u["id"] for u in choices] == [10]
+    assert client.put(path + "members", headers=b, json={"members":[10]}).status_code == 200
+    assert client.get(path.rstrip("/"), headers=switched).status_code == 200
+    assert client.get(path.rstrip("/"), headers=a).status_code == 403
+
+
+def test_extension_records_and_session_registry(tenants, monkeypatch):
+    from types import SimpleNamespace
+    from threading import Thread
+    from services import mtmc_engine
+    from models.mtmc import MtmcSearchJob
+    from models.face import FacePerson
+    from models.alert import AlertEvent
+
+    client = tenants[0]
+    shell = SimpleNamespace(work_org=10, to_dict=lambda: {"id":"demo"})
+    monkeypatch.setattr(mtmc_engine, "_sessions", {"demo": shell})
+    results = []
+
+    def read():
+        with client.application.app_context():
+            results.append((tenant_scope.current(), FacePerson.query.count(),
+                            MtmcSearchJob.query.count(), AlertEvent.query.count(),
+                            mtmc_engine.list_sessions()))
+
+    with tenant_scope.worker_scope(10), client.application.app_context():
+        db.session.add_all([FacePerson(name="sample"), AlertEvent(title="demo"),
+                            MtmcSearchJob(id="test", job_type="test")])
+        db.session.commit()
+        target = tenant_scope.scoped_target(read)
+    with tenant_scope.worker_scope(20):
+        assert mtmc_engine.get_session("demo") is None
+        assert mtmc_engine.stop_session_status("demo")["status"] == "not_found"
+        read()
+    thread = Thread(target=target)
+    thread.start()
+    thread.join(timeout=10)
+    assert results == [(20, 0, 0, 0, []), (10, 1, 1, 1, [{"id":"demo"}])]
+    assert tenant_scope.current() is None
+
+
+def test_mapping_covers_scoped_models(tenants):
+    from asset_inventory import ASSETS
+    from models.org_asset import OrgAsset
+    expected = {c.__tablename__ for c in OrgAsset.__subclasses__()}
+    assert set(ASSETS) == expected | {"ai_project"}

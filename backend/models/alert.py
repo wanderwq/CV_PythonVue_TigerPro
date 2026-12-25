@@ -3,6 +3,7 @@ import json
 from datetime import datetime
 
 from extensions import db
+from models.org_asset import OrgAsset
 
 
 class AlertRule(db.Model):
@@ -40,7 +41,7 @@ class AlertRule(db.Model):
         }
 
 
-class AlertEvent(db.Model):
+class AlertEvent(OrgAsset, db.Model):
     __tablename__ = "alert_event"
 
     id = db.Column(db.Integer, primary_key=True)

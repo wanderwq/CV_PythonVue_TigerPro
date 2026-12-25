@@ -18,6 +18,7 @@ from werkzeug.utils import secure_filename
 
 from models import AiModel
 from security import permission_required
+from services import tenant_scope
 from services.model_paths import resolve_managed_model_path
 
 badminton_bp = Blueprint("badminton", __name__, url_prefix="/api/ai/badminton")
@@ -72,7 +73,7 @@ def _abs_model_path(m, library=None):
 
 
 def _job_dir(job_id):
-    return os.path.join(current_app.config["BADMINTON_FOLDER"], job_id)
+    return os.path.join(tenant_scope.output_folder("BADMINTON_FOLDER"), job_id)
 
 
 def _flag(name, default=True):
@@ -274,7 +275,7 @@ def analyze():
 
     video_folder = current_app.config["VIDEO_FOLDER"]
     _ensure_dir(video_folder)
-    _ensure_dir(current_app.config["BADMINTON_FOLDER"])
+    _ensure_dir(tenant_scope.output_folder("BADMINTON_FOLDER"))
 
     ts = int(time.time())
     base = secure_filename(os.path.splitext(file.filename)[0]) or "match"
@@ -287,6 +288,7 @@ def analyze():
 
     with _jobs_lock:
         _jobs[job_id] = {
+            "_work_org": tenant_scope.current(),
             "status": "running", "processed": 0, "total": 0,
             "stats": None, "error": None, "jobId": job_id,
         }
@@ -305,7 +307,7 @@ def analyze():
 @permission_required("ai:badminton:list")
 def progress(job_id):
     with _jobs_lock:
-        j = _jobs.get(job_id)
+        j = tenant_scope.visible_video_job(_jobs.get(job_id))
     if j is None:
         return jsonify(code=404, message="任务不存在或已过期"), 404
     data = {
@@ -331,6 +333,8 @@ def progress(job_id):
 @badminton_bp.get("/artifact/<job_id>/<path:name>")
 @permission_required("ai:badminton:list")
 def artifact(job_id, name):
+    if not job_id.isalnum():
+        return jsonify(code=404, message="文件不存在"), 404
     safe = os.path.basename(name)
     path = os.path.join(_job_dir(job_id), safe)
     if not os.path.isfile(path):

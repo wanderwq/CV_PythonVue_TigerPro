@@ -77,7 +77,9 @@ def main() -> None:
             job = job_store.claim_next_job(admin_jobs.CAPABILITIES)
             if job:
                 with job_store.lease_heartbeat(app, job):
-                    process_job(app, job)
+                    from services.tenant_scope import worker_scope
+                    with worker_scope((job.get("meta") or {}).get("workOrg")), app.app_context():
+                        process_job(app, job)
             else:
                 time.sleep(args.interval)
             loops += 1

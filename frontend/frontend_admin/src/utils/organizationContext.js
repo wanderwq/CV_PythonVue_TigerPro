@@ -27,3 +27,8 @@ export function matchesPermission(owned = [], requested) {
     p.split(':').every((v, i) => v === '*' || v === need.split(':')[i])
   )))
 }
+
+export function mediaContext(selected) {
+  const org = normalize(selected)
+  return org ? '&workOrg=' + org : ''
+}

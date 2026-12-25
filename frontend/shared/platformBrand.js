@@ -1,1 +1,1 @@
-export const platformName = '大小模型协同平台'
+export const platformName = 'AI 云边协同平台'

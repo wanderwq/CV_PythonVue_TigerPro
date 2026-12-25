@@ -1496,8 +1496,8 @@ async function onStart(row) {
     const res = await pipelineApi.start(row.id)
     runKey.value = res.data.runKey
     bust.value = Date.now()
-    localStorage.setItem('pipeline-run-key', runKey.value)
-    localStorage.setItem('pipeline-camera-id', String(res.data.cameraId || form.cameraId))
+    localStorage.setItem(scopeKey('pipeline-run-key'), runKey.value)
+    localStorage.setItem(scopeKey('pipeline-camera-id'), String(res.data.cameraId || form.cameraId))
     ElMessage.success('已启动')
     mainTab.value = 'run'
     await refreshLive()
@@ -1522,8 +1522,13 @@ async function onRemove(row) {
   await loadList()
 }
 
+function scopeKey(name) {
+  const user = useUserStore()
+  return [name, user.userInfo?.id, user.contextOrgId].join('/')
+}
+
 function goWall() {
-  const cam = localStorage.getItem('pipeline-camera-id') || form.cameraId
+  const cam = localStorage.getItem(scopeKey('pipeline-camera-id')) || form.cameraId
   router.push({ path: '/camera/wall', query: { ai: 'pipeline', cameraId: cam } })
 }
 

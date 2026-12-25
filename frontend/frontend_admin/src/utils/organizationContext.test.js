@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { getContextOrgId, setContextOrgId, retainValidContext, matchesPermission } from './organizationContext.js'
+import { mediaContext, getContextOrgId, setContextOrgId, retainValidContext, matchesPermission } from './organizationContext.js'
 
 test('work identity uses tab session storage and rejects malformed identifiers', () => {
   const values = new Map()
@@ -22,4 +22,9 @@ test('frontend permission matching agrees with segment wildcard backend semantic
   assert.equal(matchesPermission(['system:user:*'], 'system:user:edit'), true)
   assert.equal(matchesPermission(['system:user:query'], 'system:user:edit'), false)
   assert.equal(matchesPermission(['system:*:query'], ['system:dept:edit', 'system:dept:query']), true)
+})
+
+test('media URLs carry only a validated numeric organization selector', () => {
+  assert.equal(mediaContext(20), '&workOrg=20')
+  for (const value of [null, '2&workOrg=3', -1, 1.5]) assert.equal(mediaContext(value),'')
 })

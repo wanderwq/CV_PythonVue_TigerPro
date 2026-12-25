@@ -6,13 +6,14 @@
 from datetime import datetime
 
 from extensions import db
+from models.org_asset import OrgAsset
 
 # 文本转语音能力声明（前端下拉 / 路由共用，避免每接一个新库就改页面白名单）
 TTS_CLONE_LIBS = frozenset({"voxcpm", "neutts"})
 TTS_CLONE_REQUIRED_LIBS = frozenset({"neutts"})  # 仅克隆、不支持纯文本合成
 
 
-class AiModel(db.Model):
+class AiModel(OrgAsset, db.Model):
     __tablename__ = "ai_model"
 
     id = db.Column(db.Integer, primary_key=True)
