@@ -18,7 +18,7 @@
         <div v-for="(label,k) in metrics" :key="k">{{ label }}<strong>{{ status[k] }}{{ k==='temperature'?' °C':'%' }}</strong></div>
         <div>TPU<strong>{{ status.tpu }}</strong></div>
       </div>
-      <el-alert v-if="status.error||node.pending" :title="status.error||'正在等待设备回执，操作进度见下方记录。'" :closable="false" type="warning"/>
+      <el-alert v-if="status.error||node.pending" :title="status.error||(status.installing?'设备正在下载或校验模型组件。':'正在等待设备回执，操作进度见下方记录。')" :closable="false" type="warning"/>
       <div class="line" v-if="can('manage')">
         <span>当前负载建议上限 {{status.capacity||'待采集'}} 路 · 接入上限 {{box.Capacity}} 台</span>
         <el-button v-if="!node.frozen" text type="warning" @click="exception('freeze')">挂失冻结</el-button>
@@ -90,7 +90,8 @@
         <div class="line" v-if="mode==='devices'&&can('manage')">
           <h3>设备维护</h3>
           <div><el-button text @click="open('move')">迁移项目</el-button><el-button text @click="open('group')">调整分组</el-button>
-            <template v-if="data.admin">
+            <span v-if="status.version?.startsWith('7.')" class="muted">8791 融合版 · 需整包维护</span>
+            <template v-else-if="data.admin">
               <el-button text @click="open('upgrade')">升级平台</el-button>
               <el-button text @click="open('restore')">回退平台</el-button>
               <el-button text @click="open('reboot')">重启设备</el-button>
@@ -118,7 +119,7 @@
         </div>
         <el-button v-if="j.state==='preparing'" @click="retry(j)">恢复交付</el-button>
         <div v-if="j.state==='offline'">
-          <el-button text type="primary" @click="download(j)">下载离线包</el-button>
+          <el-button text type="primary" :disabled="!!downloading" @click="download(j)">{{downloading===j.id?'已下载 '+received+' MB':'下载离线包'}}</el-button>
           <label>上传回执 <input type="file" accept=".cms" @change="receipt($event,j)"></label>
         </div>
       </div>
@@ -211,7 +212,7 @@
         </template>
         <p v-if="form.op==='watch'">需现场开启预览许可。此次访问会记录操作人和时间。</p>
         <p v-if="form.op==='uninstall'">盒端完成卸载后返还应用路数，最后一次模型引用移除后返还模型授权。</p>
-        <p v-if="form.op==='unbind'">将停止 {{running||"所有任务"}}、移除 {{Object.keys(box.Apps).length}} 个应用并清空摄像头。回执确认后返还设备、全部应用路数及无其他引用的模型。</p>
+        <p v-if="form.op==='unbind'">将停止任务并移除 {{Object.keys(box.Apps).length}} 个应用。<template v-if="status.version?.startsWith('7.')">删除关联任务和计划，停用关联服务，保留原平台摄像头与历史事件。</template><template v-else>移除测试设备上的视频源和任务。</template>收到成功回执后返还设备额度、应用路数及无其他引用的模型额度。</p>
         <el-form-item v-if="form.op==='unbind'&&Object.keys(box.Apps).length" :label="'输入设备编号确认 '+box.ID"><el-input v-model.trim="form.confirm"/></el-form-item>
         <template v-if="maintenance">
           <p>仅在线设备可维护，指令 2 分钟内有效。操作可能中断任务。当前运行任务为 {{running||'无'}}。</p>
@@ -430,11 +431,18 @@ async function retry(j){
   await request.post(url+'/'+j.id+'/retry',{}, {timeout:90000})
   await load()
 }
+const downloading=ref(''),received=ref(0)
 async function download(j){
-  const blob=await request.get(url+'/'+j.id+'/file',{responseType:'blob',timeout:60000})
-  const a=document.createElement('a')
-  a.href=URL.createObjectURL(blob);a.download='SE7-'+j.id+'.cms';a.click()
-  setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+  if(downloading.value)return
+  downloading.value=j.id
+  received.value=0
+  try{
+    const blob=await request.get(url+'/'+j.id+'/file',{responseType:'blob',timeout:0,
+      onDownloadProgress:e=>{received.value=(e.loaded/1048576).toFixed(1)}})
+    const a=document.createElement('a')
+    a.href=URL.createObjectURL(blob);a.download='SE7-'+j.id+'.cms';a.click()
+    setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+  }finally{downloading.value=''}
 }
 async function receipt(e,j){
   const file=e.target.files[0]

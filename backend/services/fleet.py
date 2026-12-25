@@ -652,7 +652,7 @@ def attach_fleet(bp, project_for):
                     unique={(e["task"],e["app"],e["time"]):e for e in status["events"]+archive.data.get("events",[])
                             if now()-86400<=e["time"]<=now()+90}
                     archive.data={"events":sorted(unique.values(),key=lambda e:-e["time"])[:100]}
-                if job and not job.detail["offline"] and job.due<=now() and not (claim and claim.frozen and job.state=="queued"):
+                if job and not msg.get("keepalive") and not job.detail["offline"] and job.due<=now() and not (claim and claim.frozen and job.state=="queued"):
                     if job.state in ("queued", "sent"):
                         settle(node, job, msg.get("receipt"), status)
                     if job.state in ("queued", "sent"):
