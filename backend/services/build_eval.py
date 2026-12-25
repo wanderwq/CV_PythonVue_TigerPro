@@ -14,8 +14,9 @@ def comparable(plan):
 
 def summarize(items, total, confidence):
     """Score-ordered (confidence, matched) pairs, each ground truth matched once."""
+    detected=sum(score>=confidence for score,_ in items)
     if not total:
-        return dict(objects=0, ap=None, recall=None)
+        return dict(objects=0, ap=None, recall=None, precision=None if not detected else 0, f1=None, falsePositive=detected, missed=0)
     tp = selected = 0
     envelope = [0.] * 101
     for i, (score, matched) in enumerate(sorted(items, key=lambda x: -x[0]), 1):
@@ -26,7 +27,8 @@ def summarize(items, total, confidence):
             envelope[k] = max(envelope[k], tp / i)
     for k in range(99, -1, -1):
         envelope[k] = max(envelope[k], envelope[k+1])
-    return dict(objects=total, ap=sum(envelope)/101, recall=selected/total)
+    return dict(objects=total, ap=sum(envelope)/101, recall=selected/total, precision=selected/detected if detected else 0,
+                f1=2*selected/(total+detected), falsePositive=detected-selected, missed=total-selected)
 
 
 def evaluate(model, file, folder, plan):

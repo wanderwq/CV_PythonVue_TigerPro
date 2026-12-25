@@ -24,19 +24,28 @@ def defaults(confidence=50):
                 Region=dict(Default="full", Options=REGIONS, Editable=True))
 
 
+ADVANCED = dict(MinFrames=300, Duration=3600, MinObjects=300, TrackAge=300, LineY=100, MinArea=100, Mode=4)
+
+
 def validate_fields(fields):
-    if not isinstance(fields, dict) or fields.keys() != defaults().keys():
-        raise ValueError("仅允许配置置信度、告警间隔和检测区域")
-    for key, rule in fields.items():
-        if not isinstance(rule, dict) or rule.keys() != defaults()[key].keys() or type(rule["Editable"]) != bool:
+    if not isinstance(fields, dict) or fields.keys() - {"Advanced"} != defaults().keys():
+        raise ValueError("应用参数字段无效")
+    advanced = fields.get("Advanced", {})
+    if not isinstance(advanced,dict) or advanced.keys()-ADVANCED.keys():
+        raise ValueError("不支持的现场参数")
+    for key, rule in {**fields, **advanced}.items():
+        if key == "Advanced":
+            continue
+        if not isinstance(rule, dict) or rule.keys() != defaults().get(key,defaults()["Interval"]).keys() or type(rule["Editable"]) != bool:
             raise ValueError("参数结构无效")
         if key == "Region":
             options = rule["Options"]
-            if (not isinstance(options, list) or any(v not in REGIONS for v in options)
+            if (not isinstance(options, list) or any(v not in REGIONS+["polygon"] for v in options)
+                    or "polygon" in options and (not rule["Editable"] or rule["Default"]=="polygon")
                     or len(set(options)) != len(options) or rule["Default"] not in options):
                 raise ValueError("检测区域的默认值须在可选范围内")
         else:
-            spec = defaults()[key]
+            spec = defaults().get(key,dict(Min=int(key in {"MinFrames","MinObjects","Mode","TrackAge"}),Max=ADVANCED.get(key)))
             if (any(type(rule[k]) != int for k in ("Min","Max","Default")) or
                     not spec["Min"] <= rule["Min"] <= rule["Default"] <= rule["Max"] <= spec["Max"]):
                 raise ValueError("默认值必须在许可的整数范围内")
@@ -50,11 +59,16 @@ def dependency(pid, org, rid):
         raise ValueError("共享权重缺少本项目芯片构建")
     run = BuildRun.query.filter_by(id=asset.info.get("build"), org=org, project=pid, state="ready").first()
     if not run or not run.evidence.get("bmodel"):
+        run=next((r for r in BuildRun.query.filter_by(org=org,project=pid,state="ready").order_by(BuildRun.id)
+                  if r.plan.get("onnx")==rid and r.evidence.get("bmodel")),None)
+        if run:
+            builds.onnx_source(pid,rid)
+    if not run or not run.evidence.get("bmodel"):
         raise ValueError("请先完成 BM1684X FP16 构建")
     e = run.evidence
     if (e["release"] != rid or e["onnx"] != asset.digest or e["chip"] != "BM1684X"
             or e["precision"] != "FP16" or e["decoder"] != "yolo11-xywh"
-            or asset.info["classes"] != run.plan["data"]["classes"]):
+            or not run.plan.get("onnx") and asset.info["classes"] != run.plan["data"]["classes"]):
         raise ValueError("模型版本、标签或芯片证据不一致")
     rel.verify(asset)
     path = builds.folder(run.id)/"det.bmodel"
@@ -62,7 +76,7 @@ def dependency(pid, org, rid):
         raise ValueError("芯片构建文件缺失或已改变")
     return dict(id=rid, model=model_identity(asset), version=asset.version, digest=asset.digest,
                 build=run.id, bmodel=e["bmodel"], precision=e["precision"], decoder=e["decoder"],
-                labels=asset.info["classes"], input=e["input"], output=e["output"], compiler=e["compiler"])
+                labels=run.plan["data"]["classes"], input=e["input"], output=e["output"], compiler=e["compiler"])
 
 
 def indicator(pid, rid):

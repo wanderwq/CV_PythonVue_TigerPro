@@ -11,7 +11,7 @@ from werkzeug.exceptions import Forbidden
 from extensions import db
 from models.ai_model import AiModel
 from models.pipeline import AiPipeline, AiPipelineVersion
-from models.project import Project, Release
+from models.project import Project, Release, ControlRecord
 from models.training import TrainingDataset, TrainingJob
 from security import current_user, has_perm, permission_required
 from services.asset_access import bridge_owner
@@ -207,12 +207,26 @@ def validated(body, scope):
         if not isinstance(settings, dict) or not 1 <= len(settings) <= 16:
             raise ValueError("请至少选择一个应用")
         for v in settings.values():
-            if not isinstance(v, dict) or v.keys() not in ({"Confidence","Interval"},{"Confidence","Interval","Region"}):
+            if not isinstance(v, dict) or v.keys()-{"Params","Polygon"} not in ({"Confidence","Interval"},{"Confidence","Interval","Region"}):
                 raise ValueError("包含不可修改的应用参数")
             if "Region" in v:
                 from services.publications import REGIONS
-                if v["Region"] not in REGIONS:
+                if v["Region"] not in REGIONS+["polygon"]:
                     raise ValueError("检测区域无效")
+            from services.publications import ADVANCED
+            params=v.get("Params",{})
+            points=v.get("Polygon",[])
+            if not isinstance(params,dict) or params.keys()-ADVANCED.keys():
+                raise ValueError("任务参数无效")
+            for key,num in params.items():
+                integer(num,0,ADVANCED[key])
+            if not isinstance(points,list) or len(points)>32 or (len(points)<3 if v.get("Region")=="polygon" else bool(points)):
+                raise ValueError("多边形区域需要 3 至 32 个点")
+            for pt in points:
+                if not isinstance(pt,list) or len(pt)!=2:
+                    raise ValueError("坐标格式无效")
+                for coord in pt:
+                    integer(coord,0,1000)
             integer(v["Confidence"], 1, 100)
             integer(v["Interval"], 0, 86400)
     return data
@@ -297,6 +311,34 @@ def attach_account(bp, project_for):
         if not current_app.config.get("EDGE_V4_PREVIEW") or bridge_owner():
             raise Forbidden("当前环境未启用 V4 测试")
 
+    @bp.post("/accounts/<int:customer>/templates")
+    @permission_required("ai:edge:list")
+    def templates(customer):
+        enabled()
+        if not current_app.config.get("EDGE_PREVIEW_WRITES") or not current_user().is_admin or current_context(current_user()) is not None:
+            raise Forbidden("仅平台可管理套餐")
+        scope=account_info(customer,0,project_for)
+        data=request.get_json(silent=True)
+        name=data.get("name") if isinstance(data,dict) else None
+        if not isinstance(name,str) or not name.isprintable() or not 1<=len(name.strip())<=40:
+            raise ValueError("请填写套餐名称（最多 40 字）")
+        record=ControlRecord.query.filter_by(org=0,project=0,kind="template",subject=name.strip()).first()
+        if data.get("delete") is True and record:
+            db.session.delete(record)
+        else:
+            if record:
+                raise ValueError("已有同名模板，请使用新名称保存")
+            package=dict(Months=data.get("Months"),Limits=data.get("Limits"))
+            validated(dict(Action="issue",Request="0"*32,Revision=0,**package),scope)
+            db.session.add(ControlRecord(org=0,project=0,kind="template",subject=name.strip(),
+                                         actor=scope["Actor"],data=package))
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            raise ValueError("模板已变化，请刷新")
+        return jsonify(code=0,data=True)
+
     @bp.get("/accounts")
     @permission_required("ai:edge:list")
     def accounts():
@@ -328,6 +370,22 @@ def attach_account(bp, project_for):
         data.update(usage(customer), Apps=catalog(customer, pid), Fleet=current_app.config.get("EDGE_P6_PREVIEW",False))
         if not current_user().is_admin:
             data.pop("UsageRecords", None)
+        elif current_context(current_user()) is None:
+            data["Templates"]=[dict(name=t.subject,**t.data) for t in ControlRecord.query.filter_by(
+                kind="template",project=0,org=0).order_by(ControlRecord.id.desc())]
+        if not pid:
+            from models.project import BuildRun
+            details=[]
+            for project in Project.query.filter_by(org=customer):
+                try:
+                    project_for(project.id)
+                except Forbidden:
+                    continue
+                for row in BuildRun.query.filter_by(project=project.id,org=customer).order_by(BuildRun.id.desc()).limit(100):
+                    if row.evidence.get("best"):
+                        details.append(dict(id=row.id,project=project.name,epochs=row.epoch,
+                            dataset=row.plan["data"]["name"],device=row.plan.get("device","cpu")))
+            data["TrainingDetails"]=sorted(details,key=lambda x:-x["id"])[:100]
         return jsonify(code=0, data=data)
 
     @bp.post("/accounts/<int:customer>/<int:pid>")

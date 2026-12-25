@@ -37,6 +37,12 @@ def validate(row, extra=0):
     p = db.session.get(Project, row.project)
     if not p or p.org != row.org:
         raise Forbidden()
+    if row.plan.get("onnx"):
+        asset=builds.onnx_source(row.project,row.plan["onnx"])
+        if row.plan["data"]["digest"]!=asset.digest:
+            raise ValueError("模型摘要发生变化")
+        builds.admit(row.org,row.author,extra)
+        return asset
     data = builds.available(row.project, row.plan["data"]["id"])
     if builds.version(data) != row.plan["data"]:
         raise ValueError("数据版本已变化")
@@ -65,7 +71,25 @@ def stage(row, dest):
     (dest/"data.yaml").write_text(yaml.safe_dump(rel.spec(dest,manifest["classes"]),allow_unicode=True))
 
 
+def choose_gpu(devices, free):
+    if len(devices)!=len(free) or not devices or max(free)<4*1024**3:
+        raise ValueError("训练卡空闲显存不足")
+    return devices[free.index(max(free))]
+
+
+def schedule():
+    # Select only from the explicit sandbox allowlist before importing torch.
+    devices=os.environ.get("CUDA_VISIBLE_DEVICES","").split(",")
+    if not all(d.startswith("GPU-") for d in devices):
+        raise ValueError("独立训练卡不可用")
+    script="import torch,json;print(json.dumps([torch.cuda.mem_get_info(i)[0] for i in range(torch.cuda.device_count())]))"
+    free=json.loads(subprocess.check_output(["/venv/bin/python","-c",script],timeout=45))
+    os.environ["CUDA_VISIBLE_DEVICES"]=choose_gpu(devices,free)
+
+
 def fit(row, root):
+    if row.plan.get("device")=="gpu":
+        schedule()
     from ultralytics import YOLO
     plan = row.plan
     seed = Path("/seed/yolo11n.pt")
@@ -124,8 +148,11 @@ def fit(row, root):
         if resume:
             model.train(resume=True, **args)
         else:
-            model.train(data=str(root/"data/data.yaml"), imgsz=640, epochs=plan["epochs"], batch=2,
-                        project=str(root), name="fit", exist_ok=True, cache=False, save=True, nbs=2,
+            augmentation={"off":dict(mosaic=0.,fliplr=0.,translate=0.,scale=0.,hsv_h=0.,hsv_s=0.,hsv_v=0.),
+                          "standard":{}, "strong":dict(mosaic=1.,mixup=.1,degrees=8.,scale=.6)}
+            args.update(augmentation[plan.get("augmentation","standard")])
+            model.train(data=str(root/"data/data.yaml"), imgsz=plan["size"], epochs=plan["epochs"], batch=plan["batch"],
+                        project=str(root), name="fit", exist_ok=True, cache=False, save=True, nbs=plan["batch"],
                         optimizer=plan["optimizer"], lr0=plan["lr"], close_mosaic=0, seed=42, **args)
     finally:
         meter.tick(final=True)
@@ -204,12 +231,29 @@ def compile_chip(row, root):
            bmodel=rel.sha(root/"det.bmodel"), bytes=(root/"det.bmodel").stat().st_size)
 
 
+def inspect_import(row):
+    asset=validate(row)
+    row.state="evaluating"
+    update(row)
+    env=dict(PATH=os.defpath,PYTHONPATH="/cpu",OPENBLAS_NUM_THREADS="1",OMP_NUM_THREADS="1",CUDA_VISIBLE_DEVICES="")
+    with tempfile.TemporaryDirectory() as work:
+        info=json.loads(subprocess.check_output(["/venv/bin/python","-B",str(Path(__file__).with_name("onnx_probe.py")),
+                        str(rel.verify(asset))],cwd=work,env=env,timeout=40))
+    labels=info.pop("classes")
+    if asset.info.get("classes") and labels!=asset.info["classes"]:
+        raise ValueError("模型标签元数据不一致")
+    row.plan=dict(row.plan,data=dict(row.plan["data"],classes=labels))
+    update(row,**info,release=asset.id,version=asset.version,family=asset.id,onnx=asset.digest,images=0)
+
+
 def process(row):
     root = builds.folder(row.id)
     root.mkdir(parents=True, exist_ok=True)
     try:
         validate(row)
-        if not row.evidence.get("release"):
+        if row.plan.get("onnx"):
+            inspect_import(row)
+        elif not row.evidence.get("release"):
             stage(row,root/"data")
             if not row.evidence.get("best"):
                 fit(row,root)
@@ -229,6 +273,8 @@ def process(row):
         row.error = {"training":"训练失败，请核对数据版本和训练配置",
                      "evaluating":"导出、评测或边缘解码校验失败",
                      "compiling":"芯片构建失败，已保留 ONNX，可重试构建"}.get(row.state,"任务失败")
+        if row.plan.get("onnx") and row.state=="evaluating":
+            row.error="ONNX 试运行失败，请检查标准算子、类别元数据和 640 检测头"
         if isinstance(exc, Forbidden):
             row.error = "项目或训练授权已失效"
         elif type(exc) == builds.customer_limits.LimitError:
@@ -255,11 +301,13 @@ def consume():
         db.session.commit()
         if claimed:
             gpu=row.plan.get("device")=="gpu"
+            allowed=os.environ.get("CUDA_VISIBLE_DEVICES","")
             with tenant_scope.worker_scope(row.org):
                 process(row)
             if gpu:
                 # Release the CUDA context and allocator between customers.
                 db.session.remove()
+                os.environ["CUDA_VISIBLE_DEVICES"]=allowed
                 os.execv("/venv/bin/python",["python","-B","-u","-m","services.p4_worker"])
 
 

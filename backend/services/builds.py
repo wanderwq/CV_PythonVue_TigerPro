@@ -46,9 +46,30 @@ def pt_source(pid, rid):
     return asset
 
 
+def onnx_source(pid,rid):
+    if type(rid)!=int:
+        raise ValueError("请选择 ONNX 版本")
+    asset=rel.require(pid,rid,"use","model")
+    review=ImportReview.query.filter_by(asset=rid,status="approved",digest=asset.digest).first()
+    internal=BuildRun.query.filter_by(id=asset.info.get("build"),project=pid,state="ready").first()
+    if asset.project!=pid or asset.info.get("filename")!="model.onnx" or not (
+            (review and review.author!=review.reviewer and review.report.get("ok")) or
+            (internal and internal.evidence.get("release")==rid and internal.evidence.get("onnx")==asset.digest
+             and not internal.evidence.get("bmodel"))):
+        raise ValueError("需本项目独立审核的 ONNX 或已验证的训练导出")
+    return asset
+
+
 def plan_for(project, body):
+    if isinstance(body,dict) and body.keys()=={"onnx"}:
+        a=onnx_source(project.id,body["onnx"])
+        if any(r.plan.get("onnx")==a.id and r.state not in ("failed","cancelled","compile_failed")
+               for r in BuildRun.query.filter_by(project=project.id)):
+            raise ValueError("此版本已提交，请查看原构建记录")
+        return dict(mode="import",onnx=a.id,device="cpu",target="BM1684X",epochs=0,parent=None,
+                    data=dict(id=None,digest=a.digest,version=a.version,name=a.family,classes=[]))
     if not isinstance(body, dict) or body.keys() - {
-        "dataset", "mode", "epochs", "optimizer", "lr", "confidence", "iou", "parent", "target", "device", "pt"
+        "dataset", "mode", "epochs", "optimizer", "lr", "confidence", "iou", "parent", "target", "device", "pt","size","batch","augmentation"
     }:
         raise ValueError("训练参数不合法")
     aid, parent = body.get("dataset"), body.get("parent")
@@ -70,7 +91,7 @@ def plan_for(project, body):
     baseline = None
     if parent is not None:
         prior = BuildRun.query.filter_by(project=project.id, org=project.org, id=parent).first()
-        if not prior or not prior.evidence.get("release"):
+        if not prior or prior.plan.get("onnx") or not prior.evidence.get("release"):
             raise ValueError("迭代起点不可用")
         previous = available(project.id, prior.plan["data"]["id"])
         if previous.info["classes"] != data.info["classes"]:
@@ -81,8 +102,8 @@ def plan_for(project, body):
     if mode not in ("recommended", "custom", "expert") or target not in ("BM1684X", "ONNX"):
         raise ValueError("请选择受支持的训练模式和目标")
     epochs = 3 if mode == "recommended" else body.get("epochs")
-    if type(epochs) != int or not 1 <= epochs <= 20:
-        raise ValueError("训练轮数须为 1 至 20 的整数")
+    if type(epochs) != int or not 1 <= epochs <= 300:
+        raise ValueError("训练轮数须为 1 至 300 的整数")
     options = dict(optimizer="SGD", lr=0.01, confidence=0.25, iou=0.45)
     if mode == "expert":
         options.update({k: body[k] for k in options if k in body})
@@ -92,8 +113,11 @@ def plan_for(project, body):
         v = options[key]
         if type(v) not in (int, float) or not .00001 <= v <= upper:
             raise ValueError("学习率或阈值超出范围")
+    size,batch,aug = (body.get("size",640),body.get("batch",2),body.get("augmentation","standard")) if mode=="expert" else (640,2,"standard")
+    if type(size)!=int or type(batch)!=int or size not in (320,416,512,640) or batch not in (2,4,8) or aug not in ("off","standard","strong"):
+        raise ValueError("训练尺寸、批大小或增强策略无效")
     return dict(data=version(data), parent=parent, baseline=baseline, mode=mode, epochs=epochs,
-                target=target, size=640, device=device, pt=pt, batch=2, **options)
+                target=target, size=size, device=device, pt=pt, batch=batch, augmentation=aug, **options)
 
 
 def view(row):
@@ -130,8 +154,14 @@ def attach_builds(bp, project_for):
             except (Forbidden, ValueError):
                 continue
         runs = BuildRun.query.filter_by(project=pid, org=p.org).order_by(BuildRun.id.desc()).limit(100)
-        pts=[]
+        pts,onnx=[],[]
         for asset in Release.query.filter(Release.kind=="model",(Release.project==pid)|Release.id.in_(grants)):
+            if asset.info.get("filename")=="model.onnx":
+                try:
+                    onnx_source(pid,asset.id)
+                    onnx.append(dict(id=asset.id,name=asset.family,version=asset.version))
+                except (Forbidden,ValueError):
+                    pass
             if asset.info.get("filename")!="model.pt":
                 continue
             try:
@@ -139,7 +169,7 @@ def attach_builds(bp, project_for):
                 pts.append(dict(id=asset.id,name=asset.family,version=asset.version))
             except (Forbidden,ValueError):
                 continue
-        return jsonify(code=0,data=dict(datasets=options,weights=pts,gpu=bool(current_app.config.get("EDGE_GPU_PREVIEW")),
+        return jsonify(code=0,data=dict(datasets=options,onnx=onnx,weights=pts,gpu=bool(current_app.config.get("EDGE_GPU_PREVIEW")),
                                         runs=[view(r) for r in runs]))
 
     @bp.post("/<int:pid>/builds")
@@ -167,12 +197,15 @@ def attach_builds(bp, project_for):
         state = row.state
         if action == "cancel" and state in ("queued", "paused"):
             change = dict(state="cancelled", evidence={})
-        elif state == "training" and not row.evidence.get("best") and (action == "cancel" or (
+        elif state == "training" and not row.plan.get("onnx") and not row.evidence.get("best") and (action == "cancel" or (
                 action == "pause" and row.epoch + 1 < row.plan["epochs"])):
             change = dict(command=action)
         elif (action == "resume" and state == "paused") or (
                 action == "retry" and state in ("failed", "compile_failed")):
-            available(pid, row.plan["data"]["id"])
+            if row.plan.get("onnx"):
+                onnx_source(pid,row.plan["onnx"])
+            else:
+                available(pid, row.plan["data"]["id"])
             admit(p.org, current_user().id, 50_000_000)
             change = dict(state="queued", error="")
         else:

@@ -30,6 +30,7 @@
           <div>
             <h2>{{ customer.name }} <el-tag :type="valid?'success':'warning'">{{ valid?'已激活':state.Until?'套餐已到期':'待激活' }}</el-tag></h2>
             <p>{{ state.Until?'统一到期时间 '+date(state.Until):'客户激活授权码后，主账号和子账号共享额度。' }}</p>
+            <el-tag v-if="valid&&state.Until-state.Now<=30*86400" type="warning">套餐将在 {{Math.ceil((state.Until-state.Now)/86400)}} 天内到期，请及时续期</el-tag>
             <p v-if="state.Until && !valid">已下发应用仍可按原授权运行。续费后可继续新增交付。</p>
           </div>
           <div class="tools">
@@ -48,7 +49,11 @@
         </div>
         <section class="panel">
           <h2>账户明细</h2>
-          <p>云端训练和编排不扣应用、模型授权。模型跨设备和版本去重。数据集上传按实际保存大小核对额度。卡时只统计启用计量后的训练，本测试环境未开放 GPU 执行。</p>
+          <el-alert v-for="q in metrics.filter(q=>!q.stat&&q.limit>0&&q.used+q.held>=q.limit*.9)" :key="q.key" type="warning" :closable="false" :title="q.name+' 已达 '+Math.floor((q.used+q.held)*100/q.limit)+'%（含预留）'"/>
+          <el-collapse v-if="state.TrainingDetails?.length"><el-collapse-item title="模型训练明细 · 最近 100 条有权查看的项目训练">
+            <el-table :data="state.TrainingDetails"><el-table-column prop="id" label="构建"/><el-table-column prop="project" label="项目"/><el-table-column prop="dataset" label="训练集"/><el-table-column prop="device" label="计算资源"/><el-table-column prop="epochs" label="轮数"/></el-table>
+          </el-collapse-item></el-collapse>
+          <p>云端训练和编排不扣应用、模型授权。模型跨设备和版本去重。数据集上传按实际保存大小核对额度。卡时只统计启用计量后的训练，仅使用隔离环境已分配的计算卡。</p>
           <el-tabs>
             <el-tab-pane v-if="platform" label="套餐授权码">
               <el-table :data="state.Codes" empty-text="尚未生成套餐授权码">
@@ -97,7 +102,7 @@
             <el-radio-button :value="true">模拟环境</el-radio-button>
           </el-radio-group>
         </div>
-        <Fleet v-if="state.Fleet&&!simulated" :key="project.id" :mode="mode" :pid="project.id" :state="state" :can="can" @refresh="refresh"/>
+        <Fleet v-if="state.Fleet&&!simulated" :key="project.id" :mode="mode" :pid="project.id" :state="state" :can="can" :projects="customer.projects" @refresh="refresh"/>
         <template v-else>
         <section v-if="mode==='devices'" class="panel">
           <div class="bar">
@@ -194,8 +199,15 @@
       <el-form v-if="form" :disabled="busy" label-position="top" @submit.prevent>
         <p>{{ customer.name }}{{isCloud?'':' · '+project.name}}{{form.Device?' · '+boxes.find(b=>b.ID===form.Device)?.Name:''}}</p>
         <template v-if="action==='issue'">
+          <el-form-item label="套餐模板">
+            <el-select clearable placeholder="选择模板或手动填写" v-model="templateName" @change="applyPlan">
+              <el-option v-for="p in state.Templates" :key="p.name" :value="p.name" :label="p.name+' · '+p.Months+' 个月'"/>
+            </el-select>
+            <el-button link type="primary" @click="savePlan(false)">另存为模板</el-button>
+            <el-button v-if="templateName" link type="danger" @click="savePlan(true)">删除此模板</el-button>
+          </el-form-item>
           <el-form-item label="套餐期限">
-            <el-radio-group v-model="form.Months"><el-radio-button :value="1">一个月</el-radio-button><el-radio-button :value="12">一年</el-radio-button></el-radio-group>
+            <el-input-number v-model="form.Months" :min="1" :max="120" :precision="0"/> 个月
           </el-form-item>
           <div v-for="q in metrics.filter(x=>!x.stat)" :key="q.key" class="limit">
             <span>{{q.name}} · {{q.unit}}</span>
@@ -280,7 +292,7 @@
 <script setup>
 import {computed,ref,watch,onMounted} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
-import {ElMessage} from 'element-plus'
+import {ElMessage,ElMessageBox} from 'element-plus'
 import request from '../../api/request'
 import {useUserStore} from '../../store/user'
 import Fleet from './edge/Fleet.vue'
@@ -358,7 +370,20 @@ watch(()=>route.fullPath,()=>{
   if(customers.value.length)refresh()
 })
 watch(()=>[form.value?.Code,form.value?.App?.Streams,chosen.value,form.value?.Offline],()=>{estimate.value=null})
+const templateName=ref('')
+function applyPlan(name){
+  const p=state.value.Templates.find(t=>t.name===name)
+  if(p)Object.assign(form.value,{Limits:{...p.Limits},Months:p.Months})
+}
+async function savePlan(remove){
+  const name=remove?templateName.value:(await ElMessageBox.prompt('输入模板名称','保存当前套餐').catch(()=>null))?.value
+  if(!name||remove&&!await ElMessageBox.confirm('删除模板不影响已签发的授权码。','删除 '+name).catch(()=>false))return
+  await request.post('/ai/projects/accounts/'+customer.value.id+'/templates',{name,delete:remove,Months:form.value.Months,Limits:form.value.Limits})
+  templateName.value=remove?'':name.trim()
+  await refresh()
+}
 function open(Action,data={}){
+  templateName.value=''
   if(busy.value)return
   chosen.value='';estimate.value=null;locked.value=''
   const base={Action,Request:makeRequest(),Revision:state.value.Revision}

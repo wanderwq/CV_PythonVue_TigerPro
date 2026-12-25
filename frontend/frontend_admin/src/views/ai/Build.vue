@@ -13,8 +13,13 @@
     <div v-else class="workspace">
       <section>
         <h3>新建训练</h3>
-        <div class="hardware"><b>YOLO11n · 640 × 640</b><p>隔离队列 · 每批 2 张 · {{gpu?'支持 GPU 训练':'仅 CPU'}}</p></div>
+        <div class="hardware"><b>YOLO11n · 640 × 640</b><p>隔离队列 · 统一导出 640 检测模型 · {{gpu?'支持 GPU 训练':'仅 CPU'}}</p></div>
         <el-form label-position="top" :disabled="busy || !canAdd">
+          <el-collapse><el-collapse-item title="直接构建已审核 ONNX">
+            <small>本项目静态 YOLO11 检测模型，需 names 标签元数据。CPU 试运行通过后编译 BM1684X，无需训练。</small>
+            <el-select v-model="source" placeholder="选择 ONNX"><el-option v-for="a in imports" :key="a.id" :value="a.id" :label="a.name+' V'+a.version"/></el-select>
+            <el-button :disabled="!source" @click="send('',{onnx:source})">加入构建队列</el-button>
+          </el-collapse-item></el-collapse>
           <el-form-item label="计算资源"><el-radio-group v-model="device">
             <el-radio-button value="cpu">CPU</el-radio-button><el-radio-button v-if="gpu" value="gpu">独立 GPU · 1 卡</el-radio-button>
           </el-radio-group></el-form-item>
@@ -39,9 +44,12 @@
             <small v-if="mode==='recommended'">3 轮 · SGD · 学习率 0.01</small>
           </el-form-item>
           <el-form-item v-if="mode!=='recommended'" label="训练轮数">
-            <el-input-number v-model="epochs" :min="1" :max="20" :precision="0"/>
+            <el-input-number v-model="epochs" :min="1" :max="300" :precision="0"/>
           </el-form-item>
           <template v-if="mode==='expert'">
+            <el-form-item label="训练分辨率"><el-select v-model="size"><el-option v-for="n in [320,416,512,640]" :key="n" :value="n" :label="n+' × '+n"/></el-select></el-form-item>
+            <el-form-item label="每批样本"><el-radio-group v-model="batch"><el-radio-button v-for="n in [2,4,8]" :key="n" :value="n">{{n}}</el-radio-button></el-radio-group></el-form-item>
+            <el-form-item label="数据增强"><el-radio-group v-model="augmentation"><el-radio-button value="off">关闭</el-radio-button><el-radio-button value="standard">标准</el-radio-button><el-radio-button value="strong">加强</el-radio-button></el-radio-group></el-form-item>
             <el-form-item label="优化器"><el-select v-model="optimizer"><el-option value="SGD"/><el-option value="AdamW"/></el-select></el-form-item>
             <el-form-item label="学习率"><el-input-number v-model="lr" :step=".001" :precision="5" :min=".00001" :max=".1"/></el-form-item>
             <el-form-item label="召回率统计置信度"><el-input-number v-model="confidence" :step=".05" :min=".001" :max=".99"/></el-form-item>
@@ -72,8 +80,8 @@
             <b>#{{r.id}}　{{r.plan.data.name}} · V{{r.plan.data.version}}</b>
             <el-tag :type="r.error?'danger':r.state==='ready'?'success':'info'">{{status(r)}}</el-tag>
           </header>
-          <p>{{new Date(r.created).toLocaleString('zh-CN',{hour12:false})}} · {{r.plan.parent?'迭代自 #'+r.plan.parent:'预训练权重'}} · {{r.plan.device?.toUpperCase()}} · {{r.plan.target}} · {{r.epoch}} / {{r.plan.epochs}} 轮</p>
-          <el-progress v-if="r.state==='training'" :percentage="Math.floor(r.epoch*100/r.plan.epochs)" :show-text="false"/>
+          <p>{{new Date(r.created).toLocaleString('zh-CN',{hour12:false})}} · {{r.plan.onnx?'ONNX 直接构建':r.plan.parent?'迭代自 #'+r.plan.parent:'预训练权重'}} · {{r.plan.device?.toUpperCase()}} · {{r.plan.target}} · {{r.epoch}} / {{r.plan.epochs}} 轮</p>
+          <el-progress v-if="r.state==='training'&&!r.plan.onnx" :percentage="Math.floor(r.epoch*100/r.plan.epochs)" :show-text="false"/>
           <p v-if="r.error" class="error">{{r.error}}</p>
           <div v-if="r.evidence.release" class="metrics">
             <div><small>模型版本</small><b>#{{r.evidence.family}} · V{{r.evidence.version}}</b></div>
@@ -96,23 +104,23 @@
     <el-drawer v-model="drawer" title="训练详情与同集评测" size="min(600px, 100vw)">
       <template v-if="detail">
         <h3>任务 #{{detail.id}} · {{status(detail)}}</h3>
-        <p>{{detail.plan.optimizer}} · 学习率 {{detail.plan.lr}} · 置信度 {{detail.plan.confidence}} · NMS {{detail.plan.iou}}</p>
+        <p v-if="!detail.plan.onnx">{{detail.plan.size}} 像素 · 每批 {{detail.plan.batch}} 张 · {{detail.plan.optimizer}} · 学习率 {{detail.plan.lr}} · 置信度 {{detail.plan.confidence}} · NMS {{detail.plan.iou}}</p>
         <p>类别顺序　{{detail.plan.data.classes.join(' / ')}}</p>
         <small>数据快照 SHA-256</small><code>{{detail.plan.data.digest}}</code>
         <template v-if="e.release">
-          <h3>验证集 · {{e.images}} 张</h3>
+          <p v-if="detail.plan.onnx">直接构建 · 已通过 CPU 试运行，未测精度。</p><template v-else><h3>验证集 · {{e.images}} 张</h3>
           <el-select v-model="baseId" clearable :disabled="!matches.length" :placeholder="matches.length?'选择同集基线':'暂无数据、标签与阈值一致的基线'">
             <el-option v-for="m in matches" :key="m.id" :value="m.id" :label="'任务 #'+m.id+' · V'+m.evidence.version"/>
           </el-select>
           <p>mAP@0.5　{{percent(e.map50)}}　{{delta(e.map50,baseline?.map50)}}</p>
-          <table><thead><tr><th>类别</th><th>目标数</th><th>AP50</th><th>召回率</th><th v-if="baseline">召回变化</th></tr></thead>
-            <tbody><tr v-for="(v,i) in e.perClass" :key="i"><td>{{detail.plan.data.classes[i]}}</td><td>{{v.objects}}</td><td>{{percent(v.ap)}}</td><td>{{percent(v.recall)}}</td><td v-if="baseline">{{delta(v.recall,baseline.perClass[i]?.recall)||'—'}}</td></tr></tbody>
+          <table><thead><tr><th>类别</th><th>目标数</th><th>AP50</th><th>召回率</th><th>精确率</th><th>F1</th><th>误检 / 漏检</th><th v-if="baseline">召回变化</th></tr></thead>
+            <tbody><tr v-for="(v,i) in e.perClass" :key="i"><td>{{detail.plan.data.classes[i]}}</td><td>{{v.objects}}</td><td>{{percent(v.ap)}}</td><td>{{percent(v.recall)}}</td><td>{{percent(v.precision)}}</td><td>{{percent(v.f1)}}</td><td>{{v.falsePositive??"—"}} / {{v.missed??"—"}}</td><td v-if="baseline">{{delta(v.recall,baseline.perClass[i]?.recall)||'—'}}</td></tr></tbody>
           </table>
           <p v-if="e.images<10">验证样本较少，仅供流程验证，请用有代表性的数据集复测。</p>
           <p>AP 使用 101 点插值，最低分数 0.001。无标注目标的类别不参与均值。</p>
-          <h3>导出与构建</h3>
+          </template><h3>导出与构建</h3>
           <p>ONNX #{{e.release}} · {{e.input.join(' × ')}} → {{e.output.join(' × ')}} · {{e.decoder}}</p>
-          <p>PT 与 ONNX 首图最大绝对误差 {{e.maxAbsDiff.toPrecision(3)}}。边缘端解码抽检通过。</p>
+          <p v-if="!detail.plan.onnx">PT 与 ONNX 首图最大绝对误差 {{e.maxAbsDiff.toPrecision(3)}}。边缘端解码抽检通过。</p>
           <p v-if="e.bmodel">{{e.chip}} · {{e.precision}} · {{e.compiler}} · {{e.format}} · {{(e.bytes/1e6).toFixed(2)}} MB。待 SE7 实机精度和吞吐验收。</p>
           <p v-for="(v,k) in e.runtime" :key="k">{{k}}　{{v}}</p>
         </template>
@@ -134,6 +142,7 @@ const route=useRoute(),router=useRouter(),user=useUserStore()
 const device=ref('cpu'),gpu=ref(false),weights=ref([])
 const pid=ref(), projects=ref([]), datasets=ref([]), runs=ref([]), busy=ref(false)
 const mode=ref('recommended'), target=ref('BM1684X'), dataset=ref(), parent=ref(null)
+const source=ref(),imports=ref([]),batch=ref(2),size=ref(640),augmentation=ref("standard")
 const epochs=ref(3),optimizer=ref('SGD'),lr=ref(.01),confidence=ref(.25),iou=ref(.45)
 const focus=ref(), drawer=ref(false), baseId=ref()
 const detail=computed(()=>runs.value.find(r=>r.id===focus.value))
@@ -170,6 +179,8 @@ async function load(){
   const id=++serial
   const {data}=await request.get(path())
   if(serial!==id)return
+  imports.value=data.onnx||[]
+  if(!imports.value.some(x=>x.id===source.value))source.value=undefined
   gpu.value=data.gpu;weights.value=data.weights||[]
   datasets.value=data.datasets
   runs.value=data.runs
@@ -206,7 +217,7 @@ async function sample(){
 }
 function submit(){
   return send('',{mode:mode.value,epochs:epochs.value,dataset:dataset.value,device:device.value,parent:typeof parent.value==="number"?parent.value:null,pt:typeof parent.value==="string"?Number(parent.value.slice(2)):null,
-    optimizer:optimizer.value,lr:lr.value,confidence:confidence.value,iou:iou.value,target:target.value})
+    batch:batch.value,size:size.value,augmentation:augmentation.value,optimizer:optimizer.value,lr:lr.value,confidence:confidence.value,iou:iou.value,target:target.value})
 }
 async function control(r,action){
   if(action==='cancel'){

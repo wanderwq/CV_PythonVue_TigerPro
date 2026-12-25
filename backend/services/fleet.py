@@ -13,13 +13,14 @@ from flask import Response, current_app, jsonify, request
 from werkzeug.exceptions import Forbidden
 
 from extensions import db
-from models.project import AppPublication, FleetJob, FleetNode
+from models.project import AppPublication, FleetJob, FleetNode, DeviceClaim, ControlRecord, Activity
+from services import enrollment
 from security import current_user, has_perm, permission_required
 from services import account_preview as account, builds, publications, resource_hub
 from services.hardware_envelope import identity, pack, unpack
 
 TRUST = Path("/trust")
-MANAGE = {"bind", "group", "unbind", "reboot", "upgrade", "restore"}
+MANAGE = {"bind", "move", "group", "unbind", "reboot", "upgrade", "restore"}
 OPERATE = {"camera", "editCamera", "deleteCamera", "probe", "task", "start", "stop", "deleteTask", "watch"}
 DELIVER = {"deploy", "rollback", "uninstall"}
 KEY = re.compile("[a-f0-9]{32}")
@@ -50,6 +51,12 @@ def serial():
 def peer(device, pid=None, org=None):
     if not isinstance(device, str) or not KEY.fullmatch(device):
         raise ValueError("请填写盒端的完整注册码")
+    if current_app.config.get("EDGE_P6_PREVIEW"):
+        cert, claim = enrollment.lookup(TRUST,device)
+        if claim:
+            if pid is not None and (org,pid)!=(claim.org,claim.project):
+                raise Forbidden("设备不属于此项目")
+            return cert, claim.org, claim.project
     cert = TRUST / (device + ".pem")
     scope = cert.with_suffix(".scope")
     if not cert.is_file() or not scope.is_file() or identity(cert) != device:
@@ -84,6 +91,8 @@ def prepare(body, scope, state, device, rid):
     extra = {}
     if op == "bind":
         data.update(Name=text(body, "Name"), Group=text(body, "Group"))
+    elif op=="move":
+        data.update(Destination=account.integer(body.get("destination"),1))
     elif op in ("probe", "deleteCamera", "editCamera"):
         data.update(ID=text(body, "ID"))
         if op == "editCamera":
@@ -170,7 +179,9 @@ def resume(node, job, cert):
 
 def public(job):
     return dict(id=job.id, device=job.device, author=job.author, op=job.op, state=job.state,
-                created=job.created, due=job.due, reason=job.reason, seq=job.seq)
+                created=job.created, due=job.due, reason=job.reason, seq=job.seq, batch=job.detail.get("batch",job.id),
+                verify=job.state=="sent" and now()-max(job.due,job.created)>180,
+                app=job.detail["order"].get("App",{}).get("Name"),streams=job.detail["order"].get("App",{}).get("Streams"))
 
 
 def submit(scope, body):
@@ -181,7 +192,14 @@ def submit(scope, body):
     if not KEY.fullmatch(rid):
         raise ValueError("请求号无效")
     pid, org = scope["Project"], scope["Org"]
+    if body.get("op")=="bind" and device.startswith("PAIR-"):
+        device=enrollment.resolve(TRUST,device,scope,body.get("application"))
     cert = peer(device, pid, org)[0]
+    registration=db.session.get(DeviceClaim,device)
+    if registration and registration.frozen:
+        raise ValueError("设备丢失或冻结，请联系管理员核实")
+    if body.get("op")=="bind" and registration and (registration.proof or not (TRUST / (device+".scope")).exists()) and not body["device"].startswith("PAIR-"):
+        raise ValueError("请使用现场管理页的注册码")
     node = db.session.get(FleetNode, device)
     if not node:
         node = FleetNode(id=device, org=org, project=pid, seq=0, status={})
@@ -203,6 +221,10 @@ def submit(scope, body):
         raise ValueError("请先等待上一次操作完成或上传离线回执")
     state = account.call(dict(scope, Action="state"))
     data, extra = prepare(body, scope, state, device, rid)
+    if data["Action"]=="unbind":
+        box=next((b for b in state["Boxes"] if b["ID"]==device),None)
+        if box and box["Apps"] and body.get("confirm")!=device:
+            raise ValueError("解绑将停止全部任务并移除全部应用，请输入完整设备编号确认")
     if data["Action"] in ("upgrade","restore","reboot","watch"):
         if not node.seen or now()-node.seen>=25:
             raise ValueError("设备已离线，恢复在线后再操作")
@@ -210,20 +232,22 @@ def submit(scope, body):
     extra.update(localRevision=node.status.get("_local",0))
     due = account.integer(body.get("due", 0), 0, now() + 86400 * 30)
     offline = body.get("offline", False)
-    if type(offline) != bool or (offline and due) or (due and body["op"] != "deploy"):
-        raise ValueError("仅在线下发可设置执行时间")
+    if type(offline) != bool or (offline and due) or (due and body["op"] not in ("deploy","upgrade","restore","reboot")):
+        raise ValueError("仅在线下发或设备维护可预约")
     if offline and body["op"] in ("reboot", "watch", "upgrade", "restore"):
         raise ValueError("维护及预览需在线操作")
     if due and due >= data.get("App", {}).get("Policy", {}).get("Expires", 2**53):
         raise ValueError("预约已超出资源有效期")
     if data["Action"] in ("bind","deploy"):
         extra.update(until=min(state["Until"], data.get("App",{}).get("Policy",{}).get("Expires", 2**53)))
+    if due and body["op"] in ("upgrade","restore","reboot"):
+        extra["until"]=due+120
     if due and due >= state["Until"]:
         raise ValueError("预约时间超过套餐有效期")
     node.pending = rid
     job = FleetJob(id=rid, device=device, project=pid, author=scope["Actor"], op=body["op"],
                    seq=node.seq + 1, created=now(), due=due, state="preparing",
-                   detail=dict(order=data, extra=extra, offline=offline, hash=fingerprint))
+                   detail=dict(order=data, extra=extra, offline=offline, hash=fingerprint, batch=str(body.get("batch") or rid)[:32]))
     db.session.add(job)
     # Persist the exact request before contacting the independent quota ledger.
     payload(job)
@@ -265,6 +289,19 @@ def settle(node, job, receipt, status):
         job.detail = dict(job.detail, ack=None)
         db.session.commit()
         raise
+    if ok and job.op=="move":
+        claim=db.session.get(DeviceClaim,node.id)
+        if not claim:
+            claim=DeviceClaim(id=node.id,org=node.org,seq=job.seq,expiry=0)
+            db.session.add(claim)
+        claim.project=node.project=job.detail["order"]["Destination"]
+        node.status={"_local":node.status.get("_local",0)}
+    if ok and job.op in ("bind","unbind"):
+        claim=db.session.get(DeviceClaim,node.id)
+        if claim:
+            claim.proof=None
+            claim.expiry=0
+            claim.seq=job.seq
     node.pending, node.seq = None, job.seq
     job.state = "done" if ok else "failed"
     job.reason = "" if ok else str(receipt.get("reason") or "盒端执行失败")[:150]
@@ -282,6 +319,7 @@ def message(cert, device):
 
 
 def attach_fleet(bp, project_for):
+    enrollment.attach_enrollment(bp, TRUST, serial)
     def scope_for(pid, write=False):
         if not current_app.config.get("EDGE_P6_PREVIEW"):
             raise Forbidden("实机管理未开放")
@@ -297,11 +335,16 @@ def attach_fleet(bp, project_for):
             if not request.content_length or request.content_length > 32768:
                 raise ValueError("请求大小无效")
             with serial():
-                return jsonify(code=0, data=submit(scope, request.get_json()))
+                body=request.get_json()
+                if isinstance(body,dict) and body.get("op")=="move":
+                    dest=scope_for(account.integer(body.get("destination"),1),True)
+                    if dest["Org"]!=scope["Org"]:
+                        raise Forbidden("只能在同一客户内迁移")
+                return jsonify(code=0, data=submit(scope,body))
         records = FleetNode.query.filter_by(project=pid, org=scope["Org"]).all()
         jobs = FleetJob.query.filter_by(project=pid).order_by(FleetJob.created.desc(), FleetJob.seq.desc())
         pending = jobs.filter(FleetJob.state.in_(["offline","preparing","queued","sent"])).all()
-        recent = jobs.filter(FleetJob.state.in_(["failed","done"])).limit(40).all()
+        recent = jobs.filter(FleetJob.state.in_(["failed","done","cancelled"])).limit(40).all()
         nodes = {}
         for n in records:
             status = {k:v for k,v in n.status.items() if not k.startswith("_")}
@@ -311,9 +354,105 @@ def attach_fleet(bp, project_for):
                 status.pop("events", None)
             if "events" in status:
                 status["events"] = [e for e in status["events"] if now()-86400 <= e["time"] <= now()+90]
-            nodes[n.id] = dict(status=status, localRevision=n.status.get("_local",0), seq=n.seq, seen=n.seen, online=now()-n.seen < 25, pending=n.pending)
+            claim=db.session.get(DeviceClaim,n.id)
+            nodes[n.id] = dict(frozen=bool(claim and claim.frozen),status=status, localRevision=n.status.get("_local",0), seq=n.seq, seen=n.seen, online=now()-n.seen < 25, pending=n.pending)
         return jsonify(code=0, data=dict(nodes=nodes, jobs=[public(j) for j in pending+recent],
                                          admin=current_user().is_admin, review=has_perm(current_user(), "ai:training:edit")))
+
+    @bp.post("/<int:pid>/fleet/quote")
+    @permission_required("ai:edge:list")
+    def fleet_quote(pid):
+        scope=scope_for(pid,True)
+        body=request.get_json()
+        targets=body.get("targets",[])
+        if not isinstance(targets,list) or not 1<=len(targets)<=64:
+            raise ValueError("请选择 1 至 64 台设备")
+        with serial():
+            rows=[]
+            notes={}
+            for target in targets:
+                device=text(target,"device")
+                peer(device,pid,scope["Org"])
+                node=db.session.get(FleetNode,device)
+                claim=db.session.get(DeviceClaim,device)
+                if not node or node.pending or (claim and claim.frozen):
+                    notes[device]="设备未就绪、已冻结或有在途订单"
+                else:
+                    rows.append(dict(Device=device,Streams=account.integer(target.get("streams"),1,16)))
+            if not rows:
+                raise ValueError("所选设备均有在途订单或已冻结")
+            state=account.call(dict(scope,Action="state"))
+            data,_=prepare(dict(op="deploy",App=dict(ID=body.get("app"),Version=body.get("version"),Streams=1)),
+                           scope,state,rows[0]["Device"],os.urandom(16).hex())
+            data.update(Action="hardwareQuote",Targets=rows)
+            quote=account.call(data)
+            quote["Rows"].extend(dict(Device=k,Accepted=False,Reason=v) for k,v in notes.items())
+            for r in quote["Rows"]:
+                node=db.session.get(FleetNode,r["Device"])
+                r["Online"]=bool(node and now()-node.seen<25)
+                r["Version"]=node.status.get("version","未知") if node else ""
+                b=next((b for b in state["Boxes"] if b["ID"]==r["Device"]),{})
+                r["Tasks"]=[t["Name"] for t in b.get("Tasks",{}).values()
+                            if t["Running"] and body["app"] in t["Settings"]]
+                r["Capacity"]=b.get("Capacity",0)
+            return jsonify(code=0,data=quote)
+
+    @bp.post("/<int:pid>/fleet/exception")
+    @permission_required("ai:edge:list")
+    def fleet_exception(pid):
+        scope=scope_for(pid,True)
+        user=current_user()
+        body=request.get_json()
+        op=text(body,"op")
+        device=text(body,"device")
+        with serial():
+            peer(device,pid,scope["Org"])
+            n=FleetNode.query.filter_by(id=device,org=scope["Org"],project=pid).first_or_404()
+            if op in ("freeze","recover"):
+                access("group")
+                if op=="recover" and not user.is_admin:
+                    raise Forbidden("解冻需平台管理员人工核实")
+                claim=db.session.get(DeviceClaim,device)
+                if claim is None:
+                    claim=DeviceClaim(id=device,org=n.org,project=pid,seq=n.seq,expiry=0)
+                    db.session.add(claim)
+                claim.frozen=op=="freeze"
+                note=text(body,"note")
+            elif op in ("cancel","reschedule"):
+                job=FleetJob.query.filter_by(id=text(body,"id"),project=pid,device=device).first_or_404()
+                access(job.op)
+                if n.pending!=job.id or job.state!="queued":
+                    raise ValueError("只允许修改设备尚未领取的在线订单")
+                if op=="reschedule":
+                    if job.op!="deploy":
+                        raise ValueError("只支持调整应用下发时间")
+                    job.due=account.integer(body.get("due"),now(),min(now()+2592000,job.detail["extra"]["until"]-1))
+                    note="改期至 "+str(job.due)
+                else:
+                    # A released order never left the server. The next order reuses its device sequence.
+                    rev=account.call(dict(scope,Action="state"))["Revision"]
+                    account.call(dict(scope,Action="hardwareFail",Device=device,Hardware=device,ID=job.id,
+                                      Request=os.urandom(16).hex(),Revision=rev))
+                    n.pending=None
+                    job.state="cancelled"
+                    note=job.reason="领取前取消"
+            else:
+                raise ValueError("处理方式无效")
+            db.session.add(Activity(project=pid,author=user.id,action="设备处理 · "+op,
+                                    info=dict(device=device,reason=note,order=body.get("id"))))
+            db.session.commit()
+            if op=="cancel":
+                (folder()/job.id).unlink(missing_ok=True)
+            return jsonify(code=0,data=True)
+
+    @bp.get("/<int:pid>/fleet/<device>/history")
+    @permission_required("ai:edge:operate")
+    def fleet_history(pid,device):
+        scope=scope_for(pid)
+        peer(device,pid,scope["Org"])
+        rows=ControlRecord.query.filter_by(org=scope["Org"],project=pid,kind="events",subject=device).first()
+        items=rows.data.get("events",[]) if rows else []
+        return jsonify(code=0,data=[i for i in items if now()-86400<=i["time"]])
 
     @bp.post("/<int:pid>/fleet/<rid>/retry")
     @permission_required("ai:edge:list")
@@ -433,7 +572,16 @@ def attach_fleet(bp, project_for):
                 local = node.status.get("_local", 0)
                 node.status = dict(status, _local=local, _seen=[nonce]+recent[:96], _stamp=msg["time"])
                 job = db.session.get(FleetJob, node.pending) if node.pending else None
-                if job and not job.detail["offline"] and job.due <= now():
+                claim=db.session.get(DeviceClaim,device)
+                if status.get("events") and not (claim and claim.frozen):
+                    archive=ControlRecord.query.filter_by(org=org,project=pid,kind="events",subject=device).first()
+                    if not archive:
+                        archive=ControlRecord(org=org,project=pid,kind="events",subject=device,actor=0,data={})
+                        db.session.add(archive)
+                    unique={(e["task"],e["app"],e["time"]):e for e in status["events"]+archive.data.get("events",[])
+                            if now()-86400<=e["time"]<=now()+90}
+                    archive.data={"events":sorted(unique.values(),key=lambda e:-e["time"])[:100]}
+                if job and not job.detail["offline"] and job.due<=now() and not (claim and claim.frozen and job.state=="queued"):
                     if job.state in ("queued", "sent"):
                         settle(node, job, msg.get("receipt"), status)
                     if job.state in ("queued", "sent"):

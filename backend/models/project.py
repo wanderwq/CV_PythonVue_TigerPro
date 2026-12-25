@@ -165,3 +165,28 @@ class FleetJob(db.Model):
     state = db.Column(db.String(16), nullable=False)
     detail = db.Column(db.JSON, nullable=False)
     reason = db.Column(db.String(160), default="")
+
+
+class DeviceClaim(db.Model):
+    __tablename__ = "v46_device_claim"
+    id = db.Column(db.String(32), primary_key=True)
+    proof = db.Column(db.String(64), index=True)
+    seq = db.Column(db.Integer, nullable=False)
+    expiry = db.Column(db.Integer, nullable=False)
+    frozen = db.Column(db.Boolean, nullable=False, default=False)
+    org = db.Column(db.Integer)
+    project = db.Column(db.Integer)
+    info = db.Column(db.JSON, default=dict)
+
+
+class ControlRecord(db.Model):
+    __tablename__ = "v46_controls"
+    id = db.Column(db.Integer, primary_key=True)
+    org = db.Column(db.Integer, nullable=False, index=True)
+    project = db.Column(db.Integer, nullable=False, default=0)
+    actor = db.Column(db.Integer, nullable=False)
+    kind = db.Column(db.String(40), nullable=False)
+    subject = db.Column(db.String(120), nullable=False)
+    data = db.Column(db.JSON, nullable=False)
+    created = db.Column(db.DateTime, default=datetime.utcnow)
+    __table_args__ = (db.UniqueConstraint("org","project","kind","subject"),)

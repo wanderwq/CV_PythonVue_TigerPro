@@ -50,12 +50,14 @@
               <p>{{m.decoder}} · {{m.input.join(' × ')}} · {{m.labels.join(' / ')}}</p>
               <small>BMODEL　{{m.bmodel}}</small><small>ONNX　{{m.digest}}</small>
             </div>
-            <p>边缘运行时　{{manifest.runtime}} · 待专用 SE7 实机验收</p>
+            <p>边缘运行时　{{manifest.runtime}} · BM1684X</p>
           </template>
         </section>
         <section v-if="fields">
           <h3>现场参数</h3>
           <p>可调项由每个任务单独保存。关闭开关后，盒子只能使用云端默认值。</p>
+          <p>规则模式 1 常规检测 · 2 越过水平线 · 3 聚集 · 4 目标计数。持续时间与连续帧作用于告警节点。多边形由现场绘制，请在检测区域中加入该选项并保留常规默认值。</p>
+          <el-checkbox v-for="(v,k) in extra" :key="k" :disabled="locked" :model-value="!!fields.Advanced?.[k]" @change="toggleRule(k,$event)">{{v[0]}}</el-checkbox>
           <div class="scroll">
             <table>
               <thead><tr><th>参数</th><th>默认值</th><th>允许范围</th><th>现场可调</th></tr></thead>
@@ -65,6 +67,11 @@
                   <td><el-input-number v-model="fields[k].Min" :disabled="locked" :controls="false" :precision="0"/> 至
                     <el-input-number v-model="fields[k].Max" :disabled="locked" :controls="false" :precision="0"/></td>
                   <td><el-switch v-model="fields[k].Editable" :disabled="locked"/></td></tr>
+                <tr v-for="(rule,k) in fields.Advanced" :key="k"><td>{{extra[k][0]}}</td>
+                  <td><el-input-number v-model="rule.Default" :disabled="locked" :min="rule.Min" :max="rule.Max" :controls="false" :precision="0"/></td>
+                  <td><el-input-number v-model="rule.Min" :disabled="locked" :min="extra[k][1]" :max="rule.Max" :controls="false" :precision="0"/> 至
+                    <el-input-number v-model="rule.Max" :disabled="locked" :min="rule.Min" :max="extra[k][2]" :controls="false" :precision="0"/></td>
+                  <td><el-switch v-model="rule.Editable" :disabled="locked"/></td></tr>
                 <tr><td>检测区域</td>
                   <td><el-select v-model="fields.Region.Default" :disabled="locked" style="width:112px"><el-option v-for="k in fields.Region.Options" :key="k" :value="k" :label="regions[k]"/></el-select></td>
                   <td><el-select multiple collapse-tags collapse-tags-tooltip v-model="fields.Region.Options" :disabled="locked" style="width:200px">
@@ -119,7 +126,15 @@ const pid=ref(),vid=ref(),projects=ref([]),models=ref([]),versions=ref([]),loadi
 const createDialog=ref(false),name=ref('指示灯巡检'),model=ref(),fields=ref(),report=ref(),snapshot=ref('')
 const titles={'source.rtsp':'摄像头输入','detect.yolo':'目标检测','logic.alert':'告警判断','logic.classes':'类别过滤','track.bytetrack':'目标跟踪','sink.db':'事件记录','sink.overlay':'画面叠加'}
 const numeric={Confidence:'置信度（%）',Interval:'告警间隔（秒）'}
-const regions={full:'全画面',left:'左半区',right:'右半区',top:'上半区',bottom:'下半区'}
+const regions={full:'全画面',left:'左半区',right:'右半区',top:'上半区',bottom:'下半区',polygon:'自定义多边形'}
+const extra={MinFrames:['连续帧',1,300,1],Duration:['持续秒数',0,3600,0],MinObjects:['最少目标',1,300,1],TrackAge:['轨迹保留帧',1,300,15],LineY:['水平线高度 %',0,100,50],MinArea:['最小面积 %',0,100,0],Mode:['规则模式',1,4,1]}
+function toggleRule(k,on){
+  const f=fields.value
+  if(!on){delete f.Advanced[k];if(!Object.keys(f.Advanced).length)delete f.Advanced;return}
+  f.Advanced??={}
+  const [,Min,Max,Default]=extra[k]
+  f.Advanced[k]={Min,Max,Default,Editable:true}
+}
 const project=computed(()=>projects.value.find(p=>p.id===pid.value))
 const current=computed(()=>versions.value.find(r=>r.id===vid.value))
 const canEdit=computed(()=>project.value?.manage&&user.hasPerm('ai:pipeline:edit'))
