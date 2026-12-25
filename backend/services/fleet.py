@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import time
+import struct
 
 from flask import Response, current_app, jsonify, request
 from werkzeug.exceptions import Forbidden
@@ -125,6 +126,11 @@ def prepare(body, scope, state, device, rid):
     return data, extra
 
 
+def supports_native(node, registration):
+    ver = node.status.get("version") or ((registration.info or {}).get("version") if registration else "")
+    return bool(ver and re.fullmatch(r"7\.\d+\.\d+", str(ver)))
+
+
 def payload(job):
     info = job.detail
     data = info["order"]
@@ -223,9 +229,7 @@ def submit(scope, body):
         raise ValueError("请先等待上一次操作完成或上传离线回执")
     state = account.call(dict(scope, Action="state"))
     data, extra = prepare(body, scope, state, device, rid)
-    if data.get("App", {}).get("Contract", {}).get("Runtime") == "se7-native-v1" and not (
-            node.status.get("version", "").startswith("7.") or
-            (registration and registration.info.get("version", "").startswith("7."))):
+    if data.get("App", {}).get("Contract", {}).get("Runtime") == "se7-native-v1" and not supports_native(node, registration):
         raise ValueError("请先安装支持内置应用的 8791 融合版")
     if data["Action"] in ("upgrade","restore") and tuple(map(int,extra["version"].split(".")))<(6,4,0):
         box=next((b for b in state["Boxes"] if b["ID"]==device),None)
@@ -328,6 +332,37 @@ def message(cert, device):
     return obj
 
 
+CHUNK = 2 * 1024**2
+
+
+def components(job):
+    app = job.detail["order"].get("App") or {}
+    if (app.get("Contract") or {}).get("Runtime") != "se7-native-v1":
+        return []
+    return publications.native_checked(app)["components"]
+
+
+def segment(job, part, offset, cert):
+    if type(offset) is not int or offset < 0 or offset % CHUNK or offset >= part["size"]:
+        raise ValueError("组件偏移量无效")
+    with (TRUST / "native" / part["sha256"]).open("rb") as f:
+        f.seek(offset)
+        data = f.read(min(CHUNK,part["size"]-offset))
+        if len(data) != min(CHUNK,part["size"]-offset):
+            raise ValueError("组件不完整")
+    return pack(TRUST,cert,dict(device=job.device,order=job.id,seq=job.seq,component=part["sha256"],
+                                offset=offset,digest=hashlib.sha256(data).hexdigest(),
+                                data=base64.b64encode(data).decode()))
+
+
+def bundle(job, packet, parts, cert):
+    yield b"TP47" + struct.pack(">I",len(packet)) + packet
+    for desc in parts:
+        for offset in range(0,desc["size"],CHUNK):
+            blob = segment(job,desc,offset,cert)
+            yield struct.pack(">I",len(blob)) + blob
+
+
 def attach_fleet(bp, project_for):
     enrollment.attach_enrollment(bp, TRUST, serial)
     def scope_for(pid, write=False):
@@ -403,6 +438,9 @@ def attach_fleet(bp, project_for):
                 node=db.session.get(FleetNode,r["Device"])
                 r["Online"]=bool(node and now()-node.seen<25)
                 r["Version"]=node.status.get("version","未知") if node else ""
+                if (node and data.get("App",{}).get("Contract",{}).get("Runtime")=="se7-native-v1" and
+                        not supports_native(node,db.session.get(DeviceClaim,r["Device"]))):
+                    r.update(Accepted=False, Reason="请先升级到 8791 融合版")
                 b=next((b for b in state["Boxes"] if b["ID"]==r["Device"]),{})
                 r["Tasks"]=[t["Name"] for t in b.get("Tasks",{}).values()
                             if t["Running"] and body["app"] in t["Settings"]]
@@ -494,7 +532,12 @@ def attach_fleet(bp, project_for):
                     resume(node, job, cert)
                 if job.state != "offline":
                     raise ValueError("该文件不可导出")
-                return Response((folder()/rid).read_bytes(), mimetype="application/octet-stream",
+                packet = (folder()/rid).read_bytes()
+                parts = components(job)
+                if parts and all((TRUST / "native" / d["sha256"]).is_file() for d in parts):
+                    from flask import stream_with_context
+                    packet = stream_with_context(bundle(job,packet,parts,cert))
+                return Response(packet, mimetype="application/octet-stream",
                                 headers={"Cache-Control":"no-store"})
             receipt = message(cert, job.device).get("receipt") or {}
             if receipt.get("id") != rid or not job.detail["offline"]:
@@ -572,6 +615,20 @@ def attach_fleet(bp, project_for):
         nonce = msg.get("nonce")
         if not isinstance(nonce, str) or not KEY.fullmatch(nonce) or abs(now()-int(msg.get("time",0))) > 90:
             raise ValueError("设备请求无效或时间不同步")
+        if "component" in msg:
+            job = db.session.get(FleetJob, msg.get("order"))
+            node = db.session.get(FleetNode,device)
+            claim = db.session.get(DeviceClaim,device)
+            if (not job or not node or node.pending!=job.id or job.device!=device or
+                    job.state!="sent" or job.project!=pid or node.org!=org or
+                    job.seq!=msg.get("seq") or (claim and claim.frozen) or
+                    job.detail["extra"].get("until",0)<now()):
+                raise Forbidden("组件订单无效")
+            desc = next((d for d in components(job) if d["sha256"]==msg["component"]),None)
+            if not desc or not (TRUST/"native"/desc["sha256"]).is_file():
+                raise ValueError("云端缺少对应的原厂模型组件")
+            return Response(segment(job,desc,msg.get("offset"),cert),mimetype="application/octet-stream",
+                            headers={"Cache-Control":"no-store"})
         status = msg.get("status")
         if not isinstance(status, dict):
             raise ValueError("遥测数据无效")

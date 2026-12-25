@@ -153,6 +153,8 @@
               <el-option v-for="a in choices" :key="key(a)" :value="key(a)" :label="(a.Contract.Runtime==='se7-native-v1'?'内置 · ':'')+a.Name+' · v'+a.Version"/>
             </el-select>
           </el-form-item>
+          <el-alert v-if="selected?.Contract?.Runtime==='se7-native-v1'" type="info" :closable="false"
+            :title="selected.ID==='p5-native-vlm'?'外接 VLM 按模型编号计量，需在盒端确认发送节点。':'需要 8791 融合版及匹配的原厂模型文件。安装成功后按一个模型计量，重复引用不重复扣减。'"/>
           <el-form-item label="筛选设备">
             <el-select v-model="group" clearable placeholder="全部分组"><el-option v-for="g in groups" :key="g" :label="g" :value="g"/></el-select>
             <el-checkbox v-model="onlineOnly">仅在线 · {{selected?.Chip||'全部芯片'}}</el-checkbox>
@@ -324,7 +326,7 @@ function addPoint(e,setting){
 const minStreams=computed(()=>Math.max(1,...boxes.value.filter(b=>targets.value.includes(b.ID)).map(b=>b.Apps[selected.value?.ID]?.Streams||1)))
 const running=computed(()=>Object.values(box.value?.Tasks||{}).filter(t=>t.Running).map(t=>t.Name).join('、'))
 const maintenance=computed(()=>['reboot','upgrade','restore'].includes(form.value?.op))
-const slots=id=>Object.values(box.value.Tasks).filter(t=>t.Running&&t.Settings[id]).length
+const slots=id=>status.value.usage?.[id]??Object.values(box.value.Tasks).filter(t=>t.Running&&t.Settings[id]).length
 const stamp=v=>v?new Date(v*1000).toLocaleString('zh-CN'):'暂无'
 const filterApp=ref(''), filterTask=ref(''), dates=ref(null), sample=ref(null), reviewing=ref(false), draft=ref()
 const filtered=computed(()=>(history.value.length?history.value:status.value.events||[]).filter(e=>

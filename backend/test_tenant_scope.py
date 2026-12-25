@@ -767,3 +767,33 @@ def test_native_manifest_logical_identity():
     apps[0]["Contract"]["Digest"] = "0" * 64
     with pytest.raises(ValueError):
         native_checked(apps[0])
+
+
+def test_native_transfer_binding_and_offsets(tmp_path,monkeypatch):
+    import base64, hashlib, json, struct
+    import pytest
+    from types import SimpleNamespace
+    from services import fleet
+    monkeypatch.setattr(fleet,"TRUST",tmp_path)
+    monkeypatch.setattr(fleet,"CHUNK",4)
+    monkeypatch.setattr(fleet,"pack",lambda root,cert,obj:json.dumps(obj).encode())
+    (tmp_path/"native").mkdir()
+    raw=b"fixture bytes"
+    digest=hashlib.sha256(raw).hexdigest()
+    (tmp_path/"native"/digest).write_bytes(raw)
+    job=SimpleNamespace(device="dev",id="order",seq=3)
+    part=dict(sha256=digest,size=len(raw))
+    chunks=list(fleet.bundle(job,b"req",[part],"test"))
+    assert chunks.pop(0)==b"TP47"+struct.pack(">I",3)+b"req"
+    data=b""
+    for framed in chunks:
+        assert struct.unpack(">I",framed[:4])[0]==len(framed)-4
+        obj=json.loads(framed[4:])
+        assert (obj['device'],obj['seq'],obj['order'],obj['component'],obj['offset'])==('dev',3,'order',digest,len(data))
+        segment=base64.b64decode(obj['data'])
+        assert hashlib.sha256(segment).hexdigest()==obj['digest']
+        data+=segment
+    assert raw==data
+    for value in (-1,2,16,True):
+        with pytest.raises(ValueError):
+            fleet.segment(job,part,value,"test")
