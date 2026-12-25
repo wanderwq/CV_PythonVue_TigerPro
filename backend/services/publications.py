@@ -13,7 +13,7 @@ from services.account_preview import model_identity
 from services.pipeline_schema import validate_dag
 
 SUPPORTED = {"source.rtsp", "detect.yolo", "logic.alert", "logic.classes",
-             "track.bytetrack", "sink.db", "sink.overlay"}
+             "sink.db", "sink.overlay"}
 REGIONS = ["full","left","right","top","bottom"]
 RUNTIME = "se7-yolo11-v1"
 

@@ -1,0 +1,436 @@
+"""Project-bound hardware commands. Only the pinned appliance can settle a reservation."""
+import base64
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import time
+
+from flask import Response, current_app, jsonify, request
+from werkzeug.exceptions import Forbidden
+
+from extensions import db
+from models.project import AppPublication, FleetJob, FleetNode
+from security import current_user, has_perm, permission_required
+from services import account_preview as account, builds, publications, resource_hub
+from services.hardware_envelope import identity, pack, unpack
+
+TRUST = Path("/trust")
+MANAGE = {"bind", "group", "unbind", "reboot", "upgrade", "restore"}
+OPERATE = {"camera", "editCamera", "deleteCamera", "probe", "task", "start", "stop", "deleteTask", "watch"}
+DELIVER = {"deploy", "rollback", "uninstall"}
+KEY = re.compile("[a-f0-9]{32}")
+
+
+def now():
+    return int(time.time())
+
+
+def folder():
+    path = Path(current_app.instance_path) / "fleet"
+    path.mkdir(mode=0o700, exist_ok=True)
+    return path
+
+
+@contextmanager
+def serial():
+    with (folder() / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        db.session.expire_all()
+        try:
+            yield
+        except account.Conflict as error:
+            db.session.rollback()
+            raise ValueError(str(error)) from error
+
+
+def peer(device, pid=None, org=None):
+    if not isinstance(device, str) or not KEY.fullmatch(device):
+        raise ValueError("请填写盒端的完整注册码")
+    cert = TRUST / (device + ".pem")
+    scope = cert.with_suffix(".scope")
+    if not cert.is_file() or not scope.is_file() or identity(cert) != device:
+        raise Forbidden("设备证书尚未登记到此项目")
+    owner, project = map(int, scope.read_text().split())
+    if pid is not None and (org, pid) != (owner, project):
+        raise Forbidden("设备不属于此项目")
+    return cert, owner, project
+
+
+def access(op):
+    if op not in MANAGE | DELIVER | OPERATE:
+        raise ValueError("未知设备操作")
+    perm = "manage" if op in MANAGE else "deliver" if op in DELIVER else "operate"
+    if not has_perm(current_user(), "ai:edge:" + perm):
+        raise Forbidden("无操作权限")
+    if op in ("reboot", "upgrade", "restore") and not current_user().is_admin:
+        raise Forbidden("仅管理员可执行设备维护")
+
+
+def text(data, key):
+    value = data.get(key)
+    if not isinstance(value, str) or not value.strip() or not value.isprintable() or len(value) > 90:
+        raise ValueError("请完整填写设备操作信息")
+    return value.strip()
+
+
+def prepare(body, scope, state, device, rid):
+    op = text(body, "op")
+    access(op)
+    data = dict(Action=op, Request=rid, Revision=state["Revision"], Device=device)
+    extra = {}
+    if op == "bind":
+        data.update(Name=text(body, "Name"), Group=text(body, "Group"))
+    elif op in ("probe", "deleteCamera", "editCamera"):
+        data.update(ID=text(body, "ID"))
+        if op == "editCamera":
+            data.update(Name=text(body, "Name"))
+    elif op in ("watch", "upgrade", "restore", "reboot"):
+        if op != "watch" and body.get("confirm") != device:
+            raise ValueError("请核实要维护的设备编号")
+        if op in ("upgrade", "restore"):
+            # Only administrators with direct host access can stage agent releases.
+            release = TRUST / op
+            version = (release / "version").read_text().strip()
+            if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+                raise ValueError("版本无效")
+            extra.update(version=version)
+    else:
+        for key in account.ACTIONS[op][1] - {"Device"}:
+            data[key] = False if key == "Offline" else body.get(key)
+        data = account.validated(data, scope)
+    if op in ("camera", "editCamera"):
+        alias = text(body, "source")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", alias):
+            raise ValueError("请填写盒端视频源别名，禁止上传摄像头地址或密码")
+        extra["source"] = alias
+    if op in ("deploy", "rollback"):
+        app = data["App"]
+        if "Contract" not in app:
+            raise ValueError("请先完成芯片构建并发布应用")
+        extra.update(app=app["ID"])
+    data.update(scope, Hardware=device)
+    return data, extra
+
+
+def payload(job):
+    info = job.detail
+    data = info["order"]
+    cmd = dict(info["extra"], id=job.id, device=job.device, seq=job.seq,
+               op=data["Action"], target=data.get("ID", ""))
+    if job.op in ("deploy", "rollback"):
+        app = data["App"]
+        digest = app["Contract"]["Digest"]
+        pub = AppPublication.query.filter_by(digest=digest).first()
+        manifest = publications.checked(pub)
+        files = {}
+        size = 0
+        for dep in manifest["dependencies"]:
+            sha = dep["bmodel"]
+            if sha in files:
+                continue
+            path = builds.folder(dep["build"]) / "det.bmodel"
+            size += path.stat().st_size
+            if size > 32 * 1024**2:
+                raise ValueError("单次设备交付最多支持 32 MB 模型")
+            files[sha] = base64.b64encode(path.read_bytes()).decode()
+        cmd.update(manifest=manifest, files=files)
+
+    if job.op in ("upgrade", "restore"):
+        release = TRUST / job.op
+        cmd["bundle"] = {name: base64.b64encode((release / name).read_bytes()).decode()
+                         for name in ("agent.py", "detector.py", "envelope.py", "console.py", "index.html")}
+    return cmd
+
+
+def resume(node, job, cert):
+    if job.state != "preparing":
+        return
+    data = job.detail["order"]
+    cmd = payload(job)
+    try:
+        account.call(data)
+    except account.Conflict as error:
+        job.state, job.reason, node.pending = "failed", str(error)[:150], None
+        db.session.commit()
+        raise
+    intent = account.call(dict(Action="intent", Hardware=node.id, Device=node.id, ID=job.id,
+                               Actor=job.author, Org=node.org, Project=node.project))
+    cmd.update(box=intent["Desired"])
+    packet = pack(TRUST, cert, cmd)
+    tmp = folder() / (job.id + ".tmp")
+    tmp.write_bytes(packet)
+    os.replace(tmp, folder() / job.id)
+    job.state = "offline" if job.detail["offline"] else "queued"
+    db.session.commit()
+
+
+def public(job):
+    return dict(id=job.id, device=job.device, author=job.author, op=job.op, state=job.state,
+                created=job.created, due=job.due, reason=job.reason, seq=job.seq)
+
+
+def submit(scope, body):
+    if not isinstance(body, dict):
+        raise ValueError("请求格式错误")
+    device = text(body, "device").removeprefix("SE7-")
+    rid = text(body, "request")
+    if not KEY.fullmatch(rid):
+        raise ValueError("请求号无效")
+    pid, org = scope["Project"], scope["Org"]
+    cert = peer(device, pid, org)[0]
+    node = db.session.get(FleetNode, device)
+    if not node:
+        node = FleetNode(id=device, org=org, project=pid, seq=0, status={})
+        db.session.add(node)
+    if (node.org, node.project) != (org, pid):
+        raise Forbidden("设备已登记")
+    fingerprint = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+    job = db.session.get(FleetJob, rid)
+    if job:
+        if (job.device, job.author, job.detail["hash"]) != (device, scope["Actor"], fingerprint):
+            raise ValueError("请求号冲突")
+        resume(node, job, cert)
+        return public(job)
+    if body.get("op")!="bind" and body.get("seq",node.seq)!=node.seq:
+        raise ValueError("设备配置已更新，请刷新后重新操作")
+    if body.get("op")!="bind" and body.get("localRevision",node.status.get("_local",0))!=node.status.get("_local",0):
+        raise ValueError("现场配置已更新，请刷新")
+    if node.pending:
+        raise ValueError("请先等待上一次操作完成或上传离线回执")
+    state = account.call(dict(scope, Action="state"))
+    data, extra = prepare(body, scope, state, device, rid)
+    extra.update(localRevision=node.status.get("_local",0))
+    due = account.integer(body.get("due", 0), 0, now() + 86400 * 30)
+    offline = body.get("offline", False)
+    if type(offline) != bool or (offline and due) or (due and body["op"] != "deploy"):
+        raise ValueError("仅在线下发可设置执行时间")
+    if offline and body["op"] in ("reboot", "watch", "upgrade", "restore"):
+        raise ValueError("维护及预览需在线操作")
+    if due and due >= data.get("App", {}).get("Policy", {}).get("Expires", 2**53):
+        raise ValueError("预约已超出资源有效期")
+    if data["Action"] in ("bind","deploy"):
+        extra.update(until=min(state["Until"], data.get("App",{}).get("Policy",{}).get("Expires", 2**53)))
+    if due and due >= state["Until"]:
+        raise ValueError("预约时间超过套餐有效期")
+    node.pending = rid
+    job = FleetJob(id=rid, device=device, project=pid, author=scope["Actor"], op=body["op"],
+                   seq=node.seq + 1, created=now(), due=due, state="preparing",
+                   detail=dict(order=data, extra=extra, offline=offline, hash=fingerprint))
+    db.session.add(job)
+    # Persist the exact request before contacting the independent quota ledger.
+    payload(job)
+    db.session.commit()
+    resume(node, job, cert)
+    return public(job)
+
+
+def settle(node, job, receipt, status):
+    if not receipt or receipt.get("id") != job.id:
+        return
+    if receipt.get("seq") != job.seq or receipt.get("op") != job.detail["order"]["Action"] or type(receipt.get("ok")) != bool:
+        raise ValueError("回执与操作不匹配")
+    ok = receipt["ok"]
+    if ok and job.op == "reboot" and (not status.get("boot") or status["boot"] == receipt.get("boot")):
+        return
+    if ok and job.op == "reboot":
+        intent = account.call(dict(Action="intent", Hardware=node.id, Device=node.id, ID=job.id,
+                                   Actor=job.author, Org=node.org, Project=node.project))
+        for key, task in intent["Desired"]["Tasks"].items():
+            if task["Running"] and not status.get("frames", {}).get(key):
+                if now()-job.created < 180:
+                    return
+                receipt = dict(receipt, reason="系统已重启，部分任务未恢复推理")
+                ok = False
+                break
+    if ok and job.op in ("upgrade", "restore") and status.get("version") != job.detail["extra"]["version"]:
+        return
+    scope = dict(Org=node.org, Project=node.project, Actor=job.author)
+    if not job.detail.get("ack"):
+        revision = account.call(dict(scope, Action="state"))["Revision"]
+        ack = dict(scope, Action="hardwareOK" if ok else "hardwareFail", Device=node.id, Hardware=node.id,
+                   Request=os.urandom(16).hex(), ID=job.id, Revision=revision)
+        job.detail = dict(job.detail, ack=ack)
+        db.session.commit()
+    try:
+        account.call(job.detail["ack"])
+    except account.Conflict:
+        job.detail = dict(job.detail, ack=None)
+        db.session.commit()
+        raise
+    node.pending, node.seq = None, job.seq
+    job.state = "done" if ok else "failed"
+    job.reason = "" if ok else str(receipt.get("reason") or "盒端执行失败")[:150]
+    db.session.commit()
+    (folder() / job.id).unlink(missing_ok=True)
+
+
+def message(cert, device):
+    if not request.content_length or request.content_length > 2_000_000:
+        raise ValueError("设备消息大小无效")
+    obj = unpack(TRUST, cert, request.get_data())
+    if obj.get("device") != device:
+        raise ValueError("回执设备身份无效")
+    return obj
+
+
+def attach_fleet(bp, project_for):
+    def scope_for(pid, write=False):
+        if not current_app.config.get("EDGE_P6_PREVIEW"):
+            raise Forbidden("实机管理未开放")
+        resource_hub.enabled(write)
+        return account.account_info(project_for(pid, write).org, pid, project_for, write)
+
+    @bp.route("/<int:pid>/fleet", methods=["GET", "POST"])
+    @permission_required("ai:edge:list")
+    def fleet(pid):
+        write = request.method == "POST"
+        scope = scope_for(pid, write)
+        if write:
+            if not request.content_length or request.content_length > 32768:
+                raise ValueError("请求大小无效")
+            with serial():
+                return jsonify(code=0, data=submit(scope, request.get_json()))
+        records = FleetNode.query.filter_by(project=pid, org=scope["Org"]).all()
+        jobs = FleetJob.query.filter_by(project=pid).order_by(FleetJob.created.desc(), FleetJob.seq.desc())
+        pending = jobs.filter(FleetJob.state.in_(["offline","preparing","queued","sent"])).all()
+        recent = jobs.filter(FleetJob.state.in_(["failed","done"])).limit(40).all()
+        nodes = {}
+        for n in records:
+            status = {k:v for k,v in n.status.items() if not k.startswith("_")}
+            if now() - n.seen > 12 or not has_perm(current_user(), "ai:edge:operate"):
+                status.pop("preview", None)
+            if not has_perm(current_user(), "ai:edge:operate"):
+                status.pop("events", None)
+            if "events" in status:
+                status["events"] = [e for e in status["events"] if now()-86400 <= e["time"] <= now()+90]
+            nodes[n.id] = dict(status=status, localRevision=n.status.get("_local",0), seq=n.seq, seen=n.seen, online=now()-n.seen < 25, pending=n.pending)
+        return jsonify(code=0, data=dict(nodes=nodes, jobs=[public(j) for j in pending+recent],
+                                         admin=current_user().is_admin, review=has_perm(current_user(), "ai:training:edit")))
+
+    @bp.route("/<int:pid>/fleet/<rid>/file", methods=["GET", "POST"])
+    @permission_required("ai:edge:list")
+    def fleet_file(pid, rid):
+        scope = scope_for(pid, True)
+        job = FleetJob.query.filter_by(id=rid, project=pid).first_or_404()
+        access(job.op)
+        cert = peer(job.device, pid, scope["Org"])[0]
+        with serial():
+            node = db.session.get(FleetNode, job.device)
+            if request.method == "GET":
+                if job.state == "preparing":
+                    resume(node, job, cert)
+                if job.state != "offline":
+                    raise ValueError("该文件不可导出")
+                return Response((folder()/rid).read_bytes(), mimetype="application/octet-stream",
+                                headers={"Cache-Control":"no-store"})
+            receipt = message(cert, job.device).get("receipt") or {}
+            if receipt.get("id") != rid or not job.detail["offline"]:
+                raise ValueError("回执与离线订单不匹配")
+            if job.state == "offline" and node.pending == rid:
+                settle(node, job, receipt, {})
+            return jsonify(code=0, data=public(job))
+
+    @bp.post("/<int:pid>/fleet/sample")
+    @permission_required("ai:training:edit")
+    def fleet_sample(pid):
+        from io import BytesIO
+        from PIL import Image, ImageFilter
+        from models.project import Activity
+        from models.training import TrainingDataset
+        from services import asset_access
+
+        scope = scope_for(pid, True)
+        access("watch")
+        body = request.get_json()
+        device = text(body, "device")
+        peer(device, pid, scope["Org"])
+        node = FleetNode.query.filter_by(id=device, project=pid, org=scope["Org"]).first_or_404()
+        event = next((e for e in node.status.get("events", []) if
+                      all(body.get(k) == e.get(k) for k in ("task","app","time"))), None)
+        if not event or event["time"] < now()-86400:
+            raise ValueError("此告警已超出保留时间，请刷新")
+        with Image.open(BytesIO(base64.b64decode(event["image"], validate=True))) as im:
+            if im.format != "JPEG" or max(im.size)>640:
+                raise ValueError("图片格式异常")
+            output = BytesIO()
+            im.convert("RGB").filter(ImageFilter.GaussianBlur(8)).save(output, "JPEG", quality=85)
+        data = output.getvalue()
+        digest = hashlib.sha256(data).hexdigest()
+        if not body.get("approved"):
+            return jsonify(code=0, data=dict(digest=digest, image=base64.b64encode(data).decode()))
+        if body["approved"] != digest:
+            raise ValueError("样本已发生变化，请重新复核")
+        did = account.integer(body.get("draft"),1)
+        ds = db.session.get(TrainingDataset, did)
+        if not ds or ds.status!="draft" or ds.work_org!=scope["Org"]:
+            raise Forbidden("只能写入当前组织的派生草稿")
+        asset_access.require_owner(ds)
+        target = Path(current_app.config["UPLOAD_FOLDER"])/"datasets"/str(did)
+        if not (target/".parent.json").is_file() or not (target/".project").is_file() or (target/".project").read_text()!=str(pid):
+            raise Forbidden("草稿与当前项目不匹配")
+        path = target/"raw"/"images"/("review_"+digest+".jpg")
+        with serial():
+            if path.exists():
+                raise ValueError("此样本已回流到该草稿")
+            builds.admit(scope["Org"], scope["Actor"], len(data))
+            row = Activity(project=pid,author=scope["Actor"],action="现场脱敏样本已复核",
+                           info=dict(device=device,task=event["task"],app=event["app"],time=event["time"],
+                                     file=path.name,datasetId=did,digest=digest))
+            with path.open("xb") as f:
+                f.write(data)
+            try:
+                db.session.add(row)
+                db.session.commit()
+            except Exception:
+                path.unlink(missing_ok=True)
+                raise
+        return jsonify(code=0, data=dict(id=row.id))
+
+
+    @bp.post("/relay/<device>")
+    def hardware_relay(device):
+        cfg = current_app.config
+        if not (cfg.get("EDGE_P6_PREVIEW") and cfg.get("EDGE_PREVIEW_WRITES") and cfg.get("EDGE_V4_PREVIEW")):
+            raise Forbidden()
+        cert, org, pid = peer(device)
+        msg = message(cert, device)
+        nonce = msg.get("nonce")
+        if not isinstance(nonce, str) or not KEY.fullmatch(nonce) or abs(now()-int(msg.get("time",0))) > 90:
+            raise ValueError("设备请求无效或时间不同步")
+        status = msg.get("status")
+        if not isinstance(status, dict):
+            raise ValueError("遥测数据无效")
+        reply = dict(nonce=nonce)
+        with serial():
+            node = db.session.get(FleetNode, device)
+            if node and (node.org, node.project) == (org, pid):
+                recent = node.status.get("_seen", [])
+                if nonce in recent or msg["time"] < node.status.get("_stamp", 0):
+                    raise ValueError("过期心跳")
+                node.seen = now()
+                local = node.status.get("_local", 0)
+                node.status = dict(status, _local=local, _seen=[nonce]+recent[:96], _stamp=msg["time"])
+                job = db.session.get(FleetJob, node.pending) if node.pending else None
+                if job and not job.detail["offline"] and job.due <= now():
+                    if job.state in ("queued", "sent"):
+                        settle(node, job, msg.get("receipt"), status)
+                    if job.state in ("queued", "sent"):
+                        job.state = "sent"
+                        reply["packet"] = base64.b64encode((folder()/job.id).read_bytes()).decode()
+                snapshot = msg.get("local")
+                if not node.pending and snapshot and snapshot["revision"] > local and msg.get("seq") == node.seq:
+                    actor = FleetJob.query.filter_by(device=device, state="done").order_by(FleetJob.seq.desc()).first()
+                    if actor:
+                        scope = dict(Org=org, Project=pid, Actor=actor.author)
+                        revision = account.call(dict(scope, Action="state"))["Revision"]
+                        account.call(dict(scope, Action="localSync", Request=os.urandom(16).hex(),
+                                          Revision=revision, Hardware=device, Device=device,
+                                          LocalTasks=snapshot["tasks"], LocalCameras=snapshot["cameras"]))
+                        node.status = dict(node.status, _local=snapshot["revision"])
+                db.session.commit()
+        return Response(pack(TRUST, cert, reply), mimetype="application/octet-stream",
+                        headers={"Cache-Control":"no-store"})

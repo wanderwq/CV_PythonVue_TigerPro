@@ -91,6 +91,14 @@
       <template v-else>
         <div v-if="!valid" class="notice">云套餐{{ state.Until?'已到期':'未激活' }}，新增设备或下发应用前请先
           <router-link :to="link(steps[0])">激活授权</router-link>。已有授权继续有效。</div>
+        <div v-if="state.Fleet" class="bar">
+          <el-radio-group v-model="simulated">
+            <el-radio-button :value="false">现场设备</el-radio-button>
+            <el-radio-button :value="true">模拟环境</el-radio-button>
+          </el-radio-group>
+        </div>
+        <Fleet v-if="state.Fleet&&!simulated" :key="project.id" :pid="project.id" :state="state" :can="can" @refresh="refresh"/>
+        <template v-else>
         <section v-if="mode==='devices'" class="panel">
           <div class="bar">
             <h2>设备清单 · {{ boxes.length }}</h2>
@@ -176,6 +184,7 @@
             </div>
           </div>
         </section>
+        </template>
         <section class="panel"><h2>项目操作记录</h2><History :events="state.History.filter(v=>v.Project===project.id)"/></section>
       </template>
     </template>
@@ -274,6 +283,7 @@ import {useRoute,useRouter} from 'vue-router'
 import {ElMessage} from 'element-plus'
 import request from '../../api/request'
 import {useUserStore} from '../../store/user'
+import Fleet from './edge/Fleet.vue'
 import BatchDelivery from './edge/BatchDelivery.vue'
 import History from './edge/History.vue'
 import {labels,steps,fields,key,makeRequest} from './edge/catalog.js'
@@ -290,7 +300,8 @@ const customer=computed(()=>{
 })
 const project=computed(()=>route.query.project?customer.value?.projects.find(p=>String(p.id)===route.query.project):customer.value?.projects[0])
 const valid=computed(()=>state.value?.Until>state.value?.Now)
-const boxes=computed(()=>state.value?.Boxes||[])
+const simulated=ref(false)
+const boxes=computed(()=>(state.value?.Boxes||[]).filter(b=>!b.Real))
 const box=computed(()=>boxes.value.find(b=>b.ID===device.value))
 const apps=computed(()=>Object.values(box.value?.Apps||{}))
 const tasks=computed(()=>Object.values(box.value?.Tasks||{}))

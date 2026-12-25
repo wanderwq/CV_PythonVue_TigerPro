@@ -13,8 +13,11 @@
     <div v-else class="workspace">
       <section>
         <h3>新建训练</h3>
-        <div class="hardware"><b>YOLO11n · 640 × 640</b><p>隔离 CPU 队列 · 每批 2 张 · GPU 未启用</p></div>
+        <div class="hardware"><b>YOLO11n · 640 × 640</b><p>隔离队列 · 每批 2 张 · {{gpu?'支持 GPU 训练':'仅 CPU'}}</p></div>
         <el-form label-position="top" :disabled="busy || !canAdd">
+          <el-form-item label="计算资源"><el-radio-group v-model="device">
+            <el-radio-button value="cpu">CPU</el-radio-button><el-radio-button v-if="gpu" value="gpu">独立 GPU · 1 卡</el-radio-button>
+          </el-radio-group></el-form-item>
           <el-form-item label="数据集版本">
             <el-select v-model="dataset" placeholder="选择已授权训练的数据集" @change="parent=null">
               <el-option v-for="d in datasets" :key="d.id" :value="d.id" :label="d.name+' · V'+d.version+' (#'+d.id+')'"/>
@@ -23,6 +26,7 @@
           </el-form-item>
           <el-form-item label="初始权重">
             <el-select v-model="parent" clearable placeholder="YOLO11n 预训练权重">
+              <el-option v-for="w in weights" :key="'pt'+w.id" :value="'pt'+w.id" :label="'已审核 PT · '+w.name+' V'+w.version"/>
               <el-option v-for="r in parents" :key="r.id" :label="'继续迭代 #'+r.id+' · V'+r.evidence.version" :value="r.id"/>
             </el-select>
           </el-form-item>
@@ -53,7 +57,7 @@
         </el-form>
         <p v-if="!canAdd">请由项目管理员提交训练。</p>
         <p v-else-if="!datasets.length">请先在项目中心发布数据集，或由平台下发带训练权限的数据版本。</p>
-        <p v-else>训练仅计入统计和存储。应用下发至盒子后才占用授权。</p>
+        <p v-else>GPU 按占用时长计量，CPU 不计卡时。应用下发至盒子后才占用授权。</p>
         <div v-if="!datasets.length && user.isAdmin && !user.contextOrgId && user.hasPerm('ai:resource:send')">
           <el-button text bg type="primary" :disabled="busy" @click="sample">下发合成示例数据集</el-button>
         </div>
@@ -68,7 +72,7 @@
             <b>#{{r.id}}　{{r.plan.data.name}} · V{{r.plan.data.version}}</b>
             <el-tag :type="r.error?'danger':r.state==='ready'?'success':'info'">{{status(r)}}</el-tag>
           </header>
-          <p>{{new Date(r.created).toLocaleString('zh-CN',{hour12:false})}} · {{r.plan.parent?'迭代自 #'+r.plan.parent:'预训练权重'}} · {{r.plan.target}} · {{r.epoch}} / {{r.plan.epochs}} 轮</p>
+          <p>{{new Date(r.created).toLocaleString('zh-CN',{hour12:false})}} · {{r.plan.parent?'迭代自 #'+r.plan.parent:'预训练权重'}} · {{r.plan.device?.toUpperCase()}} · {{r.plan.target}} · {{r.epoch}} / {{r.plan.epochs}} 轮</p>
           <el-progress v-if="r.state==='training'" :percentage="Math.floor(r.epoch*100/r.plan.epochs)" :show-text="false"/>
           <p v-if="r.error" class="error">{{r.error}}</p>
           <div v-if="r.evidence.release" class="metrics">
@@ -127,6 +131,7 @@ import request from '../../api/request'
 import {useUserStore} from '../../store/user'
 
 const route=useRoute(),router=useRouter(),user=useUserStore()
+const device=ref('cpu'),gpu=ref(false),weights=ref([])
 const pid=ref(), projects=ref([]), datasets=ref([]), runs=ref([]), busy=ref(false)
 const mode=ref('recommended'), target=ref('BM1684X'), dataset=ref(), parent=ref(null)
 const epochs=ref(3),optimizer=ref('SGD'),lr=ref(.01),confidence=ref(.25),iou=ref(.45)
@@ -165,10 +170,11 @@ async function load(){
   const id=++serial
   const {data}=await request.get(path())
   if(serial!==id)return
+  gpu.value=data.gpu;weights.value=data.weights||[]
   datasets.value=data.datasets
   runs.value=data.runs
   if(!selected.value)dataset.value=data.datasets[0]?.id
-  if(!parents.value.some(r=>r.id===parent.value))parent.value=null
+  if(!parents.value.some(r=>r.id===parent.value)&&!weights.value.some(w=>"pt"+w.id===parent.value))parent.value=null
   if(data.runs.some(r=>['queued','training','evaluating','compiling'].includes(r.state)))timer=setTimeout(load,3000)
 }
 function switchProject(){
@@ -199,7 +205,7 @@ async function sample(){
   }finally{busy.value=false}
 }
 function submit(){
-  return send('',{mode:mode.value,epochs:epochs.value,dataset:dataset.value,parent:parent.value||null,
+  return send('',{mode:mode.value,epochs:epochs.value,dataset:dataset.value,device:device.value,parent:typeof parent.value==="number"?parent.value:null,pt:typeof parent.value==="string"?Number(parent.value.slice(2)):null,
     optimizer:optimizer.value,lr:lr.value,confidence:confidence.value,iou:iou.value,target:target.value})
 }
 async function control(r,action){

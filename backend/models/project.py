@@ -139,3 +139,29 @@ class AppPublication(db.Model):
     author = db.Column(db.Integer, nullable=False)
     created = db.Column(db.DateTime, default=datetime.utcnow)
     __table_args__ = (db.UniqueConstraint("pipeline", "version"),)
+
+
+class FleetNode(db.Model):
+    __tablename__ = "p6_node"
+    id = db.Column(db.String(32), primary_key=True)
+    project = db.Column(db.Integer, nullable=False, index=True)
+    org = db.Column(db.Integer, nullable=False)
+    seq = db.Column(db.Integer, default=0)
+    seen = db.Column(db.Integer, default=0)
+    status = db.Column(db.JSON, default=dict)
+    pending = db.Column(db.String(32))
+
+
+class FleetJob(db.Model):
+    __tablename__ = "p6_job"
+    id = db.Column(db.String(32), primary_key=True)
+    project = db.Column(db.Integer, nullable=False, index=True)
+    device = db.Column(db.String(32), nullable=False)
+    author = db.Column(db.Integer, nullable=False)
+    op = db.Column(db.String(32), nullable=False)
+    seq = db.Column(db.Integer, nullable=False)
+    created = db.Column(db.Integer, nullable=False)
+    due = db.Column(db.Integer, nullable=False)
+    state = db.Column(db.String(16), nullable=False)
+    detail = db.Column(db.JSON, nullable=False)
+    reason = db.Column(db.String(160), default="")

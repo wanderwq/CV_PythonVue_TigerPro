@@ -1,5 +1,7 @@
-"""Single-consumer preview queue. Run only inside the CPU-only 8081 sandbox."""
+"""Single-consumer preview queue. Run only inside the isolated 8081 sandbox."""
 import json
+from types import SimpleNamespace
+from services.training_meter import TrainingMeter
 import os
 import shutil
 import subprocess
@@ -76,6 +78,17 @@ def fit(row, root):
     if resume:
         seed, expected = root/"last.pt", row.evidence["checkpoint"]
     model = YOLO(str(verified(seed,expected)))
+    if plan.get("pt") and not resume:
+        import torch
+        asset=builds.pt_source(row.project,plan["pt"])
+        weights=torch.load(rel.verify(asset),map_location="cpu",weights_only=True)
+        if not isinstance(weights,dict):
+            raise ValueError("需要 YOLO11n 纯张量字典")
+        weights=weights.get("state_dict",weights)
+        if not isinstance(weights,dict) or not all(type(v)==torch.Tensor for v in weights.values()):
+            raise ValueError("仅支持纯张量")
+        model.model.load_state_dict(weights,strict=True)
+        expected=asset.digest
     update(row, seed=expected, **({} if resume else {"initial":expected}))
 
     def saved(trainer):
@@ -92,13 +105,30 @@ def fit(row, root):
         validate(row)
 
     model.add_callback("on_model_save", saved)
-    args = dict(device="cpu", workers=0, plots=False, amp=False)
-    if resume:
-        model.train(resume=True, **args)
-    else:
-        model.train(data=str(root/"data/data.yaml"), imgsz=640, epochs=plan["epochs"], batch=2,
-                    project=str(root), name="fit", exist_ok=True, cache=False, save=True, nbs=2,
-                    optimizer=plan["optimizer"], lr0=plan["lr"], close_mosaic=0, seed=42, **args)
+    device="cpu"
+    if plan.get("device")=="gpu":
+        import torch
+        if not torch.cuda.is_available() or torch.cuda.device_count()!=1:
+            raise ValueError("独立训练卡不可用")
+        free,total=torch.cuda.mem_get_info()
+        if free<4*1024**3:
+            raise ValueError("训练卡空闲显存不足")
+        torch.cuda.set_per_process_memory_fraction(min(.25,4*1024**3/total))
+        device="cuda:0"
+        update(row,gpu=torch.cuda.get_device_name(0))
+    meter=TrainingMeter(SimpleNamespace(work_org=row.org,id=-row.id,owner_ref=f"user:{row.author}"))
+    model.add_callback("on_train_batch_end",lambda trainer:meter.tick())
+    args = dict(device=device, workers=0, plots=False, amp=False)
+    meter.start(device)
+    try:
+        if resume:
+            model.train(resume=True, **args)
+        else:
+            model.train(data=str(root/"data/data.yaml"), imgsz=640, epochs=plan["epochs"], batch=2,
+                        project=str(root), name="fit", exist_ok=True, cache=False, save=True, nbs=2,
+                        optimizer=plan["optimizer"], lr0=plan["lr"], close_mosaic=0, seed=42, **args)
+    finally:
+        meter.tick(final=True)
     db.session.refresh(row)
     if row.command == "cancel":
         raise InterruptedError()
@@ -224,8 +254,13 @@ def consume():
         claimed = BuildRun.query.filter_by(id=row.id,state="queued").update(dict(state="training"))
         db.session.commit()
         if claimed:
+            gpu=row.plan.get("device")=="gpu"
             with tenant_scope.worker_scope(row.org):
                 process(row)
+            if gpu:
+                # Release the CUDA context and allocator between customers.
+                db.session.remove()
+                os.execv("/venv/bin/python",["python","-B","-u","-m","services.p4_worker"])
 
 
 if __name__ == "__main__":

@@ -10,6 +10,8 @@ load_dotenv(Path(__file__).resolve().parent / ".env")
 
 
 class Config:
+    EDGE_P6_PREVIEW = os.getenv("EDGE_P6_PREVIEW") == "1"
+    EDGE_GPU_PREVIEW = os.getenv("EDGE_GPU_PREVIEW") == "1"
     EDGE_P5_PREVIEW = os.getenv("EDGE_P5_PREVIEW") == "1"
     EDGE_P4_PREVIEW = os.getenv("EDGE_P4_PREVIEW") == "1"
     EDGE_V4_PREVIEW = os.getenv("EDGE_V4_PREVIEW") == "1"

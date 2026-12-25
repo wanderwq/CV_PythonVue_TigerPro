@@ -5,7 +5,7 @@ from flask import current_app, jsonify, request
 from werkzeug.exceptions import Forbidden
 
 from extensions import db
-from models.project import Activity, BuildRun, Grant, Release
+from models.project import ImportReview, Activity, BuildRun, Grant, Release
 from security import current_user, permission_required
 from services import account_preview, customer_limits, releases as rel, resource_hub
 
@@ -35,14 +35,37 @@ def version(asset):
                 classes=asset.info["classes"], counts=asset.info["counts"])
 
 
+def pt_source(pid, rid):
+    if type(rid)!=int:
+        raise ValueError("请选择已审核的 PT 版本")
+    asset=rel.require(pid,rid,"train","model")
+    review=ImportReview.query.filter_by(asset=rid,status="approved",digest=asset.digest).first()
+    if (not review or review.author==review.reviewer or not review.report.get("ok")
+            or asset.info.get("filename")!="model.pt"):
+        raise ValueError("权重未通过独立审核")
+    return asset
+
+
 def plan_for(project, body):
     if not isinstance(body, dict) or body.keys() - {
-        "dataset", "mode", "epochs", "optimizer", "lr", "confidence", "iou", "parent", "target"
+        "dataset", "mode", "epochs", "optimizer", "lr", "confidence", "iou", "parent", "target", "device", "pt"
     }:
         raise ValueError("训练参数不合法")
     aid, parent = body.get("dataset"), body.get("parent")
     if type(aid) != int or (parent is not None and type(parent) != int):
         raise ValueError("请选择数据版本和有效的迭代起点")
+    device = body.get("device","cpu")
+    if device!="cpu" and (device!="gpu" or not current_app.config.get("EDGE_GPU_PREVIEW")):
+        raise ValueError("所选训练卡未开放")
+    if device=="gpu":
+        limits=customer_limits.entitlement(project.org,current_user().id)
+        if 0<=limits["Hours"]<=account_preview.usage(project.org)["Hours"]:
+            raise ValueError("GPU 卡时不足")
+    pt=body.get("pt")
+    if pt is not None:
+        if parent is not None:
+            raise ValueError("迭代与 PT 权重不能同时指定")
+        pt_source(project.id,pt)
     data = available(project.id, aid)
     baseline = None
     if parent is not None:
@@ -70,7 +93,7 @@ def plan_for(project, body):
         if type(v) not in (int, float) or not .00001 <= v <= upper:
             raise ValueError("学习率或阈值超出范围")
     return dict(data=version(data), parent=parent, baseline=baseline, mode=mode, epochs=epochs,
-                target=target, size=640, device="cpu", batch=2, **options)
+                target=target, size=640, device=device, pt=pt, batch=2, **options)
 
 
 def view(row):
@@ -107,7 +130,17 @@ def attach_builds(bp, project_for):
             except (Forbidden, ValueError):
                 continue
         runs = BuildRun.query.filter_by(project=pid, org=p.org).order_by(BuildRun.id.desc()).limit(100)
-        return jsonify(code=0, data=dict(datasets=options, runs=[view(r) for r in runs]))
+        pts=[]
+        for asset in Release.query.filter(Release.kind=="model",(Release.project==pid)|Release.id.in_(grants)):
+            if asset.info.get("filename")!="model.pt":
+                continue
+            try:
+                pt_source(pid,asset.id)
+                pts.append(dict(id=asset.id,name=asset.family,version=asset.version))
+            except (Forbidden,ValueError):
+                continue
+        return jsonify(code=0,data=dict(datasets=options,weights=pts,gpu=bool(current_app.config.get("EDGE_GPU_PREVIEW")),
+                                        runs=[view(r) for r in runs]))
 
     @bp.post("/<int:pid>/builds")
     @permission_required("ai:training:add")

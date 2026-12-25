@@ -269,7 +269,7 @@ def usage(org):
     from services.training_meter import total_ms, MS_PER_HOUR
     from models.training import TrainingUsage
     attempts = TrainingUsage.query.filter_by(org=org).order_by(TrainingUsage.id.desc()).limit(30).all()
-    records = [dict(Job=r.job, Cards=r.cards, Seconds=r.milliseconds / 1000, Closed=r.closed,
+    records = [dict(Job=(f"构建 #{-r.job}" if r.job<0 else r.job), Cards=r.cards, Seconds=r.milliseconds / 1000, Closed=r.closed,
                     Start=r.started.isoformat() + "Z") for r in attempts]
     return dict(GB=size / 10**9, StorageBytes=size, StorageBreakdown=breakdown,
                 Trained=trained,
@@ -325,7 +325,7 @@ def attach_account(bp, project_for):
             data = customer_state(scope)
         except (OSError, Conflict):
             return jsonify(code=503, message="V4 测试授权服务未连接"), 503
-        data.update(usage(customer), Apps=catalog(customer, pid))
+        data.update(usage(customer), Apps=catalog(customer, pid), Fleet=current_app.config.get("EDGE_P6_PREVIEW",False))
         if not current_user().is_admin:
             data.pop("UsageRecords", None)
         return jsonify(code=0, data=data)
