@@ -575,3 +575,86 @@ def test_p3_freeze_group_and_review(tenants, tmp_path):
     assert info["reviewers"] == ["user:10"]
     assert set(info["sourceGroups"].values()) == {"train","val"}
     assert info["counts"] == {"train":2,"val":2,"test":0}
+
+
+def test_p4_admission_controls_and_revocation(tenants, monkeypatch):
+    from services import account_preview, builds, p4_worker
+    from models.project import BuildRun
+    client, a, b, admin = resource_setup(tenants)
+    path = "/api/ai/projects/10/builds"
+    assert client.get(path, headers=a).status_code == 403
+    client.application.config["EDGE_P4_PREVIEW"] = True
+    url = "/api/ai/projects/resources"
+    payload = dict(source="data:lamp", target=10, customer=10, rights=["use"], days=5)
+    first = client.post(url+"/send", headers=admin, json=payload).json["data"]
+    plan = dict(dataset=first["asset"], mode="expert", epochs=4)
+    assert client.get(path, headers=b).status_code == 403
+    assert client.post(path, headers=a, json=plan).status_code == 403
+    client.post(f"{url}/{first['id']}/revoke", headers=admin)
+    grant = client.post(url+"/send", headers=admin, json=dict(payload, rights=["use","train"])).json["data"]
+    assert client.get(path, headers=a).json["data"]["datasets"][0]["counts"]["val"] == 1
+    state = dict(Now=1, Until=1, Limits=dict(GB=-1, Hours=0))
+    monkeypatch.setattr(account_preview,"call",lambda _: state)
+    assert client.post(path, headers=a, json=plan).status_code == 400
+    state["Until"] = 2
+    state["Limits"]["GB"] = 0
+    assert client.post(path, headers=a, json=plan).status_code == 400
+    state["Limits"]["GB"] = 2
+    for bad in (dict(device="cuda"), dict(parent=999), dict(epochs=True), dict(optimizer="other"),
+                dict(lr=0), dict(iou=1), dict(target="other"), dict(weights="unreviewed.pt")):
+        assert client.post(path, headers=a, json=plan|bad).status_code == 400
+    run = client.post(path,headers=a,json=plan).json["data"]
+    assert run["state"]=="queued" and run["plan"]["device"]=="cpu"
+    control = path+f"/{run['id']}/control"
+    assert client.post(control, headers=b, json=dict(action="cancel")).status_code == 403
+    assert client.post(control, headers=a, json=dict(action="resume")).status_code == 400
+    assert client.post(control, headers=a, json=dict(action="cancel")).json["data"]["state"]=="cancelled"
+    job = client.post(path,headers=a,json=plan).json["data"]["id"]
+    with client.application.app_context():
+        row = db.session.get(BuildRun,job)
+        row.state = "training"
+        db.session.commit()
+    op = path+f"/{job}/control"
+    assert client.post(op,headers=a,json=dict(action="pause")).json["data"]["command"]=="pause"
+    assert client.post(op,headers=a,json=dict(action="pause")).status_code == 400
+    client.post(f"{url}/{grant['id']}/revoke", headers=admin)
+    with client.application.app_context():
+        row = db.session.get(BuildRun,job)
+        p4_worker.process(row)
+        assert row.state=="failed" and not row.evidence
+        (builds.folder(job)/"x").write_bytes(b"abc")
+        usage = account_preview.usage(10)
+        assert usage["Hours"]==0 and usage["StorageBreakdown"]["Runs"]==3
+        assert account_preview.usage(20)["StorageBreakdown"]["Runs"]==0
+    assert client.post(op,headers=a,json=dict(action="retry")).status_code == 403
+
+
+def test_p4_metrics_and_evidence(tmp_path):
+    from services.build_eval import summarize, comparable
+    from services.p4_worker import verified
+    import hashlib
+    m = summarize([(.8,False),(.9,True),(.1,True)],2,.25)
+    assert m["recall"]==.5 and m["ap"]==pytest.approx((51+50*2/3)/101)
+    assert summarize([],0,.5)["ap"] is None
+    assert summarize([],1,.5)["ap"]==0
+    v = dict(data=dict(digest="a",classes=["A","B"]),iou=.45,confidence=.25)
+    assert comparable(v)!=comparable(dict(v,confidence=.2))
+    assert comparable(v)!=comparable(dict(v,data=dict(digest="a",classes=["B","A"])))
+    assert comparable(v)!=comparable(dict(v,data=dict(digest="b",classes=["A","B"])))
+    pt=tmp_path/"last.pt"
+    pt.write_bytes(b"seed")
+    digest = hashlib.sha256(b"seed").hexdigest()
+    assert verified(pt,digest)==pt
+    pt.write_bytes(b"changed")
+    with pytest.raises(ValueError):
+        verified(pt,digest)
+
+
+def test_p4_chip_matches_onnx():
+    from services.p4_worker import check_chip
+    info = "bmodel version: B.2\nchip: BM1684X\ninput: images, [1, 3, 640, 640], float32, scale: 1\noutput: det, [1, 5, 8400], float32, scale: 1"
+    evidence = dict(input=[1,3,640,640], output=[1,5,8400])
+    assert check_chip(info,evidence)=="B.2"
+    for bad in [info.replace("BM1684X","BM1684"),info.replace(", 5,",", 6,"),info*2+"\ninput: xyz",info.replace("float32","int8")]:
+        with pytest.raises(ValueError):
+            check_chip(bad,evidence)

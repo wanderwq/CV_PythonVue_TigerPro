@@ -14,7 +14,8 @@
             :value="p.id"
           /> </el-select
         ><el-button v-if="store.hasPerm('ai:training:add')" @click="create">新建项目</el-button
-        ><el-button :disabled="!pid" @click="load">刷新</el-button>
+        ><el-button v-if="state.project?.org" @click="router.push({name:'aiBuilds',query:{project:pid}})">模型训练与构建</el-button>
+        <el-button :disabled="!pid" @click="load">刷新</el-button>
       </div>
     </header>
     <el-empty v-if="!pid" description="先新建项目，再选择已有数据集或上传新数据。不会自动迁移历史任务。" />

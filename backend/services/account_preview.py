@@ -227,8 +227,15 @@ def usage(org):
         roots.extend(("Versions", version_dir(v)) for v in Release.query.filter(Release.project.in_(owned)))
         roots.extend(("PendingModels", quarantine() / r.blob) for r in
                      ImportReview.query.filter(ImportReview.project.in_(owned), ImportReview.status=="pending"))
+    trained = sum(j.status == "done" for j in jobs)
+    if current_app.config.get("EDGE_P4_PREVIEW"):
+        from models.project import BuildRun
+        from services.builds import folder
+        for build in BuildRun.query.filter_by(org=org):
+            roots.append(("Runs", folder(build.id)))
+            trained += int(bool(build.evidence.get("best")))
     for kind, root in roots:
-        if kind not in {"Versions","PendingModels"} and (not root.is_relative_to(base) or root == base):
+        if kind not in {"Versions","PendingModels","Runs"} and (not root.is_relative_to(base) or root == base):
             continue
         if root.is_symlink() or root.resolve() != root:
             continue
@@ -251,7 +258,7 @@ def usage(org):
     records = [dict(Job=r.job, Cards=r.cards, Seconds=r.milliseconds / 1000, Closed=r.closed,
                     Start=r.started.isoformat() + "Z") for r in attempts]
     return dict(GB=size / 10**9, StorageBytes=size, StorageBreakdown=breakdown,
-                Trained=sum(j.status == "done" for j in jobs),
+                Trained=trained,
                 Hours=total_ms(db.session, org) / MS_PER_HOUR, UsageRecords=records)
 
 

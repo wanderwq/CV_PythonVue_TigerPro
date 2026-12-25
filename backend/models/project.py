@@ -106,3 +106,20 @@ class ImportReview(db.Model):
     asset = db.Column(db.Integer)
     created = db.Column(db.DateTime, default=datetime.utcnow)
     decided = db.Column(db.DateTime)
+
+
+class BuildRun(db.Model):
+    """Isolated project queue. Never submitted to legacy GPU workers."""
+    __tablename__ = "p4_build_run"
+    id = db.Column(db.Integer, primary_key=True)
+    org = db.Column(db.Integer, nullable=False, index=True)
+    project = db.Column(db.Integer, nullable=False, index=True)
+    author = db.Column(db.Integer, nullable=False)
+    state = db.Column(db.String(24), nullable=False, default="queued")
+    command = db.Column(db.String(16), default="")
+    plan = db.Column(db.JSON, nullable=False)
+    evidence = db.Column(db.JSON, nullable=False, default=dict)
+    epoch = db.Column(db.Integer, default=0)
+    error = db.Column(db.String(200), default="")
+    created = db.Column(db.DateTime, default=datetime.utcnow)
+    updated = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

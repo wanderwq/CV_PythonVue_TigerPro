@@ -1,0 +1,25 @@
+[Unit]
+Description=TigerPro 8081 isolated CPU training and BM1684X builds
+After=tigerpro-p01.service tigerpro-v4-vision.service
+ConditionPathExists=%h/.local/share/tigerpro-p01/data/.bootstrap
+ConditionPathExists=%h/.local/share/tigerpro-p01/p4/worker-sandbox
+
+[Service]
+WorkingDirectory=%h/.local/share/tigerpro-p01
+ExecStart=%h/.local/share/tigerpro-p01/p4/worker-sandbox -u -m services.p4_worker
+Restart=on-failure
+RestartSec=15
+CPUQuota=130%
+CPUWeight=5
+Nice=16
+MemoryMax=5G
+MemorySwapMax=0
+TasksMax=128
+LimitFSIZE=512M
+UMask=0077
+NoNewPrivileges=yes
+KillMode=control-group
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

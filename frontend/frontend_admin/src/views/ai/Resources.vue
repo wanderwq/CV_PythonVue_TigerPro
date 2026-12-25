@@ -39,6 +39,8 @@
         <el-table-column label="操作" min-width="158"><template #default="{row}">
           <el-button link type="primary" @click="detail=row">详情</el-button>
           <el-button v-if="row.active&&canUse(row)" link type="primary" @click="use(row)">{{row.kind==='app'?'去下发':'进项目'}}</el-button>
+          <el-button v-if="row.kind==='data' && row.active && row.rights.includes('train') && canUse(row)" link type="primary"
+            @click="router.push({name:'aiBuilds',query:{project:row.target,dataset:row.asset}})">去训练</el-button>
           <el-button v-if="row.active&&platform" link type="danger" @click="revoke(row)">撤销</el-button>
         </template></el-table-column>
       </el-table>

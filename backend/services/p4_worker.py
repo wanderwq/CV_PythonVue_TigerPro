@@ -1,0 +1,240 @@
+"""Single-consumer preview queue. Run only inside the CPU-only 8081 sandbox."""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import traceback
+from pathlib import Path
+
+import yaml
+from werkzeug.exceptions import Forbidden
+
+from extensions import db
+from models.project import BuildRun, Project, Release
+from services import builds, releases as rel, tenant_scope
+from services.build_eval import evaluate
+
+SEED = "0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1"
+ACTIVE = ("training", "evaluating", "compiling")
+
+
+def verified(path, digest):
+    if not digest or not path.is_file() or path.is_symlink() or rel.sha(path) != digest:
+        raise ValueError("模型文件或断点摘要不一致")
+    return path
+
+
+def update(row, **evidence):
+    row.evidence = dict(row.evidence, **evidence)
+    db.session.commit()
+
+
+def validate(row, extra=0):
+    p = db.session.get(Project, row.project)
+    if not p or p.org != row.org:
+        raise Forbidden()
+    data = builds.available(row.project, row.plan["data"]["id"])
+    if builds.version(data) != row.plan["data"]:
+        raise ValueError("数据版本已变化")
+    builds.admit(row.org, row.author, extra)
+    return data
+
+
+def stage(row, dest):
+    asset = validate(row)
+    src = rel.verify(asset).parent
+    manifest = json.loads((src/"manifest.json").read_text())
+    if manifest["classes"] != asset.info["classes"]:
+        raise ValueError("标签顺序与快照不一致")
+    shutil.rmtree(dest, ignore_errors=True)
+    needed = sum((src/key).stat().st_size for key in manifest["files"] if "/test/" not in key)
+    builds.admit(row.org, row.author, needed + 50_000_000)
+    for key, digest in manifest["files"].items():
+        if key.split("/")[1] not in ("train","val"):
+            continue
+        path = dest/key
+        if not path.resolve().is_relative_to(dest.resolve()):
+            raise ValueError("无效样本路径")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src/key,path)
+        verified(path,digest)
+    (dest/"data.yaml").write_text(yaml.safe_dump(rel.spec(dest,manifest["classes"]),allow_unicode=True))
+
+
+def fit(row, root):
+    from ultralytics import YOLO
+    plan = row.plan
+    seed = Path("/seed/yolo11n.pt")
+    expected = SEED
+    if plan["parent"]:
+        prior = BuildRun.query.filter_by(project=row.project, org=row.org, id=plan["parent"]).one()
+        builds.available(row.project, prior.plan["data"]["id"])
+        seed, expected = builds.folder(prior.id)/"best.pt", prior.evidence["best"]
+    resume = bool(row.evidence.get("checkpoint"))
+    if resume:
+        seed, expected = root/"last.pt", row.evidence["checkpoint"]
+    model = YOLO(str(verified(seed,expected)))
+    update(row, seed=expected, **({} if resume else {"initial":expected}))
+
+    def saved(trainer):
+        db.session.refresh(row)
+        row.epoch = trainer.epoch+1
+        if row.epoch < plan["epochs"]:
+            shutil.copyfile(trainer.last,root/"next.pt")
+            (root/"next.pt").replace(root/"last.pt")
+            update(row, checkpoint=rel.sha(root/"last.pt"))
+        else:
+            db.session.commit()
+        if row.command == "cancel" or (row.command == "pause" and row.epoch < plan["epochs"]):
+            raise InterruptedError()
+        validate(row)
+
+    model.add_callback("on_model_save", saved)
+    args = dict(device="cpu", workers=0, plots=False, amp=False)
+    if resume:
+        model.train(resume=True, **args)
+    else:
+        model.train(data=str(root/"data/data.yaml"), imgsz=640, epochs=plan["epochs"], batch=2,
+                    project=str(root), name="fit", exist_ok=True, cache=False, save=True, nbs=2,
+                    optimizer=plan["optimizer"], lr0=plan["lr"], close_mosaic=0, seed=42, **args)
+    db.session.refresh(row)
+    if row.command == "cancel":
+        raise InterruptedError()
+    shutil.copyfile(model.trainer.best,root/"best.pt")
+    update(row, best=rel.sha(root/"best.pt"), checkpoint=None)
+    (root/"last.pt").unlink(missing_ok=True)
+    shutil.rmtree(root/"fit",ignore_errors=True)
+
+
+def publish(row, root):
+    from ultralytics import YOLO
+    row.state, row.command = "evaluating",""
+    update(row)
+    model = YOLO(str(verified(root/"best.pt",row.evidence["best"])))
+    onnx = Path(model.export(format="onnx", imgsz=640, dynamic=False, opset=13,
+                             simplify=False, device="cpu", batch=1))
+    metrics = evaluate(model, onnx, root/"data", row.plan)
+    validate(row, onnx.stat().st_size)
+    family_id = row.id
+    if row.plan["parent"]:
+        family_id = db.session.get(BuildRun,row.plan["parent"]).evidence["family"]
+    family = f"YOLO11n · 训练 #{family_id}"
+    if Release.query.filter_by(project=row.project,kind="model",family=family).first() and not row.plan["parent"]:
+        raise ValueError("模型系列名已被占用")
+    info = dict(classes=row.plan["data"]["classes"], build=row.id, task="detect",
+                snapshot=row.plan["data"]["id"], map50=metrics["map50"])
+    release = rel.publish_weight(row.project,row.author,onnx,family,None,info,row.plan["baseline"],commit=False)
+    update(row, **metrics, release=release.id, version=release.version, family=family_id)
+    onnx.unlink(missing_ok=True)
+
+
+def check_chip(report, evidence):
+    lines = report.splitlines()
+    if "chip: BM1684X" not in lines or not lines[0].startswith("bmodel version: "):
+        raise ValueError("芯片型号不符")
+    for kind in ("input", "output"):
+        tensors = [s for s in lines if s.startswith(kind + ": ")]
+        if len(tensors) != 1 or f", {evidence[kind]}, float32," not in tensors[0]:
+            raise ValueError("芯片模型张量与 ONNX 不一致")
+    return lines[0].split(": ",1)[1]
+
+
+def compile_chip(row, root):
+    row.state = "compiling"
+    update(row)
+    asset = db.session.get(Release, row.evidence["release"])
+    onnx = verified(rel.verify(asset),row.evidence["onnx"])
+    env = dict(os.environ, PYTHONPATH="/compiler:/compiler/tpu_mlir/python", OMP_NUM_THREADS="1")
+    with tempfile.TemporaryDirectory(dir=root) as work:
+        shutil.copyfile(onnx,Path(work)/"det.onnx")
+        for tool,args in (
+            ("model_transform",["--model_name","det","--model_def","det.onnx",
+                                "--input_shapes","[[1,3,640,640]]","--mlir","det.mlir"]),
+            ("model_deploy",["--mlir","det.mlir","--quantize","F16","--chip","bm1684x","--model","det.bmodel"]),
+        ):
+            # The wheel bundles an older libc. Use the sandbox's matching loader and libc.
+            script = ('import os,tpu_mlir,runpy;'
+                      'os.environ["LD_LIBRARY_PATH"]="/usr/lib/x86_64-linux-gnu:"+os.environ["LD_LIBRARY_PATH"];'
+                      f'runpy.run_module("tools.{tool}",run_name="__main__")')
+            subprocess.run(["/py310/bin/python3","-c",script,*args],cwd=work,env=env,timeout=600,check=True)
+        artifact = Path(work)/"det.bmodel"
+        if artifact.stat().st_size < 1024:
+            raise ValueError("编译文件无效")
+        lib = "/compiler/tpu_mlir/lib"
+        report = subprocess.run(
+            ["/compiler/tpu_mlir/bin/model_tool", "--info", "det.bmodel"],
+            env=dict(env, LD_LIBRARY_PATH=f"/usr/lib/x86_64-linux-gnu:{lib}:{lib}/capi:{lib}/third_party"),
+            cwd=work, timeout=30, check=True, text=True, stdout=subprocess.PIPE)
+        version = check_chip(report.stdout, row.evidence)
+        artifact.replace(root/"det.bmodel")
+    validate(row)
+    update(row, format=version, chip="BM1684X", precision="FP16", compiler="TPU-MLIR 1.31",
+           bmodel=rel.sha(root/"det.bmodel"), bytes=(root/"det.bmodel").stat().st_size)
+
+
+def process(row):
+    root = builds.folder(row.id)
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        validate(row)
+        if not row.evidence.get("release"):
+            stage(row,root/"data")
+            if not row.evidence.get("best"):
+                fit(row,root)
+            publish(row,root)
+        shutil.rmtree(root/"data", ignore_errors=True)
+        if row.plan["target"] == "BM1684X":
+            compile_chip(row,root)
+        row.state = "ready"
+    except InterruptedError:
+        row.state = "paused" if row.command=="pause" else "cancelled"
+        if row.state == "cancelled":
+            shutil.rmtree(root, ignore_errors=True)
+            row.evidence = {}
+    except Exception as exc:
+        traceback.print_exc()
+        db.session.rollback()
+        row.error = {"training":"训练失败，请核对数据版本和训练配置",
+                     "evaluating":"导出、评测或边缘解码校验失败",
+                     "compiling":"芯片构建失败，已保留 ONNX，可重试构建"}.get(row.state,"任务失败")
+        if isinstance(exc, Forbidden):
+            row.error = "项目或训练授权已失效"
+        elif type(exc) == builds.customer_limits.LimitError:
+            row.error = str(exc)
+        row.state = "compile_failed" if row.evidence.get("release") else "failed"
+    finally:
+        shutil.rmtree(root/"data", ignore_errors=True)
+    row.command = ""
+    db.session.commit()
+
+
+def consume():
+    BuildRun.query.filter(BuildRun.state.in_(ACTIVE)).update(
+        dict(state="failed", command="", error="工作进程中断，可从最近的有效断点重试"))
+    db.session.commit()
+    while True:
+        db.session.remove()
+        row = BuildRun.query.filter_by(state="queued").order_by(BuildRun.id).first()
+        if not row:
+            db.session.rollback()
+            time.sleep(2)
+            continue
+        claimed = BuildRun.query.filter_by(id=row.id,state="queued").update(dict(state="training"))
+        db.session.commit()
+        if claimed:
+            with tenant_scope.worker_scope(row.org):
+                process(row)
+
+
+if __name__ == "__main__":
+    import fcntl
+    from p01_wsgi import app
+    import cv2
+    cv2.setNumThreads(1)
+    if not app.config.get("EDGE_P4_PREVIEW") or app.config["SQLALCHEMY_DATABASE_URI"] != "sqlite:////state/db/console.sqlite3":
+        raise SystemExit("isolated preview required")
+    with app.app_context(), (Path(app.instance_path)/"worker.lock").open("a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        consume()

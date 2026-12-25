@@ -1,0 +1,152 @@
+"""V4 project detector runs. Clients select IDs, never file paths or commands."""
+import shutil
+
+from flask import current_app, jsonify, request
+from werkzeug.exceptions import Forbidden
+
+from extensions import db
+from models.project import Activity, BuildRun, Grant, Release
+from security import current_user, permission_required
+from services import account_preview, customer_limits, releases as rel, resource_hub
+
+
+def folder(run_id):
+    return rel.storage().parent / "p4" / str(run_id)
+
+
+def admit(org, actor, extra=0):
+    limits = customer_limits.entitlement(org, actor)
+    maximum = limits["GB"]
+    if maximum >= 0 and account_preview.usage(org)["StorageBytes"] + extra >= maximum * 10**9:
+        raise ValueError("存储空间不足，请清理文件或增加存储额度")
+
+
+def available(pid, aid):
+    asset = rel.require(pid, aid, "train", "data")
+    labels = asset.info["classes"]
+    if not 1 <= len(labels) <= 256 or len(set(labels)) != len(labels) or any(
+            not s or s.strip() != s or len(s.encode()) > 256 or any(c in s for c in "\r\n\0") for s in labels):
+        raise ValueError("类别须唯一且非空，最多支持 256 类")
+    return asset
+
+
+def version(asset):
+    return dict(id=asset.id, name=asset.family, version=asset.version, digest=asset.digest,
+                classes=asset.info["classes"], counts=asset.info["counts"])
+
+
+def plan_for(project, body):
+    if not isinstance(body, dict) or body.keys() - {
+        "dataset", "mode", "epochs", "optimizer", "lr", "confidence", "iou", "parent", "target"
+    }:
+        raise ValueError("训练参数不合法")
+    aid, parent = body.get("dataset"), body.get("parent")
+    if type(aid) != int or (parent is not None and type(parent) != int):
+        raise ValueError("请选择数据版本和有效的迭代起点")
+    data = available(project.id, aid)
+    baseline = None
+    if parent is not None:
+        prior = BuildRun.query.filter_by(project=project.id, org=project.org, id=parent).first()
+        if not prior or not prior.evidence.get("release"):
+            raise ValueError("迭代起点不可用")
+        previous = available(project.id, prior.plan["data"]["id"])
+        if previous.info["classes"] != data.info["classes"]:
+            raise ValueError("迭代须保持类别和顺序一致")
+        baseline = prior.evidence["release"]
+    mode = body.get("mode", "recommended")
+    target = body.get("target", "BM1684X")
+    if mode not in ("recommended", "custom", "expert") or target not in ("BM1684X", "ONNX"):
+        raise ValueError("请选择受支持的训练模式和目标")
+    epochs = 3 if mode == "recommended" else body.get("epochs")
+    if type(epochs) != int or not 1 <= epochs <= 20:
+        raise ValueError("训练轮数须为 1 至 20 的整数")
+    options = dict(optimizer="SGD", lr=0.01, confidence=0.25, iou=0.45)
+    if mode == "expert":
+        options.update({k: body[k] for k in options if k in body})
+    if options["optimizer"] not in ("SGD", "AdamW"):
+        raise ValueError("优化器不支持")
+    for key, upper in (("lr", .1), ("confidence", .99), ("iou", .99)):
+        v = options[key]
+        if type(v) not in (int, float) or not .00001 <= v <= upper:
+            raise ValueError("学习率或阈值超出范围")
+    return dict(data=version(data), parent=parent, baseline=baseline, mode=mode, epochs=epochs,
+                target=target, size=640, device="cpu", batch=2, **options)
+
+
+def view(row):
+    return {k: getattr(row, k) for k in ("id","state","command","plan","evidence","epoch","error")} | {
+        "created": row.created.isoformat() + "Z", "updated": row.updated.isoformat() + "Z"}
+
+
+def record(row, action):
+    db.session.add(Activity(project=row.project, author=current_user().id, action="训练构建 · " + action,
+                            info={"run": row.id}))
+    db.session.commit()
+    return jsonify(code=0, data=view(row))
+
+
+def attach_builds(bp, project_for):
+    def scope(pid, write=False):
+        resource_hub.enabled(write)
+        p = project_for(pid, write)
+        if not current_app.config.get("EDGE_P4_PREVIEW") or not p.org:
+            raise Forbidden("请在开放训练的客户项目中操作")
+        return p
+
+    @bp.get("/<int:pid>/builds")
+    @permission_required("ai:training:list")
+    def builds(pid):
+        p = scope(pid)
+        grants = db.session.query(Grant.asset).filter_by(target=pid)
+        datasets = Release.query.filter(Release.kind=="data",
+                                        (Release.project==pid) | Release.id.in_(grants)).all()
+        options = []
+        for a in datasets:
+            try:
+                options.append(version(available(pid, a.id)))
+            except (Forbidden, ValueError):
+                continue
+        runs = BuildRun.query.filter_by(project=pid, org=p.org).order_by(BuildRun.id.desc()).limit(100)
+        return jsonify(code=0, data=dict(datasets=options, runs=[view(r) for r in runs]))
+
+    @bp.post("/<int:pid>/builds")
+    @permission_required("ai:training:add")
+    def enqueue_build(pid):
+        p = scope(pid, True)
+        plan = plan_for(p, request.get_json(silent=True))
+        actor = current_user().id
+        admit(p.org, actor, 100_000_000)
+        row = BuildRun(project=pid, org=p.org, author=actor, plan=plan)
+        db.session.add(row)
+        db.session.flush()
+        return record(row, "提交")
+
+    @bp.post("/<int:pid>/builds/<int:rid>/control")
+    @permission_required("ai:training:edit")
+    def control_build(pid, rid):
+        p = scope(pid, True)
+        q = BuildRun.query.filter_by(org=p.org, project=pid, id=rid)
+        row = q.first()
+        if not row:
+            raise Forbidden("无任务权限")
+        body = request.get_json(silent=True)
+        action = body.get("action") if isinstance(body, dict) else None
+        state = row.state
+        if action == "cancel" and state in ("queued", "paused"):
+            change = dict(state="cancelled", evidence={})
+        elif state == "training" and not row.evidence.get("best") and (action == "cancel" or (
+                action == "pause" and row.epoch + 1 < row.plan["epochs"])):
+            change = dict(command=action)
+        elif (action == "resume" and state == "paused") or (
+                action == "retry" and state in ("failed", "compile_failed")):
+            available(pid, row.plan["data"]["id"])
+            admit(p.org, current_user().id, 50_000_000)
+            change = dict(state="queued", error="")
+        else:
+            raise ValueError("此状态不支持该操作")
+        if not q.filter_by(state=state, command="").update(change, synchronize_session=False):
+            raise ValueError("任务已变化，请刷新")
+        result = record(row, action)
+        if row.state == "cancelled":
+            shutil.rmtree(folder(row.id), ignore_errors=True)
+        return result

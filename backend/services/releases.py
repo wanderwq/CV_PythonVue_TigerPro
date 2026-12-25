@@ -319,7 +319,7 @@ def publish(project, author, kind, family, source, builder, parent=None, *, comm
         raise
 
 
-def publish_weight(project, uid, path, family, source, info, parent=None):
+def publish_weight(project, uid, path, family, source, info, parent=None, *, commit=True):
     def build(dest):
         if not path.is_file() or path.suffix.lower() not in (".pt", ".onnx"):
             raise ValueError("首版支持 PT 和 ONNX 单文件检测权重")
@@ -327,7 +327,7 @@ def publish_weight(project, uid, path, family, source, info, parent=None):
         shutil.copyfile(path, file)
         return sha(file), dict(info, filename=file.name)
 
-    return publish(project, uid, "model", family, source, build, parent)
+    return publish(project, uid, "model", family, source, build, parent, commit=commit)
 
 
 def job_inputs(job, check=True):

@@ -37,7 +37,7 @@ test('only permitted links and nonempty sections remain for restricted roles', (
 test('preserve absolute, relative, custom and duplicate server destinations exactly once', () => {
   const entries = links([...tree, tree[1], { name: '场景', path: '/ai/scenarios' }], true)
   assert.deepEqual(new Set(entries.map(m => m.path)),
-    new Set(['/index', '/ai/workshop', '/ai/scenarios', '/ai/projects', ...menuLinks(tree).map(m => m.path)]))
+    new Set(['/index', '/ai/workshop', '/ai/scenarios', '/ai/projects', '/ai/builds', ...menuLinks(tree).map(m => m.path)]))
   assert.equal(entries.length, new Set(entries.map(activeMenuKey)).size)
   assert.equal(entries.find(x => x.path === '/local/report').name, '自定义统计')
   assert.equal(entries.find(x => x.path === '/ai/scenarios').name, '场景')
@@ -49,7 +49,7 @@ test('training links share a permission and keep their tab active across deep li
   assert.deepEqual(entries.map(e => e.query.tab), ['dataset', 'annotate', 'guide', 'job'])
   assert.equal(activeMenuKey({ path: '/ai/training' }), activeMenuKey(entries[0]))
   assert.equal(activeMenuKey({ path: '/ai/training', query: { tab: 'job', jobId: 42 } }), activeMenuKey(entries[3]))
-  assert.equal(links([tree[1]], true).some(m => m.path === '/ai/training'), false)
+  assert.equal(links([tree[1]], true).some(m => ['/ai/training','/ai/builds'].includes(m.path)), false)
 })
 
 test('search accepts familiar names, category and lowercase acronyms', () => {

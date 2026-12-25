@@ -77,6 +77,7 @@ export function buildNavigation(routers, canListModels, canManageApps = true, ca
       canListResources && {path:'/ai/resources',name:'资源中心',icon:'Files'},
       submenu('data', '数据中心', 'Coin', [trains[1], trains[2]]),
       submenu('models', '模型中心', 'Box', [
+        train && {path:'/ai/builds',name:'模型训练与构建',icon:'TrendCharts'},
         take('/ai/model'), take('/ai/model/convert'), take('/ai/image', shortcuts[0]), trains[0], trains[3],
       ]),
       submenu('apps', '应用中心', 'Grid', [
