@@ -13,7 +13,7 @@ from pathlib import Path
 from flask import current_app, jsonify, request
 from werkzeug.exceptions import Forbidden
 from extensions import db
-from models.project import Project, Release, Grant, Activity, ImportReview, ResourceDelivery
+from models.project import AppPublication, Project, Release, Grant, Activity, ImportReview, ResourceDelivery
 from models.ai_model import AiModel
 from models.pipeline import AiPipeline, AiPipelineVersion
 from security import current_user, has_perm, permission_required
@@ -89,9 +89,20 @@ def app_catalog(pid, org):
             continue
         key = data["app"]
         models = data["models"]
-        manifest = json.dumps([key, row.version, "BM1684X", models], ensure_ascii=False, separators=(",", ":"))
+        fields = [key, row.version, "BM1684X", models]
+        extra = {}
+        if data.get("publication"):
+            from services.publications import checked, contract
+            pub = db.session.get(AppPublication, data["publication"])
+            try:
+                checked(pub)
+            except (OSError,ValueError,Forbidden):
+                continue
+            fields.append(pub.digest)
+            extra["Contract"] = contract(pub)
+        manifest = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
         apps[key, row.version] = dict(
-            ID=key, Version=row.version, Name=row.name, Models=models, Chip="BM1684X",
+            ID=key, Version=row.version, Name=row.name, Models=models, Chip="BM1684X", **extra,
             Policy=dict(Grant=row.id, Customer=org, Project=pid, Version=row.version,
                         Expires=int(row.expires.replace(tzinfo=timezone.utc).timestamp()),
                         Manifest=hashlib.sha256(manifest.encode()).hexdigest()))
@@ -113,6 +124,17 @@ def application(source):
     p = db.session.get(Project, pid) if type(pid) is int else None
     if not p or not p.org or p.org != app.work_org:
         raise Forbidden("应用和项目归属不一致")
+    if current_app.config.get("EDGE_P5_PREVIEW"):
+        from services.publications import checked
+        pub = AppPublication.query.filter_by(revision=v.id,project=pid,org=p.org).first()
+        m = checked(pub)
+        if rel.fingerprint(graph) != m["graphDigest"]:
+            raise ValueError("发布编排已变化")
+        indices = {node["id"]: i for i,node in enumerate(m["graph"]["nodes"])}
+        topology = dict(nodes=[dict(index=i,type=node["type"]) for i,node in enumerate(m["graph"]["nodes"])],
+                        edges=[[indices[a],indices[b]] for a,b in m["graph"]["edges"]])
+        return m["name"], v.version, dict(app="offer-"+m["app"], publication=pub.id, models=m["models"],
+                                         dependencies=m["dependencies"], graph=topology, graphDigest=m["graphDigest"])
     deps, models = [], set()
     for node in graph.get("nodes", []):
         if node.get("type") not in MODELS:
@@ -180,6 +202,8 @@ def sources():
             continue
         rows.append(dict(key=f"public:{m.id}", kind="model", label=f"公共 · {m.model_name} #{m.id}"))
     for v in AiPipelineVersion.query.order_by(AiPipelineVersion.id.desc()):
+        if current_app.config.get("EDGE_P5_PREVIEW") and not AppPublication.query.filter_by(revision=v.id).first():
+            continue
         a = v.pipeline
         if a and a.status == "0" and a.application and a.application.chip == "BM1684X":
             rows.append(dict(key=f"app:{v.id}", kind="app", label=f"{a.name} V{v.version} · #{a.id}"))

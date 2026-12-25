@@ -37,6 +37,7 @@ ACTIONS = {
     "batchEstimate": ("deliver", {"App", "Targets"}),
     "batch": ("deliver", {"App", "Targets"}),
     "estimate": ("deliver", {"Device", "App", "Offline"}),
+    "rollback": ("deliver", {"Device", "App"}),
     "deploy": ("deliver", {"Device", "App", "Offline"}),
     "uninstall": ("deliver", {"Device", "ID", "Offline"}),
     "camera": ("operate", {"Device", "Name"}),
@@ -93,6 +94,9 @@ def catalog(org, pid):
         apps.extend(app_catalog(pid, org))
     if not has_perm(current_user(), "ai:pipeline:query"):
         return apps
+    if current_app.config.get("EDGE_P5_PREVIEW"):
+        from services.publications import catalog as published
+        return apps + published(org, pid)
     from services.eva_catalog import MODELS
     pairs = (db.session.query(AiPipeline, AiPipelineVersion)
              .join(AiPipelineVersion, db.and_(AiPipeline.id == AiPipelineVersion.pipeline_id,
@@ -175,6 +179,12 @@ def validated(body, scope):
         if not item:
             raise Forbidden("应用版本不可用，请重新选择")
         data["App"] = {k: item[k] for k in ("ID", "Name", "Version", "Models", "Chip")}
+        if "Contract" in item:
+            data["App"]["Contract"] = item["Contract"]
+        if op == "rollback":
+            if "Contract" not in item:
+                raise ValueError("仅支持已发布应用回滚")
+            data.update(Action="deploy", Rollback=True)
         if "Policy" in item:
             data["App"]["Policy"] = item["Policy"]
         if "Targets" not in fields:
@@ -197,8 +207,12 @@ def validated(body, scope):
         if not isinstance(settings, dict) or not 1 <= len(settings) <= 16:
             raise ValueError("请至少选择一个应用")
         for v in settings.values():
-            if not isinstance(v, dict) or v.keys() != {"Confidence", "Interval"}:
+            if not isinstance(v, dict) or v.keys() not in ({"Confidence","Interval"},{"Confidence","Interval","Region"}):
                 raise ValueError("包含不可修改的应用参数")
+            if "Region" in v:
+                from services.publications import REGIONS
+                if v["Region"] not in REGIONS:
+                    raise ValueError("检测区域无效")
             integer(v["Confidence"], 1, 100)
             integer(v["Interval"], 0, 86400)
     return data
@@ -333,9 +347,10 @@ def attach_account(bp, project_for):
                 t = next((t for t in customer_state(scope)["Pending"] if t["ID"] == data["ID"]), None)
                 if not t or not has_perm(current_user(), "ai:edge:" + ACTIONS[t["Action"]][0]):
                     raise Forbidden("无权处理此离线订单或已完成")
-                if op != "confirm" and t.get("App") and t["App"].get("Policy"):
+                if op != "confirm" and t.get("App") and (t["App"].get("Policy") or t["App"].get("Contract")):
                     app = t["App"]
-                    if not any(a.get("Policy") == app["Policy"] and a["ID"] == app["ID"]
+                    if not any(a.get("Policy") == app.get("Policy") and a["ID"] == app["ID"]
+                               and a.get("Contract")==app.get("Contract") and a["Version"]==app["Version"]
                                for a in catalog(customer, pid)):
                         raise Forbidden("应用定向授权已失效，无法继续导入")
             if op in ("file", "receive", "estimate", "quote", "batchEstimate"):

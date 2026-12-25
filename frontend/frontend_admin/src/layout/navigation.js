@@ -56,6 +56,7 @@ export function buildNavigation(routers, canListModels, canManageApps = true, ca
     available.delete('/ai/vl/' + suffix)
   const train = take('/ai/training')
   if (available.has('/ai/pipeline')) {
+    if (canManageApps) available.set('/ai/publications', {path:'/ai/publications',name:'应用发布',icon:'Promotion'})
     if (canManageApps) available.set('/ai/applications', { path: '/ai/applications', name: '应用管理', icon: 'Grid' })
     available.set('/ai/pipeline', { ...available.get('/ai/pipeline'), name: '应用编排', alias: '视频分析流水线' })
   }
@@ -81,7 +82,7 @@ export function buildNavigation(routers, canListModels, canManageApps = true, ca
         take('/ai/model'), take('/ai/model/convert'), take('/ai/image', shortcuts[0]), trains[0], trains[3],
       ]),
       submenu('apps', '应用中心', 'Grid', [
-        take('/ai/applications'), take('/ai/pipeline'), take('/ai/pipeline/metrics'),
+        take('/ai/applications'), take('/ai/pipeline'), take('/ai/publications'), take('/ai/pipeline/metrics'),
       ]),
     ] },
     { name: '交付与运维', items: [

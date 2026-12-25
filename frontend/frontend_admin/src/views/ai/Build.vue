@@ -78,6 +78,8 @@
             <div><small>类别与解码</small><b>已校验</b></div>
           </div>
           <div class="actions">
+            <el-button v-if="r.evidence.bmodel && user.hasPerm('ai:pipeline:query')" link type="primary"
+              @click="router.push({name:'publications',query:{project:pid,model:r.evidence.release}})">创建应用</el-button>
             <el-button link type="primary" @click="inspect(r)">查看详情</el-button>
             <el-button v-if="canAdd && parents.some(p=>p.id===r.id)" link type="primary" @click="parent=r.id">设为迭代起点</el-button>
             <template v-if="canEdit && !r.command">

@@ -25,6 +25,7 @@ from services.edge_preview import attach_edge
 from services.account_preview import attach_account
 from services.resource_hub import attach_resources
 from services.builds import attach_builds
+from services.publications import attach_publications
 from services.training import normalize_train_hyperparams, test_predict
 
 project_bp = Blueprint("projects", __name__, url_prefix="/api/ai/projects")
@@ -60,6 +61,7 @@ attach_edge(project_bp, project_for)
 attach_account(project_bp, project_for)
 attach_resources(project_bp, project_for)
 attach_builds(project_bp, project_for)
+attach_publications(project_bp, project_for)
 
 
 def audit(pid, action, aid=None, **info):

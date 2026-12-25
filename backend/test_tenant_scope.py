@@ -658,3 +658,79 @@ def test_p4_chip_matches_onnx():
     for bad in [info.replace("BM1684X","BM1684"),info.replace(", 5,",", 6,"),info*2+"\ninput: xyz",info.replace("float32","int8")]:
         with pytest.raises(ValueError):
             check_chip(bad,evidence)
+
+
+def test_p5_publish_freeze_delivery_and_tamper(tenants, tmp_path, monkeypatch):
+    from services import publications as pub, account_preview as account
+    from models.project import BuildRun, AppPublication
+    client, a, b, admin = resource_setup(tenants)
+    client.application.config.update(EDGE_P5_PREVIEW=True,EDGE_P4_PREVIEW=True)
+    with client.application.app_context():
+        member=Role.query.filter_by(role_key="member").one()
+        member.menus.append(Menu(menu_name="EVA",perms="ai:pipeline:*"))
+        run = BuildRun(org=10,project=10,author=10,state="ready",plan={"data":{"classes":["灯"]}})
+        db.session.add(run)
+        db.session.flush()
+        root = pub.builds.folder(run.id)
+        root.mkdir(parents=True)
+        chip = root/"det.bmodel"
+        chip.write_bytes(b"test chip")
+        path = tmp_path/"a.onnx"
+        path.write_bytes(b"test")
+        asset = pub.rel.publish_weight(10,10,path,"灯",None,{"classes":["灯"],"build":run.id})
+        rid = asset.id
+        run.evidence = dict(release=rid,version=1,onnx=asset.digest,chip="BM1684X",bmodel=pub.rel.sha(chip),
+                            precision="FP16",decoder="yolo11-xywh",input=[1,3,640,640],output=[1,5,8400],compiler="fixture")
+        db.session.commit()
+    url = "/api/ai/projects/10/publications"
+    assert client.get(url,headers=b).status_code==403
+    projects = client.get("/api/ai/projects/publication-projects",headers=a).json["data"]
+    assert [p["id"] for p in projects]==[10]
+    v = client.post(url+"/indicator",headers=a,json=dict(name="指示灯",model=rid)).json["data"]
+    prefix = url+f"/{v}"
+    grant = dict(source=f"app:{v}",customer=20,target=20,rights=["deploy"],days=1)
+    send = "/api/ai/projects/resources/send"
+    assert client.post(send,headers=admin,json=grant).status_code==400
+    check = lambda fields:client.post(prefix+"/check",headers=a,json=dict(fields=fields))
+    assert check({}).status_code==400
+    fields=pub.defaults()
+    fields["Interval"]["Min"]=50
+    assert check(fields).status_code==400
+    fields=pub.defaults()
+    check_data=check(fields).json["data"]
+    assert not check_data["issues"]
+    nodes = check_data["manifest"]["graph"]["nodes"]
+    assert next(n for n in nodes if n["type"]=="detect.yolo")["config"]["releaseId"] == rid
+    assert nodes[0]["config"]=={"camera":"task"}
+    payload=dict(fields=fields,digest=check_data["digest"])
+    fields["Confidence"]["Default"]=70
+    assert client.post(prefix+"/publish",headers=a,json=payload).status_code==400
+    fields["Confidence"]["Default"]=50
+    assert client.post(prefix+"/publish",headers=b,json=payload).status_code==403
+    assert client.post(prefix+"/publish",headers=a,json=payload).status_code==200
+    assert client.post(prefix+"/publish",headers=a,json=payload).status_code==400
+    assert client.post(send,headers=admin,json=grant).status_code==200
+    monkeypatch.setattr(account,"call",lambda _: {"History":[]})
+    def apps(org,headers):
+        res=client.get(f"/api/ai/projects/accounts/{org}/{org}",headers=headers)
+        return [app for app in res.json["data"]["Apps"] if app.get("Contract")]
+    own=apps(10,a)[0]
+    assert own["Contract"]["Digest"]==payload["digest"]
+    assert apps(20,b)[0]["Policy"]["Customer"]==20
+    received = client.get("/api/ai/projects/resources",headers=b).json["data"]["deliveries"][0]
+    assert "graph" not in received
+    with client.application.app_context():
+        from types import SimpleNamespace
+        graph=pub.indicator(10,rid)
+        for idx in (1,2):
+            graph["nodes"].append(dict(id=f"push{idx}",type="sink.webhook",config=dict(url="https://example.invalid")))
+            graph["edges"].append(["event",f"push{idx}"])
+        v2=SimpleNamespace(pipeline=SimpleNamespace(status="0",application=SimpleNamespace(chip="BM1684X")),
+                           version=2,dag=lambda:graph)
+        m,issues=pub.inspect_version(db.session.get(Project,10),v2,pub.defaults())
+        assert not m and len(issues)==2 and all("SE7" in i for i in issues)
+    with client.application.app_context():
+        assert AppPublication.query.count()==1 and account.EdgeRequest.query.count()==0
+    chip.write_bytes(b"changed")
+    assert check(fields).json["data"]["issues"]
+    assert not apps(10,a) and not apps(20,b)

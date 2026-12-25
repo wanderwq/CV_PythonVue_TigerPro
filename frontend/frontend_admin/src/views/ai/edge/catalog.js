@@ -9,7 +9,7 @@ export const fields = [
   ['Devices','设备数量','台','Monitor'], ['Streams','应用授权','路','Grid'], ['Models','模型授权','个','Box']
 ]
 export const labels = {
-  batch:'批量下发',issue:'生成套餐授权码', activate:'激活授权',terminal:'获取设备注册码',bind:'激活设备',group:'调整分组',
+  rollback:'回滚应用',batch:'批量下发',issue:'生成套餐授权码', activate:'激活授权',terminal:'获取设备注册码',bind:'激活设备',group:'调整分组',
   unbind:'解绑设备',deploy:'下发应用',uninstall:'卸载应用',camera:'添加模拟摄像头',task:'保存任务',
   start:'启动任务',stop:'停止任务',deleteTask:'删除任务',receive:'导入离线包',confirm:'确认离线回执'
 }

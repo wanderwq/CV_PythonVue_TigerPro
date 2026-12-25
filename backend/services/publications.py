@@ -1,0 +1,278 @@
+"""Freeze an EVA revision with its verified SE7 build and task field contract."""
+import json
+
+from flask import current_app, jsonify, request
+from werkzeug.exceptions import Forbidden
+
+from extensions import db
+from models.pipeline import AiApplicationInfo, AiPipeline, AiPipelineVersion
+from models.project import Activity, AppPublication, BuildRun, Project
+from security import current_user, permission_required, has_perm
+from services import builds, releases as rel, resource_hub
+from services.account_preview import model_identity
+from services.pipeline_schema import validate_dag
+
+SUPPORTED = {"source.rtsp", "detect.yolo", "logic.alert", "logic.classes",
+             "track.bytetrack", "sink.db", "sink.overlay"}
+REGIONS = ["full","left","right","top","bottom"]
+RUNTIME = "se7-yolo11-v1"
+
+
+def defaults(confidence=50):
+    return dict(Confidence=dict(Default=confidence, Min=1, Max=100, Editable=True),
+                Interval=dict(Default=30, Min=0, Max=86400, Editable=True),
+                Region=dict(Default="full", Options=REGIONS, Editable=True))
+
+
+def validate_fields(fields):
+    if not isinstance(fields, dict) or fields.keys() != defaults().keys():
+        raise ValueError("仅允许配置置信度、告警间隔和检测区域")
+    for key, rule in fields.items():
+        if not isinstance(rule, dict) or rule.keys() != defaults()[key].keys() or type(rule["Editable"]) != bool:
+            raise ValueError("参数结构无效")
+        if key == "Region":
+            options = rule["Options"]
+            if (not isinstance(options, list) or any(v not in REGIONS for v in options)
+                    or len(set(options)) != len(options) or rule["Default"] not in options):
+                raise ValueError("检测区域的默认值须在可选范围内")
+        else:
+            spec = defaults()[key]
+            if (any(type(rule[k]) != int for k in ("Min","Max","Default")) or
+                    not spec["Min"] <= rule["Min"] <= rule["Default"] <= rule["Max"] <= spec["Max"]):
+                raise ValueError("默认值必须在许可的整数范围内")
+
+
+def dependency(pid, org, rid):
+    if type(rid) != int:
+        raise ValueError("未绑定项目模型版本")
+    asset = rel.require(pid, rid, kind="model")
+    if asset.project != pid:
+        raise ValueError("共享权重缺少本项目芯片构建")
+    run = BuildRun.query.filter_by(id=asset.info.get("build"), org=org, project=pid, state="ready").first()
+    if not run or not run.evidence.get("bmodel"):
+        raise ValueError("请先完成 BM1684X FP16 构建")
+    e = run.evidence
+    if (e["release"] != rid or e["onnx"] != asset.digest or e["chip"] != "BM1684X"
+            or e["precision"] != "FP16" or e["decoder"] != "yolo11-xywh"
+            or asset.info["classes"] != run.plan["data"]["classes"]):
+        raise ValueError("模型版本、标签或芯片证据不一致")
+    rel.verify(asset)
+    path = builds.folder(run.id)/"det.bmodel"
+    if path.is_symlink() or not path.is_file() or rel.sha(path) != e["bmodel"]:
+        raise ValueError("芯片构建文件缺失或已改变")
+    return dict(id=rid, model=model_identity(asset), version=asset.version, digest=asset.digest,
+                build=run.id, bmodel=e["bmodel"], precision=e["precision"], decoder=e["decoder"],
+                labels=asset.info["classes"], input=e["input"], output=e["output"], compiler=e["compiler"])
+
+
+def indicator(pid, rid):
+    nodes = []
+    for i,(name,kind,config) in enumerate([
+        ("camera","source.rtsp",{"cameraId":1}), ("lamp","detect.yolo",{"releaseId":rid,"conf":.5,"sampleFps":5}),
+        ("event","logic.alert",{"persist":True,"ruleIds":[]}), ("overlay","sink.overlay",{}),
+        ("record","sink.db",{})]):
+        nodes.append(dict(id=name,type=kind,config=config,position=dict(x=40+min(i,3)*365,y=50 if i==3 else 200)))
+    return dict(projectId=pid,nodes=nodes,edges=[["camera","lamp"],["lamp","event"],
+                                                ["event","overlay"],["event","record"]])
+
+
+def inspect_version(p, v, fields):
+    app, graph = v.pipeline, v.dag()
+    issues, deps, nodes = [], {}, []
+    if app.status != "0" or v.version < 1:
+        issues.append("请先启用应用并保存 EVA 版本")
+    if not app.application or app.application.chip != "BM1684X":
+        issues.append("应用目标芯片须为 BM1684X")
+    try:
+        norm = validate_dag(graph, phase=3)
+    except (TypeError, KeyError, ValueError) as exc:
+        return None, ["编排校验失败 · "+str(exc)]
+    for key in norm["order"]:
+        n = norm["nodes"][key]
+        kind, cfg = n["type"], n["config"]
+        # Keep the executable subset separate from the redacted commercial topology.
+        config_keys = {
+            "detect.yolo": ("releaseId","nms","sampleFps"),
+            "logic.alert": ("persist","region","classes"),
+            "logic.classes": ("classes","labels"),
+            "track.bytetrack": ("maxAge",),
+        }
+        config = {k:cfg[k] for k in config_keys.get(kind,()) if k in cfg}
+        if kind == "source.rtsp":
+            config["camera"] = "task"
+        if kind == "detect.yolo":
+            config.update(confidenceField="Confidence", regionField="Region")
+        if kind == "logic.alert":
+            config["intervalField"] = "Interval"
+        nodes.append(dict(id=key,type=kind,config=config))
+        if kind not in SUPPORTED:
+            issues.append(f"{key} · {kind} 暂无 SE7 运行实现")
+        elif kind == "detect.yolo":
+            if cfg.get("tiled"):
+                issues.append(f"{key} · 边缘端暂不支持图像切分")
+            try:
+                dep = dependency(p.id, p.org, cfg.get("releaseId"))
+                deps[dep["id"]] = dep
+            except (ValueError, OSError, Forbidden) as exc:
+                issues.append(f"{key} · "+(str(exc) if isinstance(exc, ValueError) else "模型不可访问或授权无效"))
+        elif kind == "logic.alert" and cfg.get("ruleIds"):
+            issues.append(f"{key} · 不能在盒子上引用云端告警规则")
+        if not norm["outAdj"][key] and not kind.startswith("sink."):
+            issues.append(f"{key} · 分支缺少输出节点")
+    if not deps:
+        issues.append("至少需要一个已校验的 YOLO11 检测模型")
+    validate_fields(fields)
+    if issues:
+        return None, issues
+    return dict(schema=1, app=f"p5-{app.id}", name=app.name, version=v.version, project=p.id, org=p.org,
+                revision=v.id, chip="BM1684X", runtime=RUNTIME, camera="task", fields=fields,
+                parameters=dict(Confidence=dict(type="integer",unit="%",description="保留达到此置信度的检测结果"),
+                                Interval=dict(type="integer",unit="s",description="同一任务的最短告警间隔"),
+                                Region=dict(type="enum",description="在所选画面区域检测目标")),
+                graphDigest=rel.fingerprint(graph), graph=dict(nodes=nodes,edges=[list(e) for e in norm["edges"]]),
+                dependencies=list(deps.values()), models=sorted({d["model"] for d in deps.values()})), []
+
+
+def checked(pub):
+    if not pub or rel.fingerprint(pub.manifest) != pub.digest:
+        raise ValueError("发布清单不可用")
+    m = pub.manifest
+    for d in m["dependencies"]:
+        if dependency(pub.project,pub.org,d["id"]) != d:
+            raise ValueError("发布依赖已变化")
+    return m
+
+
+def contract(pub):
+    return dict(Digest=pub.digest, Runtime=pub.manifest["runtime"], **pub.manifest["fields"])
+
+
+def catalog(org, pid):
+    apps = []
+    for pub in AppPublication.query.filter_by(project=pid, org=org).order_by(AppPublication.id):
+        app = db.session.get(AiPipeline, pub.pipeline)
+        v = db.session.get(AiPipelineVersion, pub.revision)
+        if (not app or app.work_org != org or app.status != "0" or not v
+                or rel.fingerprint(v.dag()) != pub.manifest["graphDigest"]):
+            continue
+        try:
+            m = checked(pub)
+        except (ValueError,OSError,Forbidden):
+            continue
+        apps.append(dict(ID=m["app"], Name=m["name"], Version=pub.version, Models=m["models"],
+                         Chip=m["chip"], Contract=contract(pub), Sample=False))
+    return apps
+
+
+def attach_publications(bp, project_for):
+    def scope(pid, write=False):
+        resource_hub.enabled(write)
+        p = project_for(pid, write)
+        if not current_app.config.get("EDGE_P5_PREVIEW") or not p.org or not has_perm(current_user(),"ai:pipeline:query"):
+            raise Forbidden("请选择可访问的客户项目")
+        return p
+
+    def revision(p, vid):
+        v = db.session.get(AiPipelineVersion,vid) if type(vid)==int else None
+        if not v or not v.pipeline or v.pipeline.work_org != p.org or v.dag().get("projectId") != p.id:
+            raise Forbidden("应用版本不属于当前项目")
+        return v
+
+    @bp.get("/publication-projects")
+    @permission_required("ai:pipeline:query")
+    def publication_projects():
+        if not current_app.config.get("EDGE_P5_PREVIEW"):
+            raise Forbidden("应用发布功能未启用")
+        resource_hub.enabled()
+        user = current_user()
+        items = []
+        for p in Project.query.filter(Project.org.isnot(None)).order_by(Project.id):
+            try:
+                project_for(p.id)
+            except Forbidden:
+                continue
+            items.append(dict(id=p.id,org=p.org,name=p.name,manage=user.is_admin or user.id==p.owner))
+        return resource_hub.ok(items)
+
+    @bp.get("/<int:pid>/publications")
+    @permission_required("ai:pipeline:query")
+    def publications(pid):
+        p = scope(pid)
+        rows, models = [], []
+        for run in BuildRun.query.filter_by(org=p.org,project=pid,state="ready").order_by(BuildRun.id.desc()):
+            if run.evidence.get("bmodel"):
+                e = run.evidence
+                models.append(dict(id=e["release"],build=run.id,version=e["version"],labels=run.plan["data"]["classes"]))
+        for v in (AiPipelineVersion.query.join(AiPipeline).filter(AiPipeline.work_org==p.org)
+                  .order_by(AiPipelineVersion.id.desc())):
+            dag = v.dag()
+            if dag.get("projectId") != pid:
+                continue
+            pub = AppPublication.query.filter_by(revision=v.id,project=pid,org=p.org).first()
+            conf = next((n.get("config",{}).get("conf",.5) for n in dag.get("nodes",[])
+                         if n.get("type")=="detect.yolo"),.5)
+            rows.append(dict(id=v.id, app=v.pipeline_id,name=pub.manifest["name"] if pub else v.pipeline.name,
+                             version=v.version, active=v.pipeline.status=="0",
+                             digest=pub.digest if pub else None,
+                             fields=pub.manifest["fields"] if pub else defaults(max(1,round(conf*100)))))
+        return resource_hub.ok(dict(versions=rows,models=models))
+
+    @bp.post("/<int:pid>/publications/indicator")
+    @permission_required("ai:pipeline:edit")
+    def create_indicator(pid):
+        p = scope(pid,True)
+        body = request.get_json(silent=True)
+        if not isinstance(body,dict):
+            raise ValueError("请提供应用信息")
+        name = resource_hub.text(body.get("name"),80)
+        rid = body.get("model")
+        dependency(pid,p.org,rid)
+        graph = indicator(pid,rid)
+        validate_dag(graph,phase=3)
+        app = AiPipeline(name=name,current_version=1,work_org=p.org,create_by=current_user().id)
+        app.application = AiApplicationInfo(chip="BM1684X",template_id="indicator")
+        v = AiPipelineVersion(version=1,dag_json=json.dumps(graph,ensure_ascii=False),remark="指示灯巡检")
+        app.versions.append(v)
+        db.session.add(app)
+        db.session.commit()
+        return resource_hub.ok(v.id)
+
+    @bp.post("/<int:pid>/publications/<int:vid>/check")
+    @permission_required("ai:pipeline:query")
+    def preflight(pid, vid):
+        p = scope(pid)
+        v = revision(p,vid)
+        body = request.get_json(silent=True)
+        pub = AppPublication.query.filter_by(revision=vid).first()
+        if pub:
+            try:
+                m = checked(pub)
+                if not v.pipeline or v.pipeline.status!="0" or rel.fingerprint(v.dag())!=m["graphDigest"]:
+                    raise ValueError("应用停用或编排已变化")
+                issues = []
+            except (ValueError,OSError,Forbidden):
+                m, issues = pub.manifest, ["已发布版本停用或依赖校验失败，暂停新下发"]
+        else:
+            m, issues = inspect_version(p,v,body.get("fields") if isinstance(body,dict) else None)
+        return resource_hub.ok(dict(issues=issues,manifest=m,digest=rel.fingerprint(m) if m else None))
+
+    @bp.post("/<int:pid>/publications/<int:vid>/publish")
+    @permission_required("ai:pipeline:edit")
+    def publish_application(pid, vid):
+        p = scope(pid,True)
+        v = revision(p,vid)
+        body = request.get_json(silent=True)
+        if not isinstance(body,dict) or body.keys()!={"fields","digest"}:
+            raise ValueError("请先预检应用")
+        m, issues = inspect_version(p,v,body["fields"])
+        if issues or rel.fingerprint(m)!=body["digest"]:
+            raise ValueError("预检未通过或清单已变化，请重新预检")
+        if AppPublication.query.filter_by(revision=vid).first():
+            raise ValueError("此版本已发布，请保存新版本后再发布")
+        pub = AppPublication(org=p.org,project=pid,pipeline=v.pipeline_id,revision=vid,version=v.version,
+                             manifest=m,digest=body["digest"],author=current_user().id)
+        db.session.add(pub)
+        db.session.add(Activity(project=pid,author=pub.author,action="发布应用",
+                                info=dict(app=pub.pipeline,version=v.version,digest=pub.digest)))
+        db.session.commit()
+        return resource_hub.ok(pub.id)

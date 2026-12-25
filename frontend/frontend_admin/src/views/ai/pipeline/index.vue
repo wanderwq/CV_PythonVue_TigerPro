@@ -6,7 +6,7 @@
       <span class="revision" :class="{ dirty }">{{
         dirty ? '未保存版本' : editId && !history.length ? '待配置' : 'v' + (history.find((h) => h.id === oldId)?.version || 1)
       }}</span>
-      <span v-if="targetChip" class="revision">{{ targetChip }}{{ targetChip !== 'NVIDIA GPU' ? ' · 仅配置' : '' }}</span>
+      <span v-if="targetChip" class="revision">{{ targetChip }}{{ targetChip === 'BM1684X' ? ' · 边缘预览' : targetChip !== 'NVIDIA GPU' ? ' · 仅配置' : '' }}</span>
       <button title="查看和切换配置版本" @click="openList">
         <el-icon><Clock /></el-icon>
       </button>
@@ -488,6 +488,8 @@
       <button @click="$router.push('/ai/pipeline/metrics')">流水线指标</button>
       <div class="spacer"></div>
       <button v-if="projectId && history.length && !imageSource && (!targetChip || targetChip === 'NVIDIA GPU')" @click="goDeploy">项目部署</button>
+      <button v-if="projectId && editId && history.length" :disabled="dirty"
+        @click="router.push({name:'publications',query:{project:projectId,version:oldId}})">发布预检</button>
       <button @click="onValidate">校验</button>
       <el-button v-permission="'ai:pipeline:edit'" type="primary" @click="testTemplate">测试应用</el-button>
       <el-button type="primary" plain v-permission="'ai:pipeline:edit'" :loading="busy" @click="onSave"

@@ -351,6 +351,8 @@ def create_application():
     except ValueError as exc:
         return jsonify(code=400, message=str(exc)), 400
     app = AiPipeline(name=name.strip(), current_version=0, create_by=_uid())
+    if project_id and current_app.config.get("EDGE_P5_PREVIEW"):
+        app.work_org = project_for(project_id).org
     app.application = AiApplicationInfo(chip=chip, template_id=tid, cover=cover, has_cover=bool(cover))
     app.versions.append(AiPipelineVersion(version=0, dag_json=json.dumps(dag, ensure_ascii=False), remark="待配置"))
     db.session.add(app)
@@ -505,6 +507,9 @@ def create_pipeline():
         current_version=1,
         create_by=_uid(),
     )
+    if dag.get("projectId") and current_app.config.get("EDGE_P5_PREVIEW"):
+        from routes.projects import project_for
+        pl.work_org = project_for(dag["projectId"]).org
     if data.get("copyFrom"):
         if type(data["copyFrom"]) is not int:
             return jsonify(code=400, message="来源应用无效"), 400

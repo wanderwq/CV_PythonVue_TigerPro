@@ -45,6 +45,7 @@ const routes = [
           meta: { title, vl: true },
         })),
       { path: 'ai/defect', name: 'aiDefect', component: () => import('../views/ai/defect/index.vue'), meta: { title: '缺陷诊断' } },
+      { path: 'ai/publications', name: 'publications', component: () => import('../views/ai/pipeline/Publications.vue'), meta: { title: '应用发布' } },
       { path: 'ai/applications', name: 'aiApplications', component: () => import('../views/ai/pipeline/Applications.vue'), meta: { title: '应用管理' } },
       { path: 'ai/pipeline', name: 'aiPipeline', component: () => import('../views/ai/pipeline/index.vue'), meta: { title: '应用编排' } },
       { path: 'ai/pipeline/metrics', name: 'aiPipelineMetrics', component: () => import('../views/ai/pipeline/metrics.vue'), meta: { title: '流水线指标' } },
@@ -145,7 +146,7 @@ router.beforeEach(async (to) => {
     aiBuilds:'ai:training:list', resources:'ai:resource:list', edgeDeploy:'ai:edge:list', edgeTasks:'ai:edge:list', edgeDevices:'ai:edge:list', edgeLicenses:'ai:edge:list',
     aiProjects:'ai:training:list', aiTraining:'ai:training:list',
     aiModel:'ai:model:list', aiModelConvert:'ai:model:list',
-    aiPipeline:'ai:pipeline:list', aiPipelineMetrics:'ai:pipeline:query',
+    publications:'ai:pipeline:query', aiPipeline:'ai:pipeline:list', aiPipelineMetrics:'ai:pipeline:query',
     camera:'camera:list', cameraWall:'camera:list', aiAlert:'ai:alert:list',
   }[to.name]
   if (permission && !store.hasPerm(permission)) return '/index'

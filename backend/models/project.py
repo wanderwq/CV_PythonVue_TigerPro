@@ -123,3 +123,19 @@ class BuildRun(db.Model):
     error = db.Column(db.String(200), default="")
     created = db.Column(db.DateTime, default=datetime.utcnow)
     updated = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class AppPublication(db.Model):
+    """An immutable delivery manifest, distinct from an editable EVA draft."""
+    __tablename__ = "p5_publication"
+    id = db.Column(db.Integer, primary_key=True)
+    org = db.Column(db.Integer, nullable=False)
+    project = db.Column(db.Integer, nullable=False, index=True)
+    pipeline = db.Column(db.Integer, nullable=False)
+    revision = db.Column(db.Integer, nullable=False, unique=True)
+    version = db.Column(db.Integer, nullable=False)
+    manifest = db.Column(db.JSON, nullable=False)
+    digest = db.Column(db.String(64), nullable=False)
+    author = db.Column(db.Integer, nullable=False)
+    created = db.Column(db.DateTime, default=datetime.utcnow)
+    __table_args__ = (db.UniqueConstraint("pipeline", "version"),)

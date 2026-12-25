@@ -19,6 +19,7 @@ const links = (items, permission = false) => navigationEntries(buildNavigation(i
 
 test('application management follows the editor menu and stays independently searchable', () => {
   const entries = links([{ path: '/ai/pipeline', name: '视频分析流水线' }])
+  assert.equal(searchNavigation(entries, '应用发布')[0].path, '/ai/publications')
   assert.equal(searchNavigation(entries, '应用管理')[0].path, '/ai/applications')
   assert.equal(searchNavigation(entries, '应用编排')[0].path, '/ai/pipeline')
   assert.equal(links(tree).some(e => e.path === '/ai/applications'), false)

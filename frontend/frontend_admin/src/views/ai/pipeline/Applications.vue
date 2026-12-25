@@ -16,7 +16,8 @@
         </div>
       </div>
       <div class="actions">
-        <el-button :icon="DataLine" @click="router.push('/ai/pipeline/metrics')">运行指标</el-button>
+        <el-button @click="router.push({name:'publications',query:{project:route.query.project}})">应用发布</el-button>
+        <el-button :icon="DataLine"  @click="router.push('/ai/pipeline/metrics')">运行指标</el-button>
         <el-button v-if="edit" @click="smart.open()">智能创建</el-button>
         <el-button v-if="edit" type="primary" :icon="Plus" @click="creator.open()">创建应用</el-button>
       </div>

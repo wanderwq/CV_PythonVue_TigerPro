@@ -139,6 +139,8 @@
               <el-table-column label="运行 / 授权路数" min-width="145"><template #default="{row}">{{ occupied(row.ID) }} / {{row.Streams}}</template></el-table-column>
               <el-table-column v-if="mode==='deploy' && can('deliver')" label="操作" min-width="164"><template #default="{row}">
                 <el-button link type="primary" :disabled="!valid" @click="editDeploy(row)">增配或升级</el-button>
+                <el-button v-if="box.Previous?.[row.ID]" link type="warning" :disabled="!valid||occupied(row.ID)>0"
+                  @click="open('rollback',{Device:box.ID,App:{ID:row.ID,Version:box.Previous[row.ID].Version,Streams:row.Streams}})">回滚到 V{{box.Previous[row.ID].Version}}</el-button>
                 <el-button link type="danger" @click="open('uninstall',{ID:row.ID})">卸载</el-button>
               </template></el-table-column>
             </el-table>
@@ -149,7 +151,9 @@
             <el-table :data="tasks" empty-text="暂未创建任务">
               <el-table-column label="任务 / 摄像头" min-width="145"><template #default="{row}">{{row.Name}}<small>{{box.Cameras[row.Camera]}}</small></template></el-table-column>
               <el-table-column label="应用 · 置信度 · 告警间隔" min-width="240"><template #default="{row}">
-                <div v-for="(s,k) in row.Settings" :key="k">{{ box.Apps[k]?.Name || '应用已卸载' }} · {{s.Confidence}}% · {{s.Interval}} 秒</div>
+                <div v-for="(s,k) in row.Settings" :key="k">{{ box.Apps[k]?.Name || '应用已卸载' }} · {{s.Confidence}}% · {{s.Interval}} 秒 {{regions[s.Region]}}
+                  <el-tag v-if="row.Issues?.[k]" type="warning">{{row.Issues[k]}}，请编辑确认</el-tag>
+                </div>
               </template></el-table-column>
               <el-table-column label="模拟状态" width="105"><template #default="{row}"><el-tag :type="row.Running?'success':'info'">{{row.Running?'运行中':'已停止'}}</el-tag></template></el-table-column>
               <el-table-column v-if="can('operate')" label="操作" min-width="148"><template #default="{row}">
@@ -210,8 +214,9 @@
               <el-option v-for="a in options" :key="key(a)" :value="key(a)" :label="(a.Sample?'[示例] ':a.Policy?'[定向] ':'')+a.Name+' · V'+a.Version" />
             </el-select>
           </el-form-item>
-          <p>可选示例应用或当前项目已绑定模型的 BM1684X 应用。测试只验证授权和依赖，不传输权重。</p>
+          <p>可选择已发布的 BM1684X 应用或示例。模拟安装校验授权与依赖，不传输权重。</p>
           <template v-if="selected">
+            <p v-if="selected.Contract">运行时 {{selected.Contract.Runtime}} · 清单 {{selected.Contract.Digest.slice(0,12)}}</p>
             <p>包含模型 · {{selected.Models.join('、')}}</p>
             <el-form-item :label="'本次分配路数（当前 '+minimum+' 路）'">
               <el-input-number v-model="form.App.Streams" :min="minimum||1" :max="16" :precision="0"/>
@@ -225,11 +230,18 @@
           <div v-for="a in apps" :key="a.ID" class="params">
             <el-checkbox :model-value="!!form.Settings[a.ID]" @change="flag=>toggle(a.ID,flag)">{{a.Name}} · V{{a.Version}}</el-checkbox>
             <div v-if="form.Settings[a.ID]" class="tools">
-              <label>置信度 % <el-input-number v-model="form.Settings[a.ID].Confidence" :min="1" :max="100" :precision="0" size="small"/></label>
-              <label>告警间隔（秒）<el-input-number v-model="form.Settings[a.ID].Interval" :min="0" :max="86400" :precision="0" size="small"/></label>
+              <label>置信度 % <el-input-number v-model="form.Settings[a.ID].Confidence" :min="a.Contract?.Confidence.Min??1" :max="a.Contract?.Confidence.Max??100" :disabled="a.Contract?.Confidence.Editable===false"  :precision="0" size="small"/></label>
+              <label>告警间隔（秒）<el-input-number v-model="form.Settings[a.ID].Interval" :min="a.Contract?.Interval.Min??0" :max="a.Contract?.Interval.Max??86400" :disabled="a.Contract?.Interval.Editable===false"  :precision="0" size="small"/></label>
+              <label v-if="a.Contract">检测区域
+                <el-select v-model="form.Settings[a.ID].Region" :disabled="!a.Contract.Region.Editable" style="width:115px">
+                  <el-option v-for="option in a.Contract.Region.Options" :key="option" :value="option" :label="regions[option]"/>
+                </el-select>
+              </label>
+              <small v-if="box.Tasks[form.ID]?.Issues?.[a.ID]">{{box.Tasks[form.ID].Issues[a.ID]}}，已填入新版默认值，请确认后保存。</small>
             </div>
           </div>
         </template>
+        <p v-if="action==='rollback'">恢复「{{box.Apps[form.App.ID].Name}}」至 V{{form.App.Version}}，同时恢复升级前各任务的参数。保留 {{form.App.Streams}} 路，重新核算模型授权。</p>
         <el-checkbox v-if="'Offline' in form" v-model="form.Offline">离线交付，使用文件和回执</el-checkbox>
         <el-form-item v-if="'File' in form || (action==='bind' && form.Offline)" :label="action==='bind'?'注册码文件':action==='confirm'?'回执文件':'离线包'">
           <input type="file" accept=".json" @change="readFile"/>
@@ -347,14 +359,20 @@ function open(Action,data={}){
   if(['deploy','uninstall','camera','task','start','stop','deleteTask'].includes(Action))base.Device=box.value.ID
   if(['confirm','receive'].includes(Action))base.File=''
   form.value={...base,...data}
+  if(Action==='deploy' && route.query.app){
+    const target=options.value.find(a=>a.ID===route.query.app && a.Version===Number(route.query.version))
+    if(target){chosen.value=key(target);choose()}
+  }
 }
 function editTask(t){
   const settings=JSON.parse(JSON.stringify(t?.Settings||{}))
   for(const id in settings)if(!box.value.Apps[id])delete settings[id]
   open('task',{ID:t?.ID||'',Name:t?.Name||'',Camera:t?.Camera||Object.keys(box.value.Cameras)[0],Settings:settings})
 }
+const regions={full:'全画面',left:'左半区',right:'右半区',top:'上半区',bottom:'下半区'}
 function toggle(id,flag){
-  if(flag)form.value.Settings[id]={Confidence:60,Interval:30}
+  const p=box.value.Apps[id]?.Contract
+  if(flag)form.value.Settings[id]=p?{Confidence:p.Confidence.Default,Interval:p.Interval.Default,Region:p.Region.Default}:{Confidence:60,Interval:30}
   else delete form.value.Settings[id]
 }
 function editDeploy(a){
