@@ -134,7 +134,8 @@ def payload(job):
         app = data["App"]
         digest = app["Contract"]["Digest"]
         pub = AppPublication.query.filter_by(digest=digest).first()
-        manifest = publications.checked(pub)
+        manifest = (publications.native_checked(app) if app["Contract"]["Runtime"] == "se7-native-v1"
+                    else publications.checked(pub))
         files = {}
         size = 0
         for dep in manifest["dependencies"]:
@@ -222,6 +223,10 @@ def submit(scope, body):
         raise ValueError("请先等待上一次操作完成或上传离线回执")
     state = account.call(dict(scope, Action="state"))
     data, extra = prepare(body, scope, state, device, rid)
+    if data.get("App", {}).get("Contract", {}).get("Runtime") == "se7-native-v1" and not (
+            node.status.get("version", "").startswith("7.") or
+            (registration and registration.info.get("version", "").startswith("7."))):
+        raise ValueError("请先安装支持内置应用的 8791 融合版")
     if data["Action"] in ("upgrade","restore") and tuple(map(int,extra["version"].split(".")))<(6,4,0):
         box=next((b for b in state["Boxes"] if b["ID"]==device),None)
         if box and any(a.get("Contract",{}).get("Advanced") or "polygon" in a.get("Contract",{}).get("Region",{}).get("Options",[]) for a in box["Apps"].values()):

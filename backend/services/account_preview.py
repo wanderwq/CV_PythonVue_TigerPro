@@ -95,8 +95,8 @@ def catalog(org, pid):
     if not has_perm(current_user(), "ai:pipeline:query"):
         return apps
     if current_app.config.get("EDGE_P5_PREVIEW"):
-        from services.publications import catalog as published
-        return apps + published(org, pid)
+        from services.publications import catalog as published, native_catalog
+        return apps + published(org, pid) + (list(native_catalog()) if current_app.config.get("EDGE_P6_PREVIEW") else [])
     from services.eva_catalog import MODELS
     pairs = (db.session.query(AiPipeline, AiPipelineVersion)
              .join(AiPipelineVersion, db.and_(AiPipeline.id == AiPipelineVersion.pipeline_id,

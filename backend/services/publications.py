@@ -343,3 +343,46 @@ def attach_publications(bp, project_for):
                                 info=dict(app=pub.pipeline,version=v.version,digest=pub.digest)))
         db.session.commit()
         return resource_hub.ok(pub.id)
+
+
+# Model identity belongs to the logical product, independently of version,
+# endpoint, number of component files and application ID.
+_TEXT = ("sam3_text_detect_672_fp16.bmodel", 715370496, "ada33b7b3649455e32618ef7ea5801403844cc19a2ef26e6d033d2f07b14c2cd")
+NATIVE = {
+    "sam3": ("SAM3 开放词汇检测", "sam3-detect", [
+        ("sam3_head_detect_672_fp16.bmodel", 89665536, "76ea0f256e0439d42b4ef07ac4099eea4c0ced514b2d6ba5c7fa86686a965d0d"),
+        ("sam3_vision_detect_672_fp16.bmodel", 928776192, "d674ca58afa0bfe3a67431d01212596307d37ca474a4b05606820201b7e6c8d2"), _TEXT]),
+    "sam3_seg": ("SAM3 实例分割", "sam3-segment", [
+        ("sam3_head_672_fp16.bmodel", 77750272, "1dc29a5f3080339ec15c2601ec8b82f4f7ce38afcb0985bd43320cc263a064dd"),
+        ("sam3_vision_672_fp16.bmodel", 940720128, "60c1cd99037666c1e41a9e248a856e77ad19dc3271e5df5e16e5f88d00037156"), _TEXT]),
+    "yolov5": ("YOLOv5s 高速检测", "yolov5s", [
+        ("yolov5s_v6.1_3output_fp16_1b.bmodel", 14911280, "a06cea0ee830f4b4641b44a218aa24b5dc9ef4406a9ad0be3b818ddde13842c0")]),
+    "vlm": ("视觉复核 · Qwen3-VL-4B", "Qwen3-VL-4B-Instruct", []),
+}
+
+
+def native_manifest(engine):
+    name, identity, parts = NATIVE[engine]
+    fields = defaults()
+    fields["Region"].update(Editable=False, Options=["full"])
+    return dict(app="p5-native-" + engine.replace("_", "-"), name=name, version=1,
+                chip="BM1684X", engine=engine, runtime="se7-native-v1", fields=fields,
+                dependencies=[], models=["native-" + identity],
+                components=[dict(name=k, size=n, sha256=h) for k, n, h in parts])
+
+
+def native_catalog():
+    for key in NATIVE:
+        m = native_manifest(key)
+        yield dict(ID=m["app"], Name=m["name"], Version=m["version"], Models=m["models"],
+                   Chip=m["chip"], Sample=False, Contract=dict(Digest=rel.fingerprint(m),
+                                                              Runtime=m["runtime"], **m["fields"]))
+
+
+def native_checked(app):
+    for key in NATIVE:
+        m = native_manifest(key)
+        if (m["app"] == app["ID"] and m["version"] == app["Version"]
+                and rel.fingerprint(m) == app["Contract"]["Digest"]):
+            return m
+    raise ValueError("内置应用清单已变更，请重新预检")

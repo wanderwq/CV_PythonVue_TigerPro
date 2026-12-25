@@ -754,3 +754,16 @@ def test_v46_scheduler_and_fields():
     fields["Advanced"]["Mode"]["Max"]=5
     with pytest.raises(ValueError):
         pub.validate_fields(fields)
+
+
+def test_native_manifest_logical_identity():
+    from services.publications import native_catalog, native_checked
+    import pytest
+    apps = list(native_catalog())
+    entries = [native_checked(a) for a in apps]
+    assert len(set(a["Models"][0] for a in apps)) == 4
+    assert [len(e["components"]) for e in entries] == [3, 3, 1, 0]
+    assert entries[0]["components"][-1] == entries[1]["components"][-1]
+    apps[0]["Contract"]["Digest"] = "0" * 64
+    with pytest.raises(ValueError):
+        native_checked(apps[0])

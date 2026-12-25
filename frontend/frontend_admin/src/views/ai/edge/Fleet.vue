@@ -150,7 +150,7 @@
         <template v-if="form.op==='deploy'">
           <el-form-item label="发布版本">
             <el-select v-model="release" placeholder="从应用发布中选择已构建版本">
-              <el-option v-for="a in choices" :key="key(a)" :value="key(a)" :label="a.Name+' · v'+a.Version"/>
+              <el-option v-for="a in choices" :key="key(a)" :value="key(a)" :label="(a.Contract.Runtime==='se7-native-v1'?'内置 · ':'')+a.Name+' · v'+a.Version"/>
             </el-select>
           </el-form-item>
           <el-form-item label="筛选设备">
