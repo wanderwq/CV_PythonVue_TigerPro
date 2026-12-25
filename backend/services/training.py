@@ -1876,7 +1876,11 @@ def run_training_worker(app, job_id):
             _log(f"数据增强: enhanced={bool(hp.get('enhancedAug'))} {aug_kwargs}")
         _log(f"data.yaml: {ds.yaml_path}")
 
+        from services.training_meter import TrainingMeter
+        meter = TrainingMeter(job)
+
         def _check_stop(trainer, where=""):
+            meter.tick()
             if not is_cancelled(job_id, upload_root):
                 # 同步读库状态（cancelling）
                 try:
@@ -1896,6 +1900,7 @@ def run_training_worker(app, job_id):
             _check_stop(trainer, "batch")
 
         def on_train_start(trainer):
+            meter.start(trainer.device, max(1, getattr(trainer, "world_size", 1) or 1))
             if resume_epoch and (not trainer.resume or trainer.start_epoch != resume_epoch
                                  or Path(trainer.save_dir).resolve() != (runs_root / run_name).resolve()):
                 raise RuntimeError("续训起始轮次或输出目录异常，已阻止训练")
@@ -1924,6 +1929,7 @@ def run_training_worker(app, job_id):
                 from services.kyeeai_training import fit
 
                 def check():
+                    meter.tick()
                     if is_cancelled(job_id, upload_root):
                         raise InterruptedError("用户取消训练")
 
@@ -1937,7 +1943,8 @@ def run_training_worker(app, job_id):
                     db.session.commit()
 
                 dest = upload_root / "training" / "weights" / str(job_id) / "best.onnx"
-                fit(parent_weight, yaml_abs.parent, run, dest, hp, check, progress, _log)
+                fit(parent_weight, yaml_abs.parent, run, dest, hp, check, progress, _log, on_start=meter.start)
+                meter.tick(final=True)
                 check()
                 model_versions.record_output(job, dest)
                 job.output_weight_path = dest.relative_to(upload_root).as_posix()
@@ -2006,6 +2013,7 @@ def run_training_worker(app, job_id):
                 **aug_kwargs,
             )
 
+            meter.tick(final=True)
             job = TrainingJob.query.get(job_id)
             if job is None:
                 return
@@ -2045,6 +2053,7 @@ def run_training_worker(app, job_id):
                     job.error_message = str(e)
                     _log(f"训练异常：{e}")
         finally:
+            meter.tick(final=True)
             db.session.commit()
             clear_cancel(job_id, upload_root)
             j = TrainingJob.query.get(job_id)

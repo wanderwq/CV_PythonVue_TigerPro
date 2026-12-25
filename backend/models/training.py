@@ -170,3 +170,15 @@ class RevisionDecision(db.Model):
     actor = db.Column(db.Integer, nullable=False)
     reason = db.Column(db.String(300), nullable=False)
     created = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+
+class TrainingUsage(db.Model):
+    """One attempt per worker start. Job deletion must not refund consumed time."""
+    __tablename__ = "v4_training_usage"
+    id = db.Column(db.Integer, primary_key=True)
+    org = db.Column(db.Integer, nullable=False, index=True)
+    job = db.Column(db.Integer, nullable=False)
+    cards = db.Column(db.Integer, nullable=False)
+    milliseconds = db.Column(db.BigInteger, nullable=False, default=0)
+    started = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    closed = db.Column(db.Boolean, nullable=False, default=False)

@@ -34,6 +34,8 @@ ACTIONS = {
     "bind": ("manage", {"Code", "Group", "Offline"}),
     "group": ("manage", {"Device", "Group"}),
     "unbind": ("manage", {"Device", "Offline"}),
+    "batchEstimate": ("deliver", {"App", "Targets"}),
+    "batch": ("deliver", {"App", "Targets"}),
     "estimate": ("deliver", {"Device", "App", "Offline"}),
     "deploy": ("deliver", {"Device", "App", "Offline"}),
     "uninstall": ("deliver", {"Device", "ID", "Offline"}),
@@ -155,7 +157,8 @@ def validated(body, scope):
             integer(n, -1)
     if "App" in fields:
         x = data["App"]
-        if not isinstance(x, dict) or x.keys() != {"ID", "Version", "Streams"}:
+        keys = {"ID", "Version"} if "Targets" in fields else {"ID", "Version", "Streams"}
+        if not isinstance(x, dict) or x.keys() != keys:
             raise ValueError("应用参数无效")
         version = integer(x["Version"], 1)
         item = next((a for a in catalog(scope["Org"], scope["Project"])
@@ -163,7 +166,21 @@ def validated(body, scope):
         if not item:
             raise Forbidden("应用版本不可用，请重新选择")
         data["App"] = {k: item[k] for k in ("ID", "Name", "Version", "Models", "Chip")}
-        data["App"]["Streams"] = integer(x["Streams"], 1, 16)
+        if "Targets" not in fields:
+            data["App"]["Streams"] = integer(x["Streams"], 1, 16)
+        else:
+            targets = data["Targets"]
+            if not isinstance(targets, list) or not 1 <= len(targets) <= 16:
+                raise ValueError("请选择 1 至 16 台模拟设备")
+            seen = set()
+            for target in targets:
+                if not isinstance(target, dict) or target.keys() != {"Device", "Streams"}:
+                    raise ValueError("设备信息无效")
+                device = target["Device"]
+                if not isinstance(device, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", device) or device in seen:
+                    raise ValueError("设备编号无效或重复")
+                seen.add(device)
+                integer(target["Streams"], 1, 16)
     if op == "task":
         settings = data["Settings"]
         if not isinstance(settings, dict) or not 1 <= len(settings) <= 16:
@@ -180,15 +197,17 @@ def usage(org):
     """Account totals only. Global, shared or unassigned source files are never billed."""
     base = Path(current_app.config["UPLOAD_FOLDER"]).resolve()
     seen = set()
-    size = 0
-    roots = [base / "datasets" / str(i) for i, in db.session.query(TrainingDataset.id).filter_by(work_org=org)]
+    breakdown = {"Datasets": 0, "Weights": 0, "Runs": 0, "Models": 0}
+    roots = [("Datasets", base / "datasets" / str(i))
+             for i, in db.session.query(TrainingDataset.id).filter_by(work_org=org)]
     for path, in db.session.query(AiModel.file_path).filter_by(work_org=org, public_base=False):
         if path and not Path(path).is_absolute() and ".." not in Path(path).parts:
-            roots.append(base / path)
+            roots.append(("Models", base / path))
     jobs = TrainingJob.query.filter_by(work_org=org).all()
     for job in jobs:
-        roots.append(base / "training" / "weights" / str(job.id))
-    for root in roots:
+        roots.append(("Weights", base / "training" / "weights" / str(job.id)))
+        roots.append(("Runs", base / "training" / "runs" / str(job.id)))
+    for kind, root in roots:
         if not root.is_relative_to(base) or root == base or root.is_symlink() or root.resolve() != root:
             continue
         for f in ([root] if root.is_file() else root.rglob("*")):
@@ -201,9 +220,17 @@ def usage(org):
             identity = (meta.st_dev, meta.st_ino)
             if identity not in seen:
                 seen.add(identity)
-                size += meta.st_size
-    return dict(GB=size / 10**9, Trained=sum(j.status == "done" for j in jobs),
-                Hours=0 if not jobs else None)
+                if not (kind == "Datasets" and f == root / ".project"):
+                    breakdown[kind] += meta.st_size
+    size = sum(breakdown.values())
+    from services.training_meter import total_ms, MS_PER_HOUR
+    from models.training import TrainingUsage
+    attempts = TrainingUsage.query.filter_by(org=org).order_by(TrainingUsage.id.desc()).limit(30).all()
+    records = [dict(Job=r.job, Cards=r.cards, Seconds=r.milliseconds / 1000, Closed=r.closed,
+                    Start=r.started.isoformat() + "Z") for r in attempts]
+    return dict(GB=size / 10**9, StorageBytes=size, StorageBreakdown=breakdown,
+                Trained=sum(j.status == "done" for j in jobs),
+                Hours=total_ms(db.session, org) / MS_PER_HOUR, UsageRecords=records)
 
 
 def call(data):
@@ -256,6 +283,8 @@ def attach_account(bp, project_for):
         except (OSError, Conflict):
             return jsonify(code=503, message="V4 测试授权服务未连接"), 503
         data.update(usage(customer), Apps=catalog(customer, pid))
+        if not current_user().is_admin:
+            data.pop("UsageRecords", None)
         return jsonify(code=0, data=data)
 
     @bp.post("/accounts/<int:customer>/<int:pid>")
@@ -275,7 +304,7 @@ def attach_account(bp, project_for):
                 t = next((t for t in customer_state(scope)["Pending"] if t["ID"] == data["ID"]), None)
                 if not t or not has_perm(current_user(), "ai:edge:" + ACTIONS[t["Action"]][0]):
                     raise Forbidden("无权处理此离线订单或已完成")
-            if op in ("file", "receive", "estimate", "quote"):
+            if op in ("file", "receive", "estimate", "quote", "batchEstimate"):
                 return jsonify(code=0, data=call(data))
             # Persist the intent before dispatch. Codes and signed files are never logged.
             fingerprint = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()

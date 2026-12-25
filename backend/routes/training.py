@@ -52,7 +52,7 @@ from services.dataset_annotation import (
 from services.dataset_quality import analyze_dataset_quality
 from services.annotation_reviews import ReviewConflict, attach_reviews, save_belt_rule, save_review
 from services.dataset_convert import get_convert_types, run_convert
-from services import admin_jobs, model_versions
+from services import admin_jobs, model_versions, customer_limits
 from models.training import ModelRevision
 import security
 
@@ -326,7 +326,25 @@ def upload_dataset_files(did):
     if not files:
         return jsonify(code=400, message="未接收到文件"), 400
 
+    try:
+        with customer_limits.staging(ds.work_org, raw_dir) as staged:
+            saved, zip_extracted = _save_dataset_files(files, ds, staged, staged != raw_dir)
+            with customer_limits.publish(ds.work_org, raw_dir, staged):
+                if saved:
+                    ds.status = "draft"
+                    db.session.commit()
+    except customer_limits.LimitError as exc:
+        return jsonify(code=400, message=str(exc)), 400
+    except (OSError, NotImplementedError, zipfile.BadZipFile):
+        return jsonify(code=400, message="上传失败，请检查文件格式、目录和剩余空间"), 400
+    detected = detect_dataset_format(raw_dir)
+    return jsonify(code=0, message=f"已上传 {saved} 个文件" + (f"，解压 {zip_extracted} 个" if zip_extracted else ""),
+                    data={"saved": saved, "zipExtracted": zip_extracted, "detectedFormat": detected})
+
+
+def _save_dataset_files(files, ds, raw_dir, guarded):
     saved, zip_extracted = 0, 0
+    expanded = 0
     for f in files:
         if not f or not f.filename:
             continue
@@ -338,9 +356,13 @@ def upload_dataset_files(did):
             f.save(str(zip_path))
             saved += 1
             try:
+                if guarded:
+                    expanded += customer_limits.check_zip(zip_path)
+                    if expanded > (current_app.config.get("MAX_CONTENT_LENGTH") or 4 * 1024**3):
+                        raise customer_limits.LimitError("压缩包展开后超过单次上传限制")
                 zip_extracted += extract_zip_dataset(zip_path, raw_dir)
             except zipfile.BadZipFile:
-                return jsonify(code=400, message=f"无效的 zip 文件: {fname}"), 400
+                raise customer_limits.LimitError(f"无效的 zip 文件: {fname}")
             continue
 
         if ext not in _IMG_EXT:
@@ -362,12 +384,7 @@ def upload_dataset_files(did):
         f.save(str(target))
         saved += 1
 
-    if saved:
-        ds.status = "draft"
-        db.session.commit()
-    detected = detect_dataset_format(raw_dir)
-    return jsonify(code=0, message=f"已上传 {saved} 个文件" + (f"，解压 {zip_extracted} 个" if zip_extracted else ""),
-                    data={"saved": saved, "zipExtracted": zip_extracted, "detectedFormat": detected})
+    return saved, zip_extracted
 
 
 @training_bp.post("/datasets/<int:did>/build")
@@ -1119,6 +1136,10 @@ def create_job():
 @permission_required("ai:training:edit")
 def resume_job(jid):
     job = TrainingJob.query.filter_by(id=jid).with_for_update().first_or_404()
+    try:
+        customer_limits.check_training(job)
+    except customer_limits.LimitError as exc:
+        return jsonify(code=409, message=str(exc)), 409
     if job.status not in ("cancelled", "failed"):
         return jsonify(code=400, message="仅已取消或失败的任务可续训"), 400
     active = admin_jobs.state(job.worker_job_id) if job.worker_job_id else None
@@ -1158,6 +1179,10 @@ def resume_job(jid):
 @permission_required("ai:training:edit")
 def start_job(jid):
     job = TrainingJob.query.filter_by(id=jid).with_for_update().first_or_404()
+    try:
+        customer_limits.check_training(job)
+    except customer_limits.LimitError as exc:
+        return jsonify(code=409, message=str(exc)), 409
     active = admin_jobs.state(job.worker_job_id) if job.worker_job_id else None
     if active and active["status"] in ("queued", "running"):
         return jsonify(code=400, message="任务已在队列或正在训练中"), 400

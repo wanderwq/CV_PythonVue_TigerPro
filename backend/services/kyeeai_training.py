@@ -219,7 +219,7 @@ def device_for(name):
     return torch.device(name)
 
 
-def fit(base, folder, run, dest, hp, check, progress, log, *, loss_fn=loss):
+def fit(base, folder, run, dest, hp, check, progress, log, *, loss_fn=loss, on_start=None):
     names, channels = hp["classes"], hp["channelMap"]
     device = device_for(hp["device"])
     train, val = samples(folder, "train"), samples(folder, "val")
@@ -245,6 +245,8 @@ def fit(base, folder, run, dest, hp, check, progress, log, *, loss_fn=loss):
         optimizer.load_state_dict(state["optimizer"])
         schedule.load_state_dict(state["schedule"])
         best, best_epoch, best_weights = state["best"], state["best_epoch"], state["best_weights"]
+    if on_start:
+        on_start(device)
     for epoch in range(completed + 1, hp["epochs"] + 1):
         rng = random.Random(124 + epoch)
         order = rng.sample(train, len(train))

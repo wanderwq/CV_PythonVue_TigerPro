@@ -342,3 +342,123 @@ def test_v4_model_identity(tenants):
         separate = asset(1005, 20, "同名", 1, 2, job=2)
         assert len({model_identity(v) for v in (base, upgrade, copy, repeat)}) == 1
         assert model_identity(separate) != model_identity(base)
+
+
+def test_v4_upload_quota_and_training(tenants, monkeypatch):
+    import zipfile
+    from services import account_preview as account, customer_limits
+    client, a, b, *_ = tenants
+    client.application.config["EDGE_V4_PREVIEW"] = True
+    state = dict(Now=1, Until=0, Limits=dict(GB=1, Hours=1))
+    monkeypatch.setattr(account, "call", lambda op: state if op["Org"] == 10 else None)
+    monkeypatch.setattr(customer_limits, "GB", 1000)
+    prefix = "/api/ai/training/datasets"
+    did = client.post(prefix, headers=a, json={"name": "quota"}).json["data"]["id"]
+    folder = Path(client.application.config["UPLOAD_FOLDER"]) / "datasets" / str(did) / "raw"
+
+    def upload(blob, name="a.jpg", headers=a):
+        return client.post(f"{prefix}/{did}/upload", headers=headers, data={"file": (BytesIO(blob), name)})
+
+    assert upload(b"bad").status_code == 400
+    assert upload(b"bad", headers=b).status_code == 404
+    assert not (folder / "a.jpg").exists()
+    state["Until"] = 2
+    state["Limits"]["GB"] = 0
+    assert upload(b"x").status_code == 400
+    state["Limits"]["GB"] = 1
+    assert upload(b"a" * 900).status_code == 200
+    assert upload(b"b" * 1000).status_code == 200
+    assert upload(b"c" * 1001).status_code == 400
+    assert (folder / "a.jpg").read_bytes() == b"b" * 1000
+    assert upload(b"c" * 200).status_code == 200
+    z = BytesIO()
+    with zipfile.ZipFile(z, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("images/b.jpg", b"c" * 750)
+    assert upload(z.getvalue(), "archive.zip").status_code == 400
+    assert not (folder / "archive.zip").exists()
+    assert not (folder / "images/b.jpg").exists()
+    state["Limits"]["GB"] = -1
+    assert upload(z.getvalue(), "archive.zip").status_code == 200
+    with client.application.app_context():
+        db.session.get(TrainingJob, 10).owner_ref = "user:10"
+        db.session.commit()
+        usage = account.usage(10)
+        assert usage["StorageBytes"] == 950 + len(z.getvalue())
+        assert usage["StorageBreakdown"]["Datasets"] == usage["StorageBytes"]
+        assert account.usage(20)["StorageBytes"] == 0
+    state["Until"] = 1
+    for action in ("start", "resume"):
+        assert client.post(f"/api/ai/training/jobs/10/{action}", headers=a).status_code == 409
+
+
+def test_v4_meter_records_actual_cards_and_keeps_history(tenants, monkeypatch):
+    from services import training_meter as tm, customer_limits, account_preview
+    client = tenants[0]
+    client.application.config["EDGE_V4_PREVIEW"] = True
+    limits = {"Hours": 3}
+    clock = [0]
+    monkeypatch.setattr(customer_limits, "entitlement", lambda org, actor: limits)
+    monkeypatch.setattr(tm.time, "monotonic_ns", lambda: clock[0])
+    hour = 3600 * 10**9
+    with client.application.app_context():
+        job = db.session.get(TrainingJob, 10)
+        job.owner_ref = "user:10"
+        db.session.commit()
+        meter = tm.TrainingMeter(job)
+        clock[0] += hour
+        meter.start("cpu")
+        meter.tick(final=True)
+        assert tm.total_ms(db.session, 10) == 0
+        meter.start("cuda:0", cards=2)
+        clock[0] += hour
+        meter.tick()
+        meter.tick(final=True)
+        meter.tick(final=True)
+        assert account_preview.usage(10)["Hours"] == 2
+        resume = tm.TrainingMeter(job)
+        clock[0] += hour
+        resume.start("cuda:1")
+        clock[0] += hour
+        with pytest.raises(RuntimeError):
+            resume.tick()
+        resume.tick(final=True)
+        with pytest.raises(customer_limits.LimitError):
+            tm.TrainingMeter(job).start("cuda")
+        db.session.delete(job)
+        db.session.commit()
+        assert account_preview.usage(10)["Hours"] == 3
+        assert account_preview.usage(20)["Hours"] == 0
+
+
+def test_v4_batch_input_and_audit(tenants, monkeypatch):
+    from services import account_preview as v4
+    client, a, b, *_ = tenants
+    client.application.config.update(EDGE_V4_PREVIEW=True, EDGE_PREVIEW_WRITES=True)
+    with client.application.app_context():
+        role = Role.query.filter_by(role_key="member").one()
+        for p in ("list", "deliver"):
+            role.menus.append(Menu(menu_name=p, perms="ai:edge:" + p))
+        db.session.commit()
+    calls = []
+
+    def exchange(op):
+        calls.append(op)
+        return {"Count": 1}
+
+    monkeypatch.setattr(v4, "call", exchange)
+    url = "/api/ai/projects/accounts/10/10"
+    target = dict(Device="x"*43, Streams=3)
+    payload = dict(Action="batchEstimate", App={"ID": "sample-B", "Version": 1},
+                   Request="a"*32, Revision=0, Targets=[target])
+    assert client.post(url, json=payload, headers=b).status_code == 403
+    for invalid in ([], [target, target], [dict(target, Streams=True)], [dict(target, Streams=17)]):
+        assert client.post(url, json=dict(payload, Targets=invalid), headers=a).status_code == 400
+    assert client.post(url, json=dict(payload, App=dict(payload["App"], Models=[])), headers=a).status_code == 400
+    assert calls == []
+    assert client.post(url, json=payload, headers=a).status_code == 200
+    assert calls[-1]["App"]["Models"] == ["吸烟", "跌倒"]
+    with client.application.app_context():
+        assert v4.EdgeRequest.query.count() == 0
+    assert client.post(url, json=dict(payload, Action="batch"), headers=a).status_code == 200
+    with client.application.app_context():
+        assert v4.EdgeRequest.query.one().status == "accepted"

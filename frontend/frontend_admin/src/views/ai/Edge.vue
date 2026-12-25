@@ -48,7 +48,7 @@
         </div>
         <section class="panel">
           <h2>账户明细</h2>
-          <p>云端训练和编排不扣应用、模型授权。模型跨设备和版本去重。存储仅统计本账户数据集、权重和已登记文件，GPU 训练执行暂未开放。</p>
+          <p>云端训练和编排不扣应用、模型授权。模型跨设备和版本去重。数据集上传按实际保存大小核对额度。卡时只统计启用计量后的训练，本测试环境未开放 GPU 执行。</p>
           <el-tabs>
             <el-tab-pane v-if="platform" label="套餐授权码">
               <el-table :data="state.Codes" empty-text="尚未生成套餐授权码">
@@ -59,6 +59,25 @@
               </el-table>
             </el-tab-pane>
             <el-tab-pane label="账户流水"><History :events="state.History.filter(v=>!v.Project)"/></el-tab-pane>
+            <el-tab-pane label="存储明细">
+              <p>统计客户持有的文件。公共模型引用不计入，上传压缩包与实际保存的解压文件分别统计。</p>
+              <el-table :data="storage">
+                <el-table-column label="文件类型" prop="name"/>
+                <el-table-column label="占用空间"><template #default="{row}">{{number(row.bytes/1e9)}} GB</template></el-table-column>
+                <el-table-column label="字节数"><template #default="{row}">{{row.bytes.toLocaleString()}}</template></el-table-column>
+              </el-table>
+            </el-tab-pane>
+            <el-tab-pane v-if="state.UsageRecords" label="训练卡时">
+              <p>最近 30 次 GPU 训练记录，按实际训练用时乘以卡数累计。排队和 CPU 训练不计卡时。</p>
+              <el-table :data="state.UsageRecords" empty-text="暂无 GPU 训练记录">
+                <el-table-column label="开始时间" min-width="176"><template #default="{row}">{{new Date(row.Start).toLocaleString('zh-CN')}}</template></el-table-column>
+                <el-table-column label="任务编号" prop="Job"/>
+                <el-table-column label="卡数" prop="Cards"/>
+                <el-table-column label="运行秒数" prop="Seconds"/>
+                <el-table-column label="卡时"><template #default="{row}">{{number(row.Cards*row.Seconds/3600)}}</template></el-table-column>
+                <el-table-column label="状态"><template #default="{row}">{{row.Closed?'已结算':'未结算'}}</template></el-table-column>
+              </el-table>
+            </el-tab-pane>
             <el-tab-pane v-if="platform" label="模型引用">
               <el-table :data="Object.entries(state.Refs||{})" empty-text="暂无下发模型">
                 <el-table-column label="模型" prop="0"/><el-table-column label="应用引用次数" prop="1"/>
@@ -103,9 +122,10 @@
                 </el-select>
               </div>
               <el-button v-if="!box" @click="router.push(link(steps[1]))">前往设备激活</el-button>
-              <template v-else-if="mode==='deploy'">
+              <div v-else-if="mode==='deploy'" class="tools">
+                <el-button v-if="can('deliver')" :disabled="!valid||busy" @click="open('batch')">批量下发</el-button>
                 <el-button v-if="can('deliver')" type="primary" :disabled="!valid" @click="open('deploy')">下发应用</el-button>
-              </template>
+              </div>
               <div class="tools" v-else-if="can('operate')">
                 <el-button @click="open('camera')">添加模拟摄像头</el-button>
                 <el-button type="primary" @click="editTask()" :disabled="!apps.length||!Object.keys(box.Cameras).length">创建任务</el-button>
@@ -155,7 +175,9 @@
         <section class="panel"><h2>项目操作记录</h2><History :events="state.History.filter(v=>v.Project===project.id)"/></section>
       </template>
     </template>
-    <el-dialog :model-value="!!form" :title="title" width="min(560px,94vw)" :close-on-click-modal="false" :show-close="!busy" @close="close">
+    <BatchDelivery v-if="action==='batch'&&state&&project" :state="state" :preview="estimate" :busy="busy"
+                   :context="customer.name+' · '+project.name" @close="close" @back="estimate=null" @send="data=>send({url:path(),data})"/>
+    <el-dialog :model-value="!!form&&action!=='batch'" :title="title" width="min(560px,94vw)" :close-on-click-modal="false" :show-close="!busy" @close="close">
       <el-form v-if="form" :disabled="busy" label-position="top" @submit.prevent>
         <p>{{ customer.name }}{{isCloud?'':' · '+project.name}}{{form.Device?' · '+boxes.find(b=>b.ID===form.Device)?.Name:''}}</p>
         <template v-if="action==='issue'">
@@ -240,6 +262,7 @@ import {useRoute,useRouter} from 'vue-router'
 import {ElMessage} from 'element-plus'
 import request from '../../api/request'
 import {useUserStore} from '../../store/user'
+import BatchDelivery from './edge/BatchDelivery.vue'
 import History from './edge/History.vue'
 import {labels,steps,fields,key,makeRequest} from './edge/catalog.js'
 
@@ -267,6 +290,8 @@ const title=computed(()=>labels[action.value]||'')
 const isCloud=computed(()=>['activate','issue'].includes(action.value))
 const can=right=>store.hasPerm('ai:edge:'+right)&&(right==='activate'||project.value?.manage)
 const occupied=id=>tasks.value.filter(t=>t.Running&&t.Settings[id]).length
+const storage=computed(()=>Object.entries({Datasets:'数据集',Models:'已登记模型',Weights:'训练权重',Runs:'训练运行目录'})
+  .map(([key,name])=>({name,bytes:state.value?.StorageBreakdown?.[key]||0})))
 const metrics=computed(()=>fields.map(([key,name,unit,icon])=>{
   const s=state.value
   return {key,name,unit,icon,stat:key==='Trained',used:s.Used[key]??s[key],limit:s.Limits[key],held:s.Reserved[key]||0}
@@ -385,14 +410,17 @@ async function send(job){
     const {data}=await request.post(job.url,job.data)
     if(serial!==generation)return
     retry.value=null
+    if(op==='batchEstimate'){estimate.value=data;return}
     if(op==='estimate'||op==='quote'){estimate.value=data.Delta||data;return}
     form.value=null
-    if(data.Code)result.value={Code:data.Code,kind:op,title:op==='issue'?'套餐授权码':'设备注册码',tip:op==='issue'?'请妥善保存，仅完整展示一次':'仅供本测试客户使用，有效期 24 小时'}
+    if(op==='batch')ElMessage.success(data.Rows?'已下发 '+data.Count+' 台，跳过 '+(data.Rows.length-data.Count)+' 台，详情见项目操作记录':'请求已处理，请核对操作记录')
+    else if(data.Code)result.value={Code:data.Code,kind:op,title:op==='issue'?'套餐授权码':'设备注册码',tip:op==='issue'?'请妥善保存，仅完整展示一次':'仅供本测试客户使用，有效期 24 小时'}
     else if(data.File)result.value={File:data.File,kind:op==='receive'?'receipt':'order',title:op==='receive'?'回执文件':'离线包',tip:op==='receive'?'请下载回执并交回云端确认':'请下载后在下方待确认订单中模拟盒子导入'}
     else ElMessage.success({message:labels[op]+'成功',duration:1600})
     await refresh()
   }catch(e){
     if(serial!==generation)return
+    if(op==='batchEstimate'){form.value=null;estimate.value=null;await refresh();return}
     if(e.response?.status===409){form.value=null;retry.value=null;await refresh()}
     else if(!e.response||e.response.status>=500){retry.value=job;form.value=null}
   }finally{if(serial===generation)busy.value=false}
