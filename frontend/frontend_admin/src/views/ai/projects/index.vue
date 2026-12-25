@@ -31,9 +31,10 @@
       </nav>
       <div class="tools" v-if="tab === 3 && canDeploy">
         <h3>应用部署</h3>
+          <el-button v-if="store.hasPerm('ai:edge:list') && state.project.org" @click="router.push({name:'edgeDeploy',query:{project:pid}})">边缘应用下发</el-button>
         <el-button type="primary" @click="router.push({path:'/ai/applications',query:{project:pid}})">应用管理与编排</el-button>
       </div>
-      <p v-if="tab === 4">这里管理项目之间的数据与模型版本共享。<el-button v-if="store.hasPerm('ai:edge:list') && state.project.org" link type="primary" @click="router.push({ name:'edgeLicenses', query:{project:pid} })">查看项目设备授权</el-button></p>
+      <p v-if="tab === 4">这里管理项目之间的数据与模型版本共享。<el-button v-if="store.hasPerm('ai:edge:list') && state.project.org" link type="primary" @click="router.push({ name:'edgeLicenses', query:{project:pid} })">查看客户账户授权</el-button></p>
       <template v-if="tab === 0">
         <div class="tools">
           <h3>数据集版本</h3>

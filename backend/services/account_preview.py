@@ -1,0 +1,308 @@
+"""V4 tenancy boundary. Only the isolated Go service can settle license balances."""
+import hashlib
+import json
+import re
+from pathlib import Path
+
+from flask import current_app, jsonify, request
+from sqlalchemy.exc import IntegrityError
+from werkzeug.exceptions import Forbidden
+
+from extensions import db
+from models.ai_model import AiModel
+from models.pipeline import AiPipeline, AiPipelineVersion
+from models.project import Project, Release
+from models.training import TrainingDataset, TrainingJob
+from security import current_user, has_perm, permission_required
+from services.asset_access import bridge_owner
+from services.edge_preview import Conflict, EdgeRequest, exchange, finish
+from services.organization_auth import active_org, current_context, org_map
+from services.releases import require
+
+# Only simulated applications are supplied out of the box. A saved project version
+# may also exercise the accounting path. Nothing here claims a runnable binary.
+SAMPLES = [
+    ("sample-A", "车间安全", 1, ["安全帽", "吸烟"]),
+    ("sample-A", "车间安全", 2, ["安全帽", "吸烟"]),
+    ("sample-B", "行为检测", 1, ["吸烟", "跌倒"]),
+]
+ACTIONS = {
+    "issue": ("issue", {"Limits", "Months"}),
+    "activate": ("activate", {"Code"}),
+    "quote": ("activate", {"Code"}),
+    "terminal": ("manage", {"Name"}),
+    "bind": ("manage", {"Code", "Group", "Offline"}),
+    "group": ("manage", {"Device", "Group"}),
+    "unbind": ("manage", {"Device", "Offline"}),
+    "estimate": ("deliver", {"Device", "App", "Offline"}),
+    "deploy": ("deliver", {"Device", "App", "Offline"}),
+    "uninstall": ("deliver", {"Device", "ID", "Offline"}),
+    "camera": ("operate", {"Device", "Name"}),
+    "task": ("operate", {"Device", "ID", "Name", "Camera", "Settings"}),
+    "start": ("operate", {"Device", "ID"}),
+    "stop": ("operate", {"Device", "ID"}),
+    "deleteTask": ("operate", {"Device", "ID"}),
+    "file": ("", {"ID"}),
+    "receive": ("", {"ID", "File"}),
+    "confirm": ("", {"ID", "File"}),
+}
+
+
+def account_info(customer, pid, project_for, manage=False):
+    user = current_user()
+    org = current_context(user)
+    if bridge_owner() or not active_org(customer) or (org != customer and not (user.is_admin and org is None)):
+        raise Forbidden("无权访问此客户账户")
+    if pid:
+        p = project_for(pid, manage)
+        if p.org != customer:
+            raise Forbidden("项目与客户不一致")
+    return dict(Actor=user.id, Org=customer, Project=pid)
+
+
+def model_identity(item):
+    """Use the original family root, including grants, copies and re-publications."""
+    seen = set()
+    while item and item.kind == "model" and item.id not in seen:
+        first = Release.query.filter_by(project=item.project, kind="model", family=item.family).order_by(
+            Release.version, Release.id).first()
+        if not first or first.id in seen:
+            break
+        seen.add(first.id)
+        origin = first.info.get("origin")
+        if origin and origin == first.parent:
+            item = db.session.get(Release, origin)
+            continue
+        if first.source and "modelKey" in first.info:
+            return f"基础模型 #{first.source}"
+        if first.info.get("job"):
+            return f"训练模型 #{first.info['job']}"
+        return f"发布模型 #{first.id}"
+    raise ValueError("无法确认模型来源")
+
+
+def catalog(org, pid):
+    if not pid or not has_perm(current_user(), "ai:edge:deliver"):
+        return []
+    apps = [dict(ID=key, Name=name, Version=v, Models=models, Chip="BM1684X", Sample=True)
+            for key, name, v, models in SAMPLES]
+    if not has_perm(current_user(), "ai:pipeline:query"):
+        return apps
+    from services.eva_catalog import MODELS
+    pairs = (db.session.query(AiPipeline, AiPipelineVersion)
+             .join(AiPipelineVersion, db.and_(AiPipeline.id == AiPipelineVersion.pipeline_id,
+                                             AiPipeline.current_version == AiPipelineVersion.version))
+             .filter(AiPipeline.work_org == org, AiPipeline.status == "0"))
+    for app, version in pairs:
+        graph = version.dag()
+        if graph.get("projectId") != pid or not app.application or app.application.chip != "BM1684X":
+            continue
+        models = set()
+        try:
+            for node in graph.get("nodes", []):
+                if node["type"] not in MODELS:
+                    continue
+                r = require(pid, node["config"]["releaseId"], kind="model")
+                # Identity follows the model family across independent release versions.
+                models.add(model_identity(r))
+        except (Forbidden, KeyError, TypeError, ValueError):
+            continue
+        if models:
+            apps.append(dict(ID=f"eva-{app.id}", Name=app.name, Version=version.version,
+                             Chip=app.application.chip, Models=sorted(models), Sample=False))
+    return apps
+
+
+def integer(n, low=0, high=10**7):
+    if type(n) is not int or not low <= n <= high:
+        raise ValueError("数字超出范围")
+    return n
+
+
+def validated(body, scope):
+    if not isinstance(body, dict) or not isinstance(body.get("Action"), str) or body["Action"] not in ACTIONS:
+        raise ValueError("未知操作")
+    op = body["Action"]
+    perm, fields = ACTIONS[op]
+    user = current_user()
+    if op == "issue" and (not user.is_admin or current_context(user) is not None):
+        raise Forbidden("仅平台管理员在全部组织视图可生成套餐授权码")
+    if perm and not has_perm(user, "ai:edge:" + perm):
+        raise Forbidden("缺少对应操作权限")
+    if (op in ("issue", "activate", "quote")) != (scope["Project"] == 0):
+        raise ValueError("请选择正确的客户或项目")
+    if body.keys() != fields | {"Action", "Revision", "Request"}:
+        raise ValueError("请求字段不匹配")
+    integer(body["Revision"], 0, 2**53 - 1)
+    if not isinstance(body["Request"], str) or not re.fullmatch("[0-9a-f]{32}", body["Request"]):
+        raise ValueError("请求号无效")
+    data = dict(body, **scope)
+    for k in fields & {"Name", "Group", "Device", "ID", "Code", "File", "Camera"}:
+        v = data[k]
+        if not isinstance(v, str) or not v.isprintable() or len(v) > (8192 if k == "File" else 100):
+            raise ValueError("字段格式错误")
+        if not v.strip() and not (op == "task" and k == "ID"):
+            raise ValueError("请填写完整信息")
+        data[k] = v.strip()
+    if "Offline" in fields and type(data["Offline"]) is not bool:
+        raise ValueError("交付方式无效")
+    if op == "issue":
+        integer(data["Months"], 1, 120)
+        limits = data["Limits"]
+        if not isinstance(limits, dict) or limits.keys() != {"Hours", "GB", "Devices", "Streams", "Models"}:
+            raise ValueError("套餐须提供五项额度")
+        for n in limits.values():
+            integer(n, -1)
+    if "App" in fields:
+        x = data["App"]
+        if not isinstance(x, dict) or x.keys() != {"ID", "Version", "Streams"}:
+            raise ValueError("应用参数无效")
+        version = integer(x["Version"], 1)
+        item = next((a for a in catalog(scope["Org"], scope["Project"])
+                     if (a["ID"], a["Version"]) == (x["ID"], version)), None)
+        if not item:
+            raise Forbidden("应用版本不可用，请重新选择")
+        data["App"] = {k: item[k] for k in ("ID", "Name", "Version", "Models", "Chip")}
+        data["App"]["Streams"] = integer(x["Streams"], 1, 16)
+    if op == "task":
+        settings = data["Settings"]
+        if not isinstance(settings, dict) or not 1 <= len(settings) <= 16:
+            raise ValueError("请至少选择一个应用")
+        for v in settings.values():
+            if not isinstance(v, dict) or v.keys() != {"Confidence", "Interval"}:
+                raise ValueError("包含不可修改的应用参数")
+            integer(v["Confidence"], 1, 100)
+            integer(v["Interval"], 0, 86400)
+    return data
+
+
+def usage(org):
+    """Account totals only. Global, shared or unassigned source files are never billed."""
+    base = Path(current_app.config["UPLOAD_FOLDER"]).resolve()
+    seen = set()
+    size = 0
+    roots = [base / "datasets" / str(i) for i, in db.session.query(TrainingDataset.id).filter_by(work_org=org)]
+    for path, in db.session.query(AiModel.file_path).filter_by(work_org=org, public_base=False):
+        if path and not Path(path).is_absolute() and ".." not in Path(path).parts:
+            roots.append(base / path)
+    jobs = TrainingJob.query.filter_by(work_org=org).all()
+    for job in jobs:
+        roots.append(base / "training" / "weights" / str(job.id))
+    for root in roots:
+        if not root.is_relative_to(base) or root == base or root.is_symlink() or root.resolve() != root:
+            continue
+        for f in ([root] if root.is_file() else root.rglob("*")):
+            if f.is_symlink() or not f.is_file():
+                continue
+            try:
+                meta = f.stat()
+            except FileNotFoundError:
+                continue
+            identity = (meta.st_dev, meta.st_ino)
+            if identity not in seen:
+                seen.add(identity)
+                size += meta.st_size
+    return dict(GB=size / 10**9, Trained=sum(j.status == "done" for j in jobs),
+                Hours=0 if not jobs else None)
+
+
+def call(data):
+    return exchange(data, endpoint="/v4/preview")
+
+
+def customer_state(scope):
+    state = call(dict(scope, Action="state"))
+    if not current_user().is_admin:
+        state.pop("Codes", None)
+        state.pop("Refs", None)
+        state["History"] = [
+            v for v in state["History"] if (v["Project"] and v["Project"] == scope["Project"])
+            or (not v["Project"] and v["Action"] == "activate")
+        ]
+    return state
+
+
+def attach_account(bp, project_for):
+    def enabled():
+        if not current_app.config.get("EDGE_V4_PREVIEW") or bridge_owner():
+            raise Forbidden("当前环境未启用 V4 测试")
+
+    @bp.get("/accounts")
+    @permission_required("ai:edge:list")
+    def accounts():
+        enabled()
+        user = current_user()
+        org = current_context(user)
+        platform = user.is_admin and org is None
+        projects = {}
+        for p in Project.query.filter(Project.org.isnot(None)).order_by(Project.id):
+            try:
+                project_for(p.id)
+            except Forbidden:
+                continue
+            projects.setdefault(p.org, []).append(dict(id=p.id, name=p.name, manage=user.is_admin or p.owner == user.id))
+        rows = [dict(id=d.id, name=d.dept_name, projects=projects.get(d.id, []))
+                for d in org_map().values() if (platform or d.id == org) and active_org(d.id)]
+        rows.sort(key=lambda x: (not x["projects"], x["id"]))
+        return jsonify(code=0, data=dict(platform=platform, customers=rows))
+
+    @bp.get("/accounts/<int:customer>/<int:pid>")
+    @permission_required("ai:edge:list")
+    def state_v4(customer, pid):
+        enabled()
+        scope = account_info(customer, pid, project_for)
+        try:
+            data = customer_state(scope)
+        except (OSError, Conflict):
+            return jsonify(code=503, message="V4 测试授权服务未连接"), 503
+        data.update(usage(customer), Apps=catalog(customer, pid))
+        return jsonify(code=0, data=data)
+
+    @bp.post("/accounts/<int:customer>/<int:pid>")
+    @permission_required("ai:edge:list")
+    def change_v4(customer, pid):
+        enabled()
+        if not current_app.config.get("EDGE_PREVIEW_WRITES"):
+            raise Forbidden("当前环境禁止写入")
+        if (request.content_length or 0) > 32768:
+            raise ValueError("请求过大")
+        scope = account_info(customer, pid, project_for, True)
+        data = validated(request.get_json(silent=True), scope)
+        op, rid = data["Action"], data["Request"]
+        row = None
+        try:
+            if op in ("file", "receive", "confirm"):
+                t = next((t for t in customer_state(scope)["Pending"] if t["ID"] == data["ID"]), None)
+                if not t or not has_perm(current_user(), "ai:edge:" + ACTIONS[t["Action"]][0]):
+                    raise Forbidden("无权处理此离线订单或已完成")
+            if op in ("file", "receive", "estimate", "quote"):
+                return jsonify(code=0, data=call(data))
+            # Persist the intent before dispatch. Codes and signed files are never logged.
+            fingerprint = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+            row = db.session.get(EdgeRequest, rid)
+            if not row:
+                row = EdgeRequest(id=rid, org=customer, project=pid, actor=scope["Actor"],
+                                  payload={"action": op, "fingerprint": fingerprint})
+                db.session.add(row)
+                try:
+                    db.session.commit()
+                except IntegrityError:
+                    db.session.rollback()
+                    row = db.session.get(EdgeRequest, rid)
+            if not row or row.payload.get("fingerprint") != fingerprint or row.status == "rejected":
+                return jsonify(code=409, message="请求号已使用，请刷新后确认"), 409
+            out = call(data)
+            if row.status == "pending":
+                if pid:
+                    finish(row, "accepted")
+                else:
+                    row.status = "accepted"
+                    db.session.commit()
+            return jsonify(code=0, data=out)
+        except Conflict as exc:
+            if row and row.status == "pending":
+                row.status = "rejected"
+                db.session.commit()
+            return jsonify(code=409, message=str(exc)), 409
+        except OSError:
+            return jsonify(code=503, message="授权服务暂时不可用，原请求可安全重试"), 503

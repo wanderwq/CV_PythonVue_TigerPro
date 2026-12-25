@@ -6,6 +6,7 @@
         <p>项目工作台 · 数据、模型与部署</p>
       </div>
       <nav aria-label="开始工作">
+        <router-link v-if="store.hasPerm('ai:edge:list')" to="/ai/edge-licenses"><el-icon><Key /></el-icon>账户授权</router-link>
         <router-link v-for="item in actions" :key="item.name" :to="{ path:item.path, query:item.query }">
           <el-icon><component :is="item.icon" /></el-icon>{{ item.name }}
         </router-link>

@@ -279,3 +279,66 @@ def test_edge_outbox_permissions_reconciliation_and_tenant_boundary(tenants, mon
     with client.application.app_context():
         assert edge.EdgeRequest.query.one().status == "accepted"
         assert Activity.query.filter_by(project=10, author=10).count() == 1
+
+
+def test_v4_customer_scope_and_server_dependencies(tenants, monkeypatch):
+    from services import account_preview as v4
+    client, a, b, switched, forged = tenants
+    client.application.config.update(EDGE_V4_PREVIEW=True, EDGE_PREVIEW_WRITES=True)
+    path = "/api/ai/projects/accounts"
+    with client.application.app_context():
+        role = Role.query.filter_by(role_key="member").one()
+        for p in ("list", "activate", "deliver", "issue"):
+            role.menus.append(Menu(menu_name=p, perms="ai:edge:" + p))
+        db.session.commit()
+    assert [c["id"] for c in client.get(path, headers=a).json["data"]["customers"]] == [10]
+    url = path + "/10/10"
+    for h in (b, switched, forged):
+        assert client.get(url, headers=h).status_code == 403
+    assert client.get(path + "/10/20", headers=a).status_code == 403
+    calls = []
+
+    def exchange(payload):
+        calls.append(payload)
+        return {"Pending": [], "History": [], "Codes": [], "Refs": {}, "Revision": 1}
+
+    monkeypatch.setattr(v4, "call", exchange)
+    assert "Codes" not in client.get(url, headers=a).json["data"]
+    body = dict(Action="deploy", Request="a" * 32, Revision=1, Device="box", Offline=False,
+                App={"ID": "sample-A", "Version": 1, "Streams": 4})
+    assert client.post(url, json=dict(body, Org=20), headers=a).status_code == 400
+    assert client.post(url, json=dict(body, App=dict(body["App"], Models=[])), headers=a).status_code == 400
+    for offline in (True, False):
+        estimate = dict(body, Action="estimate", Offline=offline)
+        assert client.post(url, json=estimate, headers=a).status_code == 200
+        assert calls[-1]["App"]["Models"] == ["安全帽", "吸烟"]
+    with client.application.app_context():
+        assert db.session.get(v4.EdgeRequest, body["Request"]) is None
+    assert client.post(url, json=body, headers=a).status_code == 200
+    assert calls[-1]["App"]["Models"] == ["安全帽", "吸烟"]
+    assert calls[-1]["Org"] == calls[-1]["Project"] == calls[-1]["Actor"] == 10
+    assert client.post(path + "/10/0", json=dict(body, Action="issue"), headers=a).status_code == 403
+    coupon = dict(Action="activate", Code="secret-fixture", Request="e"*32, Revision=1)
+    assert client.post(path + "/10/0", json=coupon, headers=a).status_code == 200
+    with client.application.app_context():
+        assert "secret-fixture" not in str(db.session.get(v4.EdgeRequest, coupon["Request"]).payload)
+
+
+def test_v4_model_identity(tenants):
+    from models.project import Release
+    from services.account_preview import model_identity
+    with tenants[0].application.app_context():
+        def asset(i, project, family, version, source, **info):
+            r = Release(id=i, project=project, family=family, version=version, source=source,
+                        info=info, parent=info.get("origin"), kind="model", digest=str(i), folder=str(i))
+            db.session.add(r)
+            db.session.flush()
+            return r
+
+        base = asset(1001, 10, "同名", 1, 2, modelKey="a")
+        upgrade = asset(1002, 10, "同名", 2, 3, modelKey="b")
+        copy = asset(1003, 20, "副本", 1, None, origin=1002)
+        repeat = asset(1004, 20, "另一名称", 1, 2, modelKey="a")
+        separate = asset(1005, 20, "同名", 1, 2, job=2)
+        assert len({model_identity(v) for v in (base, upgrade, copy, repeat)}) == 1
+        assert model_identity(separate) != model_identity(base)

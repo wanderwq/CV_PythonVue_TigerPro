@@ -3,7 +3,7 @@
 from copy import deepcopy
 
 GPU = "NVIDIA GPU"
-CHIPS = [GPU, "AI智能盒子", "BM1684", "IVP03A", "算能SE5盒子"]
+CHIPS = [GPU, "AI智能盒子", "BM1684", "BM1684X", "IVP03A", "算能SE5盒子"]
 CATEGORIES = [
     "通用类型",
     "面积/体积",

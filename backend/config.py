@@ -10,6 +10,7 @@ load_dotenv(Path(__file__).resolve().parent / ".env")
 
 
 class Config:
+    EDGE_V4_PREVIEW = os.getenv("EDGE_V4_PREVIEW") == "1"
     EDGE_PREVIEW_SOCKET = os.getenv("EDGE_PREVIEW_SOCKET")
     EDGE_PREVIEW_TOKEN_FILE = os.getenv("EDGE_PREVIEW_TOKEN_FILE")
     EDGE_PREVIEW_WRITES = os.getenv("EDGE_PREVIEW_WRITES") == "1"

@@ -84,12 +84,16 @@ export function buildNavigation(routers, canListModels, canManageApps = true, ca
     ] },
     { name: '交付与运维', items: [
       submenu('devices', '设备中心', 'Monitor', [
-        canListEdge && { path:'/ai/edge-devices', name:'边缘设备', icon:'Monitor' }, take('/camera'), take('/camera/wall', shortcuts[3]), take('/ai/alert')]),
+        canListEdge && { path:'/ai/edge-devices', name:'边缘设备', icon:'Monitor' },
+        canListEdge && {path:'/ai/edge-tasks', name:'模拟盒子', icon:'Cpu'}, take('/camera'), take('/camera/wall', shortcuts[3]), take('/ai/alert')]),
       canListEdge ? submenu('licenses', '授权中心', 'Key', [
-        { path:'/ai/edge-licenses', name:'设备授权', icon:'Key' },
+        { path:'/ai/edge-licenses', name:'账户授权', icon:'Key' },
         project && { ...project, query:{tab:'4'}, name:'资产共享授权', icon:'Share' },
       ]) : project && { ...project, query:{tab:'4'}, name:'授权中心', alias:'项目资产共享授权', icon:'Key' },
-      project && canManageApps && { ...project, query:{tab:'3'}, name:'部署中心', alias:'项目应用部署', icon:'Promotion' },
+      canListEdge ? submenu('edgeDelivery','部署中心','Promotion',[
+        {path:'/ai/edge-deploy',name:'应用下发',icon:'Promotion'},
+        project && canManageApps && {...project,query:{tab:'3'},name:'项目应用部署',icon:'Monitor'},
+      ]) : project && canManageApps && { ...project, query:{tab:'3'}, name:'部署中心', alias:'项目应用部署', icon:'Promotion' },
     ] },
   ]
   const extensions = [

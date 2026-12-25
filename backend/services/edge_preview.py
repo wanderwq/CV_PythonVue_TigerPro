@@ -38,7 +38,7 @@ class Conflict(Exception):
     pass
 
 
-def exchange(payload):
+def exchange(payload, endpoint='/v1/preview'):
     cfg = current_app.config
     if not cfg.get("EDGE_PREVIEW_SOCKET") or not cfg.get("EDGE_PREVIEW_TOKEN_FILE"):
         raise OSError("disabled")
@@ -47,7 +47,7 @@ def exchange(payload):
         raise OSError("disabled")
     conn = LocalHTTP("localhost", timeout=4)
     try:
-        conn.request("POST", "/v1/preview", json.dumps(payload).encode(),
+        conn.request("POST", endpoint, json.dumps(payload).encode(),
                      {"Content-Type": "application/json", "Authorization": "Bearer " + token})
         reply = conn.getresponse()
         raw = reply.read(2_000_001)
@@ -145,6 +145,8 @@ def attach_edge(bp, project_for):
     @permission_required("ai:edge:list")
     def license_requests(pid):
         identity = scope(pid, True)
+        if current_app.config.get("EDGE_V4_PREVIEW"):
+            raise Forbidden("原项目试用账本只读，请使用账户授权")
         if not current_app.config.get("EDGE_PREVIEW_WRITES"):
             raise Forbidden("测试授权操作未启用")
         payload = command(request.get_json(silent=True), identity)

@@ -1,210 +1,427 @@
 <template>
   <main class="edge" v-loading="busy">
     <header>
-      <div><h1>{{ licenses ? '设备授权' : '边缘设备' }}</h1>
-        <p>隔离测试 · 仅模拟 BM1684X 设备，不连接现场盒子。授权回执只确认许可安装。</p>
+      <div>
+        <h1>{{ current.label }} <el-tag size="small" effect="plain">V4 隔离测试</el-tag></h1>
+        <p>{{ current.help }}</p>
       </div>
       <div class="tools">
-        <el-select :model-value="pid" placeholder="选择企业项目" filterable :disabled="busy || !!form" @change="select">
-          <el-option v-for="p in projects" :key="p.id" :label="p.name + ' · #' + p.id" :value="p.id" />
+        <el-select aria-label="客户账户" :model-value="customer?.id" :disabled="busy || customers.length<2" @change="selectCustomer">
+          <el-option v-for="c in customers" :key="c.id" :label="c.name" :value="c.id"/>
         </el-select>
-        <el-button :disabled="busy || !pid" @click="load">刷新</el-button>
+        <el-select v-if="mode!=='account'" aria-label="工作项目" :model-value="project?.id" @change="selectProject" placeholder="选择项目">
+          <el-option v-for="p in customer?.projects" :key="p.id" :label="p.name" :value="p.id"/>
+        </el-select>
+        <el-button @click="refresh" :disabled="!customer">刷新</el-button>
       </div>
     </header>
-    <el-empty v-if="!data && !busy" :description="empty" />
-    <template v-if="data">
-      <div v-for="item in data.pending" :key="item.request" class="pending">
-        <span>{{ labels[item.action] }} · 请求 {{ item.request.slice(0,8) }} 待确认</span>
-        <el-button v-if="can(item.action)" link type="primary" @click="reconcile(item)">核对并重试</el-button>
-      </div>
-      <section class="summary">
-        <div><small>登记设备</small><strong>{{ data.devices.length }}</strong> 台</div>
-        <div><small>项目可用路数</small><strong>{{ data.pool - data.used }}</strong> / {{ data.pool }} 路</div>
-        <div><small>已占用（含冻结）</small><strong>{{ data.used }}</strong> 路</div>
-        <div><small>待收回执</small><strong>{{ data.devices.filter(d => d.applied !== d.version).length }}</strong> 台</div>
-      </section>
-      <section class="panel">
-        <div class="bar">
-          <h2>{{ licenses ? '项目许可' : '设备清单' }}</h2>
-          <div class="tools">
-            <el-select v-if="data.devices.length" v-model="group" clearable placeholder="全部分组" style="width:148px">
-              <el-option v-for="name in groups" :key="name" :value="name" :label="name" />
-            </el-select>
-            <el-button @click="router.push({name:licenses?'edgeDevices':'edgeLicenses',query:{project:pid}})">
-              {{ licenses ? '设备清单' : '设备授权' }}
-            </el-button>
-            <el-button v-if="can('pool') && (licenses || !data.pool)" :type="data.pool ? 'default' : 'primary'" @click="edit('pool')">设置项目额度</el-button>
-            <el-button v-if="can('register') && data.pool && !licenses" type="primary" @click="edit('register')">登记模拟设备</el-button>
+    <nav>
+      <router-link v-for="(it,i) in steps" :key="it.name" :to="link(it)" :class="{active:mode===it.mode}">
+        <span>{{ i+1 }}</span>{{ it.label }}
+      </router-link>
+    </nav>
+    <el-alert v-if="retry" type="warning" :closable="false" title="操作结果待确认，请使用原请求核对，避免重复操作。">
+      <el-button @click="send(retry)" :disabled="busy">按原请求重试</el-button>
+    </el-alert>
+    <el-empty v-if="!state && !busy" :description="failure || '当前身份没有可访问的客户账户'"/>
+    <template v-if="state">
+      <template v-if="mode==='account'">
+        <section class="bar panel">
+          <div>
+            <h2>{{ customer.name }} <el-tag :type="valid?'success':'warning'">{{ valid?'已激活':state.Until?'套餐已到期':'待激活' }}</el-tag></h2>
+            <p>{{ state.Until?'统一到期时间 '+date(state.Until):'客户激活授权码后，主账号和子账号共享额度。' }}</p>
+            <p v-if="state.Until && !valid">已下发应用仍可按原授权运行。续费后可继续新增交付。</p>
           </div>
+          <div class="tools">
+            <el-button v-if="platform" @click="open('issue')">生成套餐授权码</el-button>
+            <el-button v-if="can('activate')" type="primary" @click="open('activate')">激活授权</el-button>
+          </div>
+        </section>
+        <div class="metrics">
+          <section class="panel metric" v-for="q in metrics" :key="q.key">
+            <h3><el-icon><component :is="q.icon"/></el-icon>{{ q.name }}</h3>
+            <div class="digits"><b>{{ number(q.used) }}</b><span v-if="!q.stat"> / {{ q.limit===-1?'无限制':q.limit }}</span> {{ q.unit }}</div>
+            <el-progress v-if="!q.stat && q.limit>0" :percentage="Math.min(100,(q.used+q.held)*100/q.limit)" :show-text="false" :stroke-width="6" />
+            <div v-else class="rule"/>
+            <p>{{ q.stat?'仅统计已完成训练，不限制迭代':q.used==null?'未采集 GPU 用量':q.limit===-1?'不限额度':'可用 '+number(q.limit-q.used-q.held)+' '+q.unit }}<span v-if="q.held"> · 待确认 {{ q.held }}</span></p>
+          </section>
         </div>
-        <el-empty v-if="!data.devices.length" :image-size="84" :description="data.pool ? '项目暂无设备，请在设备清单登记模拟设备。' : '请由平台管理员先设置本项目的测试路数。'" />
-        <el-table v-else :data="rows" row-key="id">
-          <el-table-column label="设备 / 分组" min-width="190">
-            <template #default="{row:d}"><b>{{ d.name }}</b><small>{{ d.group }} · {{ d.chip }}</small></template>
-          </el-table-column>
-          <el-table-column v-if="!licenses" prop="serial" label="模拟设备编号" min-width="218" show-overflow-tooltip />
-          <el-table-column label="分配 / 占用" width="116">
-            <template #default="{row:d}">{{ d.streams }} / {{ d.reserved }} 路</template>
-          </el-table-column>
-          <el-table-column label="许可截止时间" min-width="158">
-            <template #default="{row:d}">{{ date(d.end) }}<small v-if="d.end && d.end <= data.now">已过期</small></template>
-          </el-table-column>
-          <el-table-column label="离线交付" min-width="162">
-            <template #default="{row:d}">
-              <el-tag :type="d.applied === d.version ? 'success' : d.exported ? 'warning' : 'info'">
-                {{ d.applied === d.version ? '已回执' : d.exported ? '待回执' : '待导出' }}
-              </el-tag>
-              <small>签发 v{{ d.version }} · 回执 {{ d.applied ? 'v'+d.applied : '暂无' }}</small>
-            </template>
-          </el-table-column>
-          <el-table-column v-if="project?.manage" label="操作" :min-width="licenses ? 244 : 88" fixed="right">
-            <template #default="{row:d}">
-              <template v-if="licenses">
-                <el-button v-if="can('grant')" link type="primary" @click="edit('grant',d)">签发</el-button>
-                <el-button v-if="can('export') && d.applied !== d.version" link type="primary" @click="edit(d.exported?'receipt':'export',d)">{{ d.exported ? '模拟回执' : '导出离线包' }}</el-button>
-                <el-button v-if="can('revoke') && d.streams" link type="danger" @click="edit('revoke',d)">撤销</el-button>
+        <section class="panel">
+          <h2>账户明细</h2>
+          <p>云端训练和编排不扣应用、模型授权。模型跨设备和版本去重。存储仅统计本账户数据集、权重和已登记文件，GPU 训练执行暂未开放。</p>
+          <el-tabs>
+            <el-tab-pane v-if="platform" label="套餐授权码">
+              <el-table :data="state.Codes" empty-text="尚未生成套餐授权码">
+                <el-table-column label="授权码尾号" prop="Suffix" width="116"/>
+                <el-table-column label="期限" width="100"><template #default="{row}">{{ row.Months }} 个月</template></el-table-column>
+                <el-table-column label="新增额度" min-width="260"><template #default="{row}">{{ describe(row.Limits) }}</template></el-table-column>
+                <el-table-column label="激活时间" min-width="165"><template #default="{row}">{{ row.Redeemed?date(row.Redeemed):'未激活' }}</template></el-table-column>
+              </el-table>
+            </el-tab-pane>
+            <el-tab-pane label="账户流水"><History :events="state.History.filter(v=>!v.Project)"/></el-tab-pane>
+            <el-tab-pane v-if="platform" label="模型引用">
+              <el-table :data="Object.entries(state.Refs||{})" empty-text="暂无下发模型">
+                <el-table-column label="模型" prop="0"/><el-table-column label="应用引用次数" prop="1"/>
+                <el-table-column label="模型授权占用"><template #default>1 个</template></el-table-column>
+              </el-table>
+            </el-tab-pane>
+          </el-tabs>
+        </section>
+      </template>
+      <template v-else-if="!project"><el-empty description="该客户暂无可访问项目，请先在对应组织创建项目。"/></template>
+      <template v-else>
+        <div v-if="!valid" class="notice">云套餐{{ state.Until?'已到期':'未激活' }}，新增设备或下发应用前请先
+          <router-link :to="link(steps[0])">激活授权</router-link>。已有授权继续有效。</div>
+        <section v-if="mode==='devices'" class="panel">
+          <div class="bar">
+            <h2>设备清单 · {{ boxes.length }}</h2>
+            <div class="tools" v-if="can('manage')">
+              <el-button @click="open('terminal')">模拟盒子获取注册码</el-button>
+              <el-button :disabled="!valid" @click="open('bind',{Offline:true})">离线激活</el-button>
+              <el-button :disabled="!valid" type="primary" @click="open('bind')">在线激活</el-button>
+            </div>
+          </div>
+          <p>注册码由盒子生成。当前仅使用模拟 BM1684X 身份，不连接真实设备。设备激活占用 1 台，解绑后返还。</p>
+          <el-table :data="boxes" empty-text="请先从模拟盒子获取设备注册码，再选择激活方式。">
+            <el-table-column label="设备 / 分组" min-width="170"><template #default="{row}"><b>{{row.Name}}</b><small>{{row.Group}} · {{row.Chip}}</small></template></el-table-column>
+            <el-table-column label="设备 SN" prop="SN" min-width="190" show-overflow-tooltip/>
+            <el-table-column label="已装应用" width="100"><template #default="{row}">{{Object.keys(row.Apps).length}}</template></el-table-column>
+            <el-table-column label="状态" width="120"><template #default><el-tag type="success">模拟已激活</el-tag></template></el-table-column>
+            <el-table-column label="操作" min-width="218"><template #default="{row}">
+              <el-button link type="primary" @click="goBox(row,2)">应用下发</el-button>
+              <el-button v-if="can('manage')" link @click="open('group',{Device:row.ID,Group:row.Group})">调整分组</el-button>
+              <el-button v-if="can('manage')" link type="danger" @click="open('unbind',{Device:row.ID})">解绑</el-button>
+            </template></el-table-column>
+          </el-table>
+        </section>
+        <template v-else>
+          <section class="panel">
+            <div class="bar">
+              <div class="tools"><h2>目标盒子</h2>
+                <el-select v-model="device" aria-label="目标盒子" placeholder="选择已激活的设备">
+                  <el-option v-for="b in boxes" :key="b.ID" :label="b.Name+' · '+b.Group" :value="b.ID"/>
+                </el-select>
+              </div>
+              <el-button v-if="!box" @click="router.push(link(steps[1]))">前往设备激活</el-button>
+              <template v-else-if="mode==='deploy'">
+                <el-button v-if="can('deliver')" type="primary" :disabled="!valid" @click="open('deploy')">下发应用</el-button>
               </template>
-              <el-button v-else-if="can('group')" link type="primary" @click="edit('group',d)">调整分组</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-        <p>仅统计授权路数，含等待撤销或减配回执的冻结量。更新时间 {{ date(data.now) }} · 修订 {{ data.revision }}</p>
-      </section>
-      <section class="panel history">
-        <el-tabs v-model="tab">
-          <el-tab-pane label="授权与登记记录" name="history">
-            <el-table :data="data.events.slice((page-1)*8,page*8)" empty-text="暂无操作记录">
-              <el-table-column label="时间" min-width="166"><template #default="{row}">{{ date(row.at) }}</template></el-table-column>
-              <el-table-column label="操作" min-width="138"><template #default="{row}">{{ labels[row.action] }}</template></el-table-column>
-              <el-table-column label="设备与修订" min-width="210"><template #default="{row}">{{ row.device ? row.name+' · '+row.group+' · v'+row.version : '项目额度' }}</template></el-table-column>
-              <el-table-column label="路数" width="70"><template #default="{row}">{{ row.streams ?? row.pool }}</template></el-table-column>
-              <el-table-column prop="actor" label="操作人 ID" width="100" />
-              <el-table-column prop="request" label="请求号" min-width="164" show-overflow-tooltip />
+              <div class="tools" v-else-if="can('operate')">
+                <el-button @click="open('camera')">添加模拟摄像头</el-button>
+                <el-button type="primary" @click="editTask()" :disabled="!apps.length||!Object.keys(box.Cameras).length">创建任务</el-button>
+              </div>
+            </div>
+            <p v-if="box">{{box.Chip}} · 模拟容量 {{ box.Capacity }} 路 · 本地任务运行情况仅用于验证额度，无现场视频。</p>
+            <p v-if="mode==='tasks' && box">每个任务选一个摄像头，可同时使用多个应用。启动时分别占 1 路，停止时释放。先添加摄像头并下发应用。</p>
+            <el-table :data="apps" empty-text="还没有已安装应用">
+              <el-table-column label="应用" min-width="160"><template #default="{row}"><b>{{row.Name}}</b> · V{{row.Version}}</template></el-table-column>
+              <el-table-column label="模型依赖" min-width="180"><template #default="{row}">{{row.Models.join('、')}}</template></el-table-column>
+              <el-table-column label="运行 / 授权路数" min-width="145"><template #default="{row}">{{ occupied(row.ID) }} / {{row.Streams}}</template></el-table-column>
+              <el-table-column v-if="mode==='deploy' && can('deliver')" label="操作" min-width="164"><template #default="{row}">
+                <el-button link type="primary" :disabled="!valid" @click="editDeploy(row)">增配或升级</el-button>
+                <el-button link type="danger" @click="open('uninstall',{ID:row.ID})">卸载</el-button>
+              </template></el-table-column>
             </el-table>
-            <el-pagination v-if="data.events.length>8" v-model:current-page="page" layout="prev,pager,next" :total="data.events.length" :page-size="8" />
-          </el-tab-pane>
-          <el-tab-pane label="模型与应用交付" name="orders">
-            <el-table :data="data.orders" empty-text="暂无模型或应用交付记录">
-              <el-table-column prop="id" label="交付单" />
-              <el-table-column prop="device" label="设备" />
-              <el-table-column prop="build" label="构建版本" />
-              <el-table-column prop="state" label="交付状态" />
-              <el-table-column prop="reported" label="回执修订" />
+          </section>
+          <section v-if="box && mode==='tasks'" class="panel">
+            <h2>任务清单</h2>
+            <p>已添加摄像头 · {{Object.values(box.Cameras).join('、')||'暂无'}}</p>
+            <el-table :data="tasks" empty-text="暂未创建任务">
+              <el-table-column label="任务 / 摄像头" min-width="145"><template #default="{row}">{{row.Name}}<small>{{box.Cameras[row.Camera]}}</small></template></el-table-column>
+              <el-table-column label="应用 · 置信度 · 告警间隔" min-width="240"><template #default="{row}">
+                <div v-for="(s,k) in row.Settings" :key="k">{{ box.Apps[k]?.Name || '应用已卸载' }} · {{s.Confidence}}% · {{s.Interval}} 秒</div>
+              </template></el-table-column>
+              <el-table-column label="模拟状态" width="105"><template #default="{row}"><el-tag :type="row.Running?'success':'info'">{{row.Running?'运行中':'已停止'}}</el-tag></template></el-table-column>
+              <el-table-column v-if="can('operate')" label="操作" min-width="148"><template #default="{row}">
+                <el-button link type="primary" @click="open(row.Running?'stop':'start',{ID:row.ID})">{{row.Running?'停止':'启动'}}</el-button>
+                <el-button link :disabled="row.Running" @click="editTask(row)">编辑</el-button>
+                <el-button link type="danger" :disabled="row.Running" @click="open('deleteTask',{ID:row.ID})">删除</el-button>
+              </template></el-table-column>
             </el-table>
-          </el-tab-pane>
-        </el-tabs>
-      </section>
+          </section>
+        </template>
+        <section v-if="state.Pending.length" class="panel">
+          <h2>离线交付 · 待确认</h2>
+          <p>下载离线包后在模拟盒子导入，再将生成的回执交回云端。凭证核对前保留额度。</p>
+          <div v-for="t in state.Pending" :key="t.ID" class="bar ticket">
+            <span>{{labels[t.Action]}} · {{ t.Name || boxes.find(b=>b.ID===t.Device)?.Name }} {{t.App?.Name}} · {{t.ID.slice(0,8)}}</span>
+            <div class="tools" v-if="can(['bind','unbind'].includes(t.Action)?'manage':'deliver')">
+              <el-button @click="downloadOrder(t)">下载离线包</el-button>
+              <el-button @click="open('receive',{ID:t.ID})">模拟盒子导入</el-button>
+              <el-button @click="open('confirm',{ID:t.ID})">提交回执</el-button>
+            </div>
+          </div>
+        </section>
+        <section class="panel"><h2>项目操作记录</h2><History :events="state.History.filter(v=>v.Project===project.id)"/></section>
+      </template>
     </template>
-    <el-dialog :model-value="!!form" :title="labels[form?.action]" width="min(440px,94vw)" :close-on-click-modal="false" :show-close="!busy" @close="!busy && (form=null)">
-      <el-form v-if="form" label-position="top" @submit.prevent>
-        <p>{{ project.name }}{{ target ? ' · '+target.name+' · v'+target.version : '' }}</p>
-        <el-form-item v-if="'name' in form" label="模拟设备名称"><el-input v-model.trim="form.name" maxlength="60" /></el-form-item>
-        <el-form-item v-if="'group' in form" label="设备分组"><el-input v-model.trim="form.group" maxlength="60" /></el-form-item>
-        <el-form-item v-if="'streams' in form" label="授权路数"><el-input-number v-model="form.streams" :min="1" :max="form.action==='pool'?256:data.pool" :precision="0" /></el-form-item>
-        <el-form-item v-if="form.action==='grant'" label="截止时间（本地时区）"><el-date-picker v-model="until" type="datetime" /></el-form-item>
-        <p>{{ hints[form.action] }}</p>
+    <el-dialog :model-value="!!form" :title="title" width="min(560px,94vw)" :close-on-click-modal="false" :show-close="!busy" @close="close">
+      <el-form v-if="form" :disabled="busy" label-position="top" @submit.prevent>
+        <p>{{ customer.name }}{{isCloud?'':' · '+project.name}}{{form.Device?' · '+boxes.find(b=>b.ID===form.Device)?.Name:''}}</p>
+        <template v-if="action==='issue'">
+          <el-form-item label="套餐期限">
+            <el-radio-group v-model="form.Months"><el-radio-button :value="1">一个月</el-radio-button><el-radio-button :value="12">一年</el-radio-button></el-radio-group>
+          </el-form-item>
+          <div v-for="q in metrics.filter(x=>!x.stat)" :key="q.key" class="limit">
+            <span>{{q.name}} · {{q.unit}}</span>
+            <el-input-number v-model="form.Limits[q.key]" :min="form.Limits[q.key]===-1?-1:0" :precision="0" :max="10000000" :disabled="form.Limits[q.key]===-1"/>
+            <el-checkbox :model-value="form.Limits[q.key]===-1" @change="v=>form.Limits[q.key]=v?-1:0">无限制</el-checkbox>
+          </div>
+          <p>0 表示不新增额度。模型训练个数仅统计。生成后请保存授权码，仅完整展示一次。</p>
+        </template>
+        <el-form-item v-if="'Code' in form" :label="action==='activate'?'套餐授权码':'设备注册码'">
+          <el-input v-model.trim="form.Code" autocomplete="off" :placeholder="action==='activate'?'输入平台管理员提供的授权码':'输入盒子本地页面生成的注册码'"/>
+        </el-form-item>
+        <p v-if="action==='activate'">激活后额度累加、有效期统一顺延，同一码只能使用一次。</p>
+        <div v-if="action==='activate' && estimate" class="notice">
+          <b>续期 {{estimate.Months}} 个月 · 至 {{date(estimate.Until)}}</b>
+          <span>本次增加 · {{describe(estimate.Added)}}</span>
+          <span>激活后 · {{describe(estimate.Limits)}}</span>
+        </div>
+        <el-form-item v-if="'Name' in form" :label="action==='terminal'?'模拟盒子名称':action==='camera'?'摄像头名称':'任务名称'">
+          <el-input v-model.trim="form.Name" maxlength="60" placeholder="请输入名称"/>
+        </el-form-item>
+        <el-form-item v-if="'Group' in form" label="设备分组"><el-input v-model.trim="form.Group" maxlength="60"/></el-form-item>
+        <template v-if="action==='deploy'">
+          <el-form-item label="应用版本">
+            <el-select v-model="chosen" placeholder="选择应用版本" @change="choose">
+              <el-option v-for="a in options" :key="key(a)" :value="key(a)" :label="(a.Sample?'[示例] ':'')+a.Name+' · V'+a.Version" />
+            </el-select>
+          </el-form-item>
+          <p>可选示例应用或当前项目已绑定模型的 BM1684X 应用。测试只验证授权和依赖，不传输权重。</p>
+          <template v-if="selected">
+            <p>包含模型 · {{selected.Models.join('、')}}</p>
+            <el-form-item :label="'本次分配路数（当前 '+minimum+' 路）'">
+              <el-input-number v-model="form.App.Streams" :min="minimum||1" :max="16" :precision="0"/>
+            </el-form-item>
+            <p v-if="estimate">本次新增 {{estimate.Streams}} 路应用授权，{{estimate.Models}} 个模型授权。提交时将重新校验余额。</p>
+            <p v-else>请先核对本次新增额度。已安装的应用只能增配，卸载后可重新分配。</p>
+          </template>
+        </template>
+        <template v-if="action==='task'">
+          <el-form-item label="摄像头"><el-select v-model="form.Camera"><el-option v-for="(name,id) in box.Cameras" :key="id" :label="name" :value="id"/></el-select></el-form-item>
+          <div v-for="a in apps" :key="a.ID" class="params">
+            <el-checkbox :model-value="!!form.Settings[a.ID]" @change="flag=>toggle(a.ID,flag)">{{a.Name}} · V{{a.Version}}</el-checkbox>
+            <div v-if="form.Settings[a.ID]" class="tools">
+              <label>置信度 % <el-input-number v-model="form.Settings[a.ID].Confidence" :min="1" :max="100" :precision="0" size="small"/></label>
+              <label>告警间隔（秒）<el-input-number v-model="form.Settings[a.ID].Interval" :min="0" :max="86400" :precision="0" size="small"/></label>
+            </div>
+          </div>
+        </template>
+        <el-checkbox v-if="'Offline' in form" v-model="form.Offline">离线交付，使用文件和回执</el-checkbox>
+        <el-form-item v-if="'File' in form || (action==='bind' && form.Offline)" :label="action==='bind'?'注册码文件':action==='confirm'?'回执文件':'离线包'">
+          <input type="file" accept=".json" @change="readFile"/>
+        </el-form-item>
+        <p v-if="action==='unbind'">解绑会使该设备上的全部应用授权失效，确认后返还设备、应用及不再引用的模型额度。请先停止所有任务。</p>
+        <p v-if="action==='uninstall'">卸载「{{box.Apps[form.ID].Name}}」将释放 {{box.Apps[form.ID].Streams}} 路及未被其他应用引用的模型。请先停止关联任务。</p>
+        <p v-if="['start','stop','deleteTask'].includes(action)">{{labels[action]}}「{{box.Tasks[form.ID].Name}}」。任务启停只改变本地运行占用。</p>
       </el-form>
-      <template #footer><el-button :disabled="busy" @click="form=null">取消</el-button>
-        <el-button type="primary" :loading="busy" @click="submit">确认</el-button></template>
+      <template #footer>
+        <el-button :disabled="busy" @click="close">取消</el-button>
+        <el-button type="primary" :loading="busy" @click="submit">{{['deploy','activate'].includes(action)&&!estimate?'核对额度':'确认'}}</el-button>
+      </template>
+    </el-dialog>
+    <el-dialog :model-value="!!result" :title="result?.title" width="min(500px,94vw)" :close-on-click-modal="false" @close="result=null">
+      <template v-if="result">
+        <p>{{customer?.name}} · {{result.tip}}</p>
+        <el-input v-if="result.Code" :model-value="result.Code" readonly @focus="$event.target.select()"/>
+        <div class="tools result">
+          <el-button v-if="result.kind!=='issue'" @click="save(result)">下载{{result.title}}</el-button>
+          <el-button v-if="result.Code" :disabled="busy" type="primary" @click="useCode">使用此码激活</el-button>
+          <el-button v-else @click="result=null">完成</el-button>
+        </div>
+      </template>
     </el-dialog>
   </main>
 </template>
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import {computed,ref,watch,onMounted} from 'vue'
+import {useRoute,useRouter} from 'vue-router'
+import {ElMessage} from 'element-plus'
 import request from '../../api/request'
-import { useUserStore } from '../../store/user'
+import {useUserStore} from '../../store/user'
+import History from './edge/History.vue'
+import {labels,steps,fields,key,makeRequest} from './edge/catalog.js'
+
 const store=useUserStore(), route=useRoute(), router=useRouter()
-const labels={pool:'设置项目额度', register:'登记模拟设备', group:'调整分组', grant:'签发测试授权', revoke:'撤销测试授权', export:'导出离线包', receipt:'模拟回执'}
-const hints={pool:'额度只在当前测试项目内使用。', register:'生成独立的模拟身份，初始授权为 0 路。', grant:'生成新修订，上一修订未使用的离线包将失效。', revoke:'收到停用回执后才释放路数。', export:'离线包仅保存在隔离账本内，供模拟设备导入。', receipt:'模拟设备将导入离线包并提交签名回执。'}
-const projects=ref([]), pid=ref(), data=ref(), busy=ref(false), group=ref(''), form=ref(), target=ref(), until=ref()
-const empty=ref('暂无可访问的企业项目'), tab=ref('history'), page=ref(1)
-const licenses=computed(()=>route.name==='edgeLicenses')
-const project=computed(()=>projects.value.find(p=>p.id===pid.value))
-const groups=computed(()=>[...new Set(data.value?.devices.map(d=>d.group))])
-const rows=computed(()=>data.value?.devices.filter(d=>!group.value||d.group===group.value))
-const can=op=>project.value?.manage && (op!=='pool'||store.isAdmin) && store.hasPerm('ai:edge:'+({pool:'pool',group:'manage',register:'manage',grant:'issue',revoke:'issue',export:'deliver',receipt:'deliver'})[op])
-const date=ts=>ts ? new Date(ts*1000).toLocaleString('zh-CN',{hour12:false}) : '—'
-let serial=0
-async function load(){
-  const key=++serial
-  data.value=null
-  if (!pid.value) return
+const current=computed(()=>steps.find(s=>s.name===route.name)||steps[0])
+const mode=computed(()=>current.value.mode)
+const customers=ref([]), platform=ref(false), state=ref(null), busy=ref(false), failure=ref('')
+const device=ref(''),form=ref(null),result=ref(null),retry=ref(null),chosen=ref(''),estimate=ref(null),locked=ref('')
+const customer=computed(()=>{
+  if(route.query.customer)return customers.value.find(c=>String(c.id)===route.query.customer)
+  if(route.query.project)return customers.value.find(c=>c.projects.some(p=>String(p.id)===route.query.project))
+  return customers.value[0]
+})
+const project=computed(()=>route.query.project?customer.value?.projects.find(p=>String(p.id)===route.query.project):customer.value?.projects[0])
+const valid=computed(()=>state.value?.Until>state.value?.Now)
+const boxes=computed(()=>state.value?.Boxes||[])
+const box=computed(()=>boxes.value.find(b=>b.ID===device.value))
+const apps=computed(()=>Object.values(box.value?.Apps||{}))
+const tasks=computed(()=>Object.values(box.value?.Tasks||{}))
+const options=computed(()=>(state.value?.Apps||[]).filter(a=>(!locked.value||a.ID===locked.value)&&a.Version>=(box.value?.Apps[a.ID]?.Version||1)))
+const selected=computed(()=>options.value.find(a=>key(a)===chosen.value))
+const minimum=computed(()=>box.value?.Apps[selected.value?.ID]?.Streams||0)
+const action=computed(()=>form.value?.Action)
+const title=computed(()=>labels[action.value]||'')
+const isCloud=computed(()=>['activate','issue'].includes(action.value))
+const can=right=>store.hasPerm('ai:edge:'+right)&&(right==='activate'||project.value?.manage)
+const occupied=id=>tasks.value.filter(t=>t.Running&&t.Settings[id]).length
+const metrics=computed(()=>fields.map(([key,name,unit,icon])=>{
+  const s=state.value
+  return {key,name,unit,icon,stat:key==='Trained',used:s.Used[key]??s[key],limit:s.Limits[key],held:s.Reserved[key]||0}
+}))
+const number=n=>n==null?'—':n>0&&n<.001?'<0.001':Number(n.toFixed(3))
+const date=t=>new Date(t*1000).toLocaleString('zh-CN',{hour12:false})
+const describe=q=>fields.filter(([k])=>k in q).map(([k,name,unit])=>name+' '+(q[k]===-1?'无限制':q[k]+unit)).join(' · ')
+function link(it){
+  return {name:it.name,query:{customer:customer.value?.id,project:project.value?.id}}
+}
+function selectCustomer(id){router.replace({query:{customer:id}})}
+function selectProject(id){router.replace({query:{customer:customer.value.id,project:id}})}
+function goBox(row,index){const to=link(steps[index]);to.query.device=row.ID;router.push(to)}
+let generation=0
+function path(cloud=false){
+  return '/ai/projects/accounts/'+customer.value.id+'/'+(cloud?0:project.value?.id||0)
+}
+async function refresh(){
+  const serial=++generation
+  if(!customer.value){busy.value=false;state.value=null;return}
   busy.value=true
-  try {
-    const res=await request.get('/ai/projects/'+pid.value+'/edge/devices')
-    if(key!==serial) return
-    data.value=res.data
-    page.value=1
-    if (!groups.value.includes(group.value)) group.value=''
-  } catch { empty.value='授权服务暂不可用，请刷新重试' }
-  finally { if(key===serial) busy.value=false }
+  try{
+    const r=await request.get(path())
+    if(serial!==generation)return
+    state.value=r.data
+    if(!box.value)device.value=boxes.value.find(b=>b.ID===route.query.device)?.ID||boxes.value[0]?.ID
+  }catch{if(serial===generation){state.value=null;failure.value='加载失败，请刷新重试'}}
+  finally{if(serial===generation)busy.value=false}
 }
-function select(id){router.replace({query:{project:id}})}
-function sync(){
-  form.value=null
-  group.value=''
-  pid.value=route.query.project ? projects.value.find(p=>String(p.id)===route.query.project)?.id : projects.value[0]?.id
-  empty.value=route.query.project ? '当前身份无法访问此项目，请重新选择' : '暂无可访问的企业项目'
-  load()
-}
-watch(()=>route.query.project,sync)
 onMounted(async()=>{
   busy.value=true
-  try { projects.value=(await request.get('/ai/projects/edge/projects')).data }
-  catch {empty.value='项目加载失败，请刷新页面';return}
-  finally {busy.value=false}
-  sync()
+  try{
+    const {data}=await request.get('/ai/projects/accounts')
+    customers.value=data.customers
+    platform.value=data.platform
+    await refresh()
+  }catch{failure.value='无法读取客户账户';busy.value=false}
 })
-function edit(action,d){
-  target.value=d
-  const values={action, revision:data.value.revision, request:Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')}
-  if(d) Object.assign(values,{device:d.id,version:d.version})
-  if(action==='pool') values.streams=data.value.pool||4
-  if(action==='register') Object.assign(values,{name:'',group:'默认分组'})
-  if(action==='group') values.group=d.group
-  if(action==='grant'){
-    values.streams=d.streams||1
-    until.value=new Date((Math.max(data.value.now,d.end)+30*86400)*1000)
-  }
-  form.value=values
+watch(()=>route.fullPath,()=>{
+  state.value=null;result.value=null;form.value=null;device.value='';retry.value=null
+  if(customers.value.length)refresh()
+})
+watch(()=>[form.value?.Code,form.value?.App?.Streams,chosen.value,form.value?.Offline],()=>{estimate.value=null})
+function open(Action,data={}){
+  if(busy.value)return
+  chosen.value='';estimate.value=null;locked.value=''
+  const base={Action,Request:makeRequest(),Revision:state.value.Revision}
+  if(Action==='issue')Object.assign(base,{Months:1,Limits:{Hours:100,GB:500,Devices:3,Streams:16,Models:4}})
+  if(['terminal','camera'].includes(Action))base.Name=''
+  if(['activate','bind'].includes(Action))base.Code=''
+  if(Action==='bind')base.Group='默认组'
+  if(['deploy','uninstall','unbind','bind'].includes(Action))base.Offline=false
+  if(['deploy','uninstall','camera','task','start','stop','deleteTask'].includes(Action))base.Device=box.value.ID
+  if(['confirm','receive'].includes(Action))base.File=''
+  form.value={...base,...data}
+}
+function editTask(t){
+  const settings=JSON.parse(JSON.stringify(t?.Settings||{}))
+  for(const id in settings)if(!box.value.Apps[id])delete settings[id]
+  open('task',{ID:t?.ID||'',Name:t?.Name||'',Camera:t?.Camera||Object.keys(box.value.Cameras)[0],Settings:settings})
+}
+function toggle(id,flag){
+  if(flag)form.value.Settings[id]={Confidence:60,Interval:30}
+  else delete form.value.Settings[id]
+}
+function editDeploy(a){
+  open('deploy');locked.value=a.ID
+  if(options.value.length){chosen.value=key(options.value.at(-1));choose()}
+}
+function choose(){
+  const a=selected.value
+  if(a)form.value.App={ID:a.ID,Version:a.Version,Streams:minimum.value||1}
+}
+function close(){if(!busy.value)form.value=null}
+function useCode(){
+  const {Code,kind}=result.value
+  result.value=null
+  open(kind==='issue'?'activate':'bind',{Code})
+}
+function save(item){
+  const blob=new Blob([JSON.stringify({kind:item.kind,value:item.File||item.Code})],{type:'application/json'})
+  const el=document.createElement('a')
+  el.href=URL.createObjectURL(blob);el.download='V4-'+item.kind+'.json';el.click()
+  setTimeout(()=>URL.revokeObjectURL(el.href),1000)
+}
+async function readFile(event){
+  const file=event.target.files[0], target=form.value
+  if(!file)return
+  try{
+    if(file.size>12000)throw Error()
+    const parsed=JSON.parse(await file.text())
+    if(parsed.kind!==({bind:'terminal',receive:'order',confirm:'receipt'})[target.Action]||typeof parsed.value!=='string')throw Error()
+    target[target.Action==='bind'?'Code':'File']=parsed.value
+  }catch{target[target.Action==='bind'?'Code':'File']='';ElMessage.error('请使用对应步骤生成的 V4 文件')}
+}
+async function downloadOrder(t){
+  const r=await request.post(path(),{Action:'file',Request:makeRequest(),Revision:state.value.Revision,ID:t.ID})
+  save({kind:'order',File:r.data.File})
 }
 function submit(){
-  const command={...form.value}
-  if(command.action==='grant') command.end=Math.floor(+until.value/1000)
-  if(['name','group','streams','end'].some(k=>k in command&&!command[k])) return ElMessage.warning('请填写完整信息')
-  send(command)
+  const f=form.value
+  if(f.Action==='deploy'&&!f.App)return ElMessage.warning('请先选择应用')
+  if(['Name','Code','File','Group'].some(k=>k in f&&!f[k]))return ElMessage.warning('请填写完整信息或选择文件')
+  if(f.Action==='task'&&!Object.keys(f.Settings).length)return ElMessage.warning('请至少选择一个应用')
+  const data=JSON.parse(JSON.stringify(f))
+  if(f.Action==='deploy'&&!estimate.value)data.Action='estimate'
+  if(f.Action==='activate'&&!estimate.value)data.Action='quote'
+  send({url:path(isCloud.value),data})
 }
-async function reconcile(item){
-  const id=pid.value, revision=store.contextRevision
-  try { await ElMessageBox.confirm('如果授权服务未收到原请求，将按原参数重试。确认继续？',labels[item.action]) } catch { return }
-  if(id===pid.value && revision===store.contextRevision) send(item)
-}
-async function send(command){
+async function send(job){
   if(busy.value)return
   busy.value=true
-  const id=pid.value
-  try {
-    await request.post('/ai/projects/'+id+'/edge/license-requests',command)
-    ElMessage.success(labels[command.action]+'成功')
-  } catch { /* The request interceptor reports the server message. */ }
-  finally {form.value=null; if(pid.value===id) await load()}
+  const serial=generation
+  const op=job.data.Action
+  try{
+    const {data}=await request.post(job.url,job.data)
+    if(serial!==generation)return
+    retry.value=null
+    if(op==='estimate'||op==='quote'){estimate.value=data.Delta||data;return}
+    form.value=null
+    if(data.Code)result.value={Code:data.Code,kind:op,title:op==='issue'?'套餐授权码':'设备注册码',tip:op==='issue'?'请妥善保存，仅完整展示一次':'仅供本测试客户使用，有效期 24 小时'}
+    else if(data.File)result.value={File:data.File,kind:op==='receive'?'receipt':'order',title:op==='receive'?'回执文件':'离线包',tip:op==='receive'?'请下载回执并交回云端确认':'请下载后在下方待确认订单中模拟盒子导入'}
+    else ElMessage.success({message:labels[op]+'成功',duration:1600})
+    await refresh()
+  }catch(e){
+    if(serial!==generation)return
+    if(e.response?.status===409){form.value=null;retry.value=null;await refresh()}
+    else if(!e.response||e.response.status>=500){retry.value=job;form.value=null}
+  }finally{if(serial===generation)busy.value=false}
 }
 </script>
 <style scoped>
-.edge{display:grid;gap:18px;color:var(--el-text-color-primary);min-width:0;grid-template-columns:minmax(0,1fr)}
-header,.tools,.bar,.pending{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-header,.bar,.pending{justify-content:space-between}
-h1,h2{margin:0;font-weight:600}h1{font-size:24px}h2{font-size:17px}
-.tools .el-select{width:240px;max-width:100%}.tools .el-button{margin:0}
-p,small{display:block;font-size:13px;color:var(--el-text-color-secondary);line-height:1.6}p{margin:6px 0 0}
-.summary,.panel,.pending{background:var(--el-bg-color);border:1px solid var(--el-border-color-lighter);border-radius:12px;padding:20px;min-width:0}
-.pending{background:var(--el-color-warning-light-9);font-size:14px}
-.summary{display:grid;grid-template-columns:repeat(4,1fr);font-size:13px}
-.summary div{padding-left:22px;border-left:1px solid var(--el-border-color-lighter)}
-.summary div:first-child{border:0;padding:0}
-strong{font-size:27px;font-weight:600;display:inline-block;margin-top:6px}
-.bar,.el-form p{margin-bottom:18px}.panel>p,.el-pagination{margin-top:16px}.history{padding-top:8px}
-@media(max-width:760px){.summary{grid-template-columns:repeat(2,1fr);gap:16px}.summary div{border:0;padding:0}.summary,.panel{padding:12px}.tools{gap:8px}.tools .el-select{width:192px}}
+.edge{display:grid;gap:18px;grid-template-columns:minmax(0,1fr);color:var(--el-text-color-primary)}
+header,.bar,.tools,nav,nav a,h1,h2,h3,.notice{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.bar{justify-content:space-between}
+h1,h2,h3{margin:0;font-weight:600}h1{font-size:24px}h2{font-size:17px}h3{font-size:14px;color:var(--el-text-color-regular)}
+p,small{display:block;font-size:13px;color:var(--el-text-color-secondary);line-height:1.65}
+p{margin:7px 0}.tools .el-button{margin:0}.tools .el-select{width:180px}
+nav{gap:6px;padding-bottom:2px;border-bottom:1px solid var(--el-border-color)}
+nav a{padding:10px 18px 14px;border-bottom:2px solid transparent;text-decoration:none;color:var(--el-text-color-regular);font-size:14px}
+nav a.active{border-color:var(--el-color-primary);color:var(--el-color-primary);font-weight:600}
+nav span{background:var(--el-fill-color);width:22px;line-height:22px;border-radius:50%;text-align:center;font-size:12px}
+nav .active span{background:var(--el-color-primary);color:white}
+.panel,.notice{min-width:0;background:var(--el-bg-color);border:1px solid var(--el-border-color-lighter);border-radius:12px;padding:22px}
+.notice{padding:12px 16px;font-size:14px;background:var(--el-color-warning-light-9)}.notice a{color:var(--el-color-primary)}
+.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.metric .el-icon{color:var(--el-color-primary);font-size:18px}.metric:nth-child(n+4) .el-icon{color:var(--el-color-success)}
+.digits{font-size:14px;color:var(--el-text-color-secondary);margin:16px 0}
+.digits b{font-size:29px;font-weight:600;color:var(--el-text-color-primary);font-variant-numeric:tabular-nums}
+.rule{height:6px;background:var(--el-fill-color);border-radius:8px}
+.metric p{margin-bottom:0}.el-tabs,.el-table,.result{margin-top:16px}
+.limit{display:grid;grid-template-columns:1fr 150px 84px;align-items:center;gap:10px;margin:10px 0}
+.limit .el-input-number{width:100%}.el-form p{margin-bottom:18px}
+.params,.ticket{border-top:1px solid var(--el-border-color-lighter);padding:12px 0}
+.params label{font-size:13px}.params .el-input-number{width:115px}
+@media(max-width:820px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.panel{padding:14px}.tools .el-select{width:148px}nav a{padding:9px 7px;gap:5px}.limit{grid-template-columns:1fr 110px 70px;font-size:12px}}
+@media(max-width:520px){.metrics{gap:8px}.digits b{font-size:21px}.digits{font-size:12px}.metric{padding:12px}nav{display:grid;grid-template-columns:1fr 1fr}.tools{gap:6px}}
 </style>
