@@ -228,3 +228,54 @@ def test_catalog_is_opt_in_and_read_only_even_with_model_edit_rights(tenants):
         db.session.commit()
     assert client.get(root, headers=a).status_code == 403
     assert client.get("/inventory", headers=a).json["models"] == 2
+
+
+def test_edge_outbox_permissions_reconciliation_and_tenant_boundary(tenants, monkeypatch):
+    from services import edge_preview as edge
+    from models.project import Activity
+
+    client, a, b, switched, forged = tenants
+    url = "/api/ai/projects/10/edge/"
+    state = url + "devices"
+    write = url + "license-requests"
+    body = dict(action="register", request="c" * 32, revision=1, group="测试", name="模拟")
+    assert client.get(state, headers=a).status_code == 403
+
+    def add_perm(action):
+        with client.application.app_context():
+            role = Role.query.filter_by(role_key="member").one()
+            role.menus.append(Menu(menu_name=action, perms="ai:edge:" + action))
+            db.session.commit()
+
+    add_perm("list")
+    client.application.config["EDGE_PREVIEW_WRITES"] = True
+    assert client.post(write, headers=a, json=body).status_code == 403
+    add_perm("manage")
+    for h in [b, switched, forged]:
+        assert client.get(state, headers=h).status_code == 403
+        assert client.post(write, headers=h, json=body).status_code == 403
+    assert client.post(write, headers=a, json=dict(body, org=20)).status_code == 400
+    assert client.post(write, headers=a, json=dict(body, revision=True)).status_code == 400
+    assert client.post(write, headers=a, json=dict(body, action="grant")).status_code == 403
+    calls = []
+
+    def exchange(payload):
+        assert payload["actor"] == payload["project"] == payload["org"] == 10
+        if payload["action"] == "state":
+            return {"preview": True}
+        if payload["action"] == "lookup":
+            return {"found": payload["request"] in calls}
+        calls.append(payload["request"])
+        raise OSError("timeout after service commit")
+
+    monkeypatch.setattr(edge, "exchange", exchange)
+    assert client.post(write, headers=a, json=body).status_code == 503
+    assert client.get(state, headers=a).json["data"]["pending"] == [body]
+    for _ in range(2):
+        assert client.post(write, headers=a, json=body).status_code == 200
+    assert client.post(write, headers=a, json=dict(body, name="different")).status_code == 409
+    assert client.get(state, headers=a).json["data"]["pending"] == []
+    assert calls == [body["request"]]
+    with client.application.app_context():
+        assert edge.EdgeRequest.query.one().status == "accepted"
+        assert Activity.query.filter_by(project=10, author=10).count() == 1

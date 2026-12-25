@@ -1,0 +1,23 @@
+[Unit]
+Description=Isolated project licensing preview (simulated devices only)
+StartLimitIntervalSec=120
+StartLimitBurst=4
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/tigerpro-p01/p02
+ExecStart=/bin/bash %h/.local/share/tigerpro-p01/p02/run-preview
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+Nice=15
+CPUQuota=35%
+MemoryMax=256M
+MemorySwapMax=0
+TasksMax=48
+LimitCORE=0
+LimitFSIZE=128M
+
+[Install]
+WantedBy=default.target

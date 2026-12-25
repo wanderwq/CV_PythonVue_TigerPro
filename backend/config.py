@@ -10,6 +10,10 @@ load_dotenv(Path(__file__).resolve().parent / ".env")
 
 
 class Config:
+    EDGE_PREVIEW_SOCKET = os.getenv("EDGE_PREVIEW_SOCKET")
+    EDGE_PREVIEW_TOKEN_FILE = os.getenv("EDGE_PREVIEW_TOKEN_FILE")
+    EDGE_PREVIEW_WRITES = os.getenv("EDGE_PREVIEW_WRITES") == "1"
+
     CPU_ASR_THREADS = int(os.getenv('CPU_ASR_THREADS', '4'))
     CPU_ASR_TIMEOUT_SECONDS = int(os.getenv('CPU_ASR_TIMEOUT_SECONDS', '1800'))
     MOSS_MUSIC_EXECUTABLE = os.getenv('MOSS_MUSIC_EXECUTABLE', '')

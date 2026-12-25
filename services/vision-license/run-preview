@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")"
+mkdir -p ledger channel
+exec 9>ledger/exclusive
+flock -n 9
+if [[ ! -f ledger/PREVIEW_ONLY ]]; then
+  [[ ! -e ledger/test-cloud && ! -e ledger/sim ]]
+  printf 'tiger-preview-v1\n' > ledger/PREVIEW_ONLY
+fi
+if [[ ! -e channel/credential ]]; then
+  /usr/bin/python3 -I -B -c 'import secrets;print(secrets.token_urlsafe(48))' >channel/credential
+fi
+# Exclusive per-workspace lock above. Only remove a stale test socket.
+if [[ -S channel/preview.sock ]]; then unlink channel/preview.sock; fi
+/usr/bin/bwrap --unshare-all --unshare-user --disable-userns --die-with-parent --cap-drop ALL \
+  --proc /proc --dev /dev --tmpfs /tmp --clearenv \
+  --ro-bind "$PWD/vision-preview" /preview --bind "$PWD/ledger" /state --bind "$PWD/channel" /bridge \
+  --chdir /state /preview /state /bridge/preview.sock /bridge/credential

@@ -21,6 +21,7 @@ from models.training import TrainingDataset, TrainingJob
 from security import current_user, has_perm, permission_required
 from services import releases as rel, asset_access as access
 from services.organization_auth import current_context
+from services.edge_preview import attach_edge
 from services.training import normalize_train_hyperparams, test_predict
 
 project_bp = Blueprint("projects", __name__, url_prefix="/api/ai/projects")
@@ -50,6 +51,9 @@ def project_for(pid, owner=False):
     if p.org != org and not (user.is_admin and org is None):
         raise Forbidden("请切换项目所属组织")
     return p
+
+
+attach_edge(project_bp, project_for)
 
 
 def audit(pid, action, aid=None, **info):

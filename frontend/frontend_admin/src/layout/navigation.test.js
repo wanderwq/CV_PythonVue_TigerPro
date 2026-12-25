@@ -82,3 +82,12 @@ test('the ten centers preserve permission-filtered destinations and project shor
   assert.deepEqual(entries.find(m => m.path === '/ai/ocr').parents, ['extensions','documents'])
   assert.equal(links([tree[2]]).some(m => m.path === '/ai/projects'), false)
 })
+
+test('edge permission adds device licensing separately from asset sharing', () => {
+  const paths = allowed => navigationEntries(buildNavigation(tree, true, true, allowed)).map(activeMenuKey)
+  for (const path of ['/ai/edge-devices', '/ai/edge-licenses']) {
+    assert.equal(paths(false).includes(path), false)
+    assert.equal(paths(true).includes(path), true)
+  }
+  assert.ok(paths(true).includes('/ai/projects?tab=4'))
+})

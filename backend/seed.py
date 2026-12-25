@@ -717,6 +717,10 @@ def seed_ai_menus():
     _ensure_ai_menu(2601, 260, "训练查询", "F", "ai:training:query", grant_common=True)
     _ensure_ai_menu(2602, 260, "训练新增", "F", "ai:training:add")
     _ensure_ai_menu(2603, 260, "训练修改", "F", "ai:training:edit")
+    for mid, name, action in [(2605, "边缘设备与授权查询", "list"), (2606, "模拟设备管理", "manage"),
+                              (2607, "测试项目额度", "pool"), (2608, "测试授权签发", "issue"),
+                              (2609, "模拟离线交付", "deliver")]:
+        _ensure_ai_menu(mid, 260, name, "F", "ai:edge:" + action)
     _ensure_ai_menu(2604, 260, "训练删除", "F", "ai:training:remove")
     _regroup_model_menus()
     _regroup_eva_pipeline_menus()

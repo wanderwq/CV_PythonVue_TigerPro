@@ -33,7 +33,7 @@ export function activeMenuKey({ path, query }) {
   return path
 }
 
-export function buildNavigation(routers, canListModels, canManageApps = true) {
+export function buildNavigation(routers, canListModels, canManageApps = true, canListEdge = false) {
   const available = new Map(leaves(routers).map(m => [m.path, m]))
   // The workshop is a client route. The scenarios page also supports older menu seeds.
   available.delete('/index')
@@ -83,8 +83,12 @@ export function buildNavigation(routers, canListModels, canManageApps = true) {
       ]),
     ] },
     { name: '交付与运维', items: [
-      submenu('devices', '设备中心', 'Monitor', [take('/camera'), take('/camera/wall', shortcuts[3]), take('/ai/alert')]),
-      project && { ...project, query:{tab:'4'}, name:'授权中心', alias:'项目资产共享授权', icon:'Key' },
+      submenu('devices', '设备中心', 'Monitor', [
+        canListEdge && { path:'/ai/edge-devices', name:'边缘设备', icon:'Monitor' }, take('/camera'), take('/camera/wall', shortcuts[3]), take('/ai/alert')]),
+      canListEdge ? submenu('licenses', '授权中心', 'Key', [
+        { path:'/ai/edge-licenses', name:'设备授权', icon:'Key' },
+        project && { ...project, query:{tab:'4'}, name:'资产共享授权', icon:'Share' },
+      ]) : project && { ...project, query:{tab:'4'}, name:'授权中心', alias:'项目资产共享授权', icon:'Key' },
       project && canManageApps && { ...project, query:{tab:'3'}, name:'部署中心', alias:'项目应用部署', icon:'Promotion' },
     ] },
   ]
