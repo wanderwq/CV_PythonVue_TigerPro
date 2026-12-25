@@ -6,7 +6,7 @@
       </div>
       <el-button v-if="can('manage')" type="primary" @click="open('bind')">激活实机</el-button>
     </div>
-    <el-empty v-if="!boxes.length&&!jobs.length" description="在盒端安装并登记设备证书，复制 SE7 注册码，然后选择在线或离线激活。"/>
+    <el-empty v-if="!boxes.length&&!jobs.some(j=>j.op==='bind'&&['queued','sent','offline'].includes(j.state))" description="在盒端安装并登记设备证书，复制 SE7 注册码，然后选择在线或离线激活。"/>
     <div v-if="boxes.length" class="line">
       <el-select v-model="chosen" class="chooser" placeholder="选择设备">
         <el-option v-for="b in boxes" :key="b.ID" :value="b.ID" :label="b.Name+' · '+b.Group"/>
@@ -164,7 +164,7 @@
           <el-form-item :label="'再次输入设备编号确认 '+box.ID"><el-input v-model.trim="form.confirm"/></el-form-item>
         </template>
         <el-checkbox v-else-if="form.op!=='watch'" v-model="form.offline">离线交付，手动导入包并上传回执</el-checkbox>
-        <p v-if="form.offline">回执上传前，额度保持预留，设备暂时不能接收新操作。</p>
+        <p v-if="form.offline">下载离线包，在现场管理页导入并下载回执，再回到本页上传。回执确认前保留原有占用或预留，设备暂时不能接收新操作。</p>
       </el-form>
       <template #footer>
         <el-button :disabled="busy" @click="visible=false">取消</el-button>
@@ -285,7 +285,9 @@ async function receipt(e,j){
   const file=e.target.files[0]
   e.target.value=''
   if(!file)return
-  await request.post(url+'/'+j.id+'/file',file,{headers:{'Content-Type':'application/octet-stream'}})
+  if(!file.size||file.size>2000000)return ElMessage.warning('请选择有效的 CMS 回执，大小不超过 2 MB')
+  const packet=await file.arrayBuffer()
+  await request.post(url+'/'+j.id+'/file',packet,{headers:{'Content-Type':'application/octet-stream'}})
   await load()
   emit('refresh')
 }
