@@ -2,7 +2,7 @@
   <section class="fleet panel">
     <div class="line">
       <div><h2>现场设备 · {{ boxes.length }} 台</h2>
-        <p>激活占用 1 台设备。应用安装后按路数计费，同一客户下的相同模型只占用一次。</p>
+        <p>激活占用 1 台设备。应用安装后按路数占用额度，同一客户下的相同模型只占用一次。</p>
       </div>
       <el-button v-if="can('manage')" type="primary" @click="open('bind')">激活实机</el-button>
     </div>
@@ -20,6 +20,7 @@
       </div>
       <el-alert v-if="status.error||node.pending" :title="status.error||'正在等待设备回执，操作进度见下方记录。'" :closable="false" type="warning"/>
       <fieldset :disabled="!!node.pending||busy">
+        <template v-if="mode!=='tasks'">
         <div class="line">
           <h3>应用与路数</h3>
           <el-button type="primary" v-if="can('deliver')" @click="open('deploy')">下发应用</el-button>
@@ -33,6 +34,8 @@
             <el-button text type="danger" :disabled="!!slots(a.ID)" @click="open('uninstall',a)">卸载</el-button>
           </div>
         </div>
+        </template>
+        <template v-if="mode!=='deploy'">
         <div class="line">
           <h3>摄像头 · {{Object.keys(box.Cameras).length}} / {{box.Capacity}}</h3>
           <el-button v-if="can('operate')" @click="open('camera')">添加摄像头</el-button>
@@ -77,7 +80,8 @@
             <el-button v-if="data.review&&can('operate')" @click="review(e)">复核脱敏样本</el-button>
           </div>
         </details>
-        <div class="line" v-if="can('manage')">
+        </template>
+        <div class="line" v-if="mode==='devices'&&can('manage')">
           <h3>设备维护</h3>
           <div><el-button text @click="open('group')">调整分组</el-button>
             <template v-if="data.admin">
@@ -95,6 +99,7 @@
       <div class="row" v-for="j in jobs.slice(0,limit)" :key="j.id">
         <span>{{stamp(j.created)}} · {{j.device.slice(0,10)}} · {{names[j.op]}} · 操作人 #{{j.author}}</span>
         <b :class="{failed:j.state==='failed'}">{{ j.due>now?'预约 '+stamp(j.due):stages[j.state] }} {{j.reason}}</b>
+        <el-button v-if="j.state==='preparing'" @click="retry(j)">恢复交付</el-button>
         <div v-if="j.state==='offline'">
           <el-button text type="primary" @click="download(j)">下载离线包</el-button>
           <label>上传回执 <input type="file" accept=".cms" @change="receipt($event,j)"></label>
@@ -155,7 +160,7 @@
         <p v-if="form.op==='uninstall'">盒端完成卸载后返还应用路数，最后一次模型引用移除后返还模型授权。</p>
         <p v-if="form.op==='unbind'">请先卸载全部应用。完成解绑后设备额度返还，盒端任务和摄像头配置将清空。</p>
         <template v-if="maintenance">
-          <p>操作可能中断任务。当前运行任务为 {{running||'无'}}。</p>
+          <p>仅在线设备可维护，指令 2 分钟内有效。操作可能中断任务。当前运行任务为 {{running||'无'}}。</p>
           <el-form-item :label="'再次输入设备编号确认 '+box.ID"><el-input v-model.trim="form.confirm"/></el-form-item>
         </template>
         <el-checkbox v-else-if="form.op!=='watch'" v-model="form.offline">离线交付，手动导入包并上传回执</el-checkbox>
@@ -173,7 +178,7 @@ import {computed,onMounted,onBeforeUnmount,ref} from 'vue'
 import {ElMessage} from 'element-plus'
 import request from '../../../api/request'
 import {key,labels,makeRequest} from './catalog'
-const props=defineProps({state:Object,pid:Number,can:Function})
+const props=defineProps({state:Object,pid:Number,can:Function,mode:String})
 const emit=defineEmits(['refresh'])
 const data=ref({nodes:{},jobs:[]}),chosen=ref(''),busy=ref(false),limit=ref(8),now=ref(Date.now()/1000)
 const visible=ref(false),form=ref(null),subject=ref(''),release=ref(''),targets=ref([]),due=ref(null),streams=ref(1)
@@ -265,6 +270,10 @@ async function submit(){
     else ElMessage.warning('已提交 '+sent+' / '+list.length+' 台，请检查失败设备')
     visible.value=false
   }finally{busy.value=false;await load();emit('refresh')}
+}
+async function retry(j){
+  await request.post(url+'/'+j.id+'/retry',{}, {timeout:90000})
+  await load()
 }
 async function download(j){
   const blob=await request.get(url+'/'+j.id+'/file',{responseType:'blob',timeout:60000})

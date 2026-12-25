@@ -203,6 +203,10 @@ def submit(scope, body):
         raise ValueError("请先等待上一次操作完成或上传离线回执")
     state = account.call(dict(scope, Action="state"))
     data, extra = prepare(body, scope, state, device, rid)
+    if data["Action"] in ("upgrade","restore","reboot","watch"):
+        if not node.seen or now()-node.seen>=25:
+            raise ValueError("设备已离线，恢复在线后再操作")
+        extra["until"] = now()+120
     extra.update(localRevision=node.status.get("_local",0))
     due = account.integer(body.get("due", 0), 0, now() + 86400 * 30)
     offline = body.get("offline", False)
@@ -310,6 +314,20 @@ def attach_fleet(bp, project_for):
             nodes[n.id] = dict(status=status, localRevision=n.status.get("_local",0), seq=n.seq, seen=n.seen, online=now()-n.seen < 25, pending=n.pending)
         return jsonify(code=0, data=dict(nodes=nodes, jobs=[public(j) for j in pending+recent],
                                          admin=current_user().is_admin, review=has_perm(current_user(), "ai:training:edit")))
+
+    @bp.post("/<int:pid>/fleet/<rid>/retry")
+    @permission_required("ai:edge:list")
+    def retry_fleet(pid, rid):
+        scope = scope_for(pid, True)
+        with serial():
+            job = FleetJob.query.filter_by(id=rid, project=pid).first_or_404()
+            access(job.op)
+            cert = peer(job.device, pid, scope["Org"])[0]
+            node = db.session.get(FleetNode, job.device)
+            if node.pending != job.id or job.state != "preparing":
+                raise ValueError("此订单无需重试")
+            resume(node, job, cert)
+            return jsonify(code=0, data=public(job))
 
     @bp.route("/<int:pid>/fleet/<rid>/file", methods=["GET", "POST"])
     @permission_required("ai:edge:list")

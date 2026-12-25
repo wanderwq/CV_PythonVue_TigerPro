@@ -88,7 +88,7 @@ export function buildNavigation(routers, canListModels, canManageApps = true, ca
     { name: '交付与运维', items: [
       submenu('devices', '设备中心', 'Monitor', [
         canListEdge && { path:'/ai/edge-devices', name:'边缘设备', icon:'Monitor' },
-        canListEdge && {path:'/ai/edge-tasks', name:'模拟盒子', icon:'Cpu'}, take('/camera'), take('/camera/wall', shortcuts[3]), take('/ai/alert')]),
+        canListEdge && {path:'/ai/edge-tasks', name:'边缘任务', icon:'Cpu'}, take('/camera'), take('/camera/wall', shortcuts[3]), take('/ai/alert')]),
       canListEdge ? submenu('licenses', '授权中心', 'Key', [
         { path:'/ai/edge-licenses', name:'账户授权', icon:'Key' },
         project && { ...project, query:{tab:'4'}, name:'资产共享授权', icon:'Share' },

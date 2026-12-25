@@ -97,7 +97,7 @@
             <el-radio-button :value="true">模拟环境</el-radio-button>
           </el-radio-group>
         </div>
-        <Fleet v-if="state.Fleet&&!simulated" :key="project.id" :pid="project.id" :state="state" :can="can" @refresh="refresh"/>
+        <Fleet v-if="state.Fleet&&!simulated" :key="project.id" :mode="mode" :pid="project.id" :state="state" :can="can" @refresh="refresh"/>
         <template v-else>
         <section v-if="mode==='devices'" class="panel">
           <div class="bar">
