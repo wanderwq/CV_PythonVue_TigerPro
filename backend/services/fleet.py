@@ -271,7 +271,7 @@ def submit(scope, body):
             raise ValueError("目标版本无法执行已安装应用的现场参数")
     if data["Action"]=="unbind":
         box=next((b for b in state["Boxes"] if b["ID"]==device),None)
-        if box and box["Apps"] and body.get("confirm")!=device:
+        if box and (box["Apps"] or node.status.get("impact")) and body.get("confirm")!=device:
             raise ValueError("解绑将停止全部任务并移除全部应用，请输入完整设备编号确认")
     if data["Action"] in ("upgrade","restore","reboot","watch"):
         if not node.seen or now()-node.seen>=25:
@@ -434,6 +434,8 @@ def attach_fleet(bp, project_for):
                 status.pop("preview", None)
             if not has_perm(current_user(), "ai:edge:operate"):
                 status.pop("events", None)
+            if not (has_perm(current_user(),"ai:edge:manage") or has_perm(current_user(),"ai:edge:deliver")):
+                status.pop("impact",None)
             if "events" in status:
                 status["events"] = [e for e in status["events"] if now()-86400 <= e["time"] <= now()+90]
             claim=db.session.get(DeviceClaim,n.id)

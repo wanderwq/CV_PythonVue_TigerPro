@@ -221,9 +221,18 @@
           </div>
         </template>
         <p v-if="form.op==='watch'">需现场开启预览许可。此次访问会记录操作人和时间。</p>
-        <p v-if="form.op==='uninstall'">盒端完成卸载后返还应用路数，最后一次模型引用移除后返还模型授权。受影响的任务将停用并等待重新关联。涉及任务 {{Object.values(box.Tasks).filter(t=>t.Settings[form.ID]).map(t=>t.Name).join('、')||'无'}}。</p>
+        <p v-if="form.op==='uninstall'">盒端完成卸载后返还应用路数，最后一次模型引用移除后返还模型授权。受影响的任务将停用并等待重新关联。<template v-if="!status.impact">涉及任务 {{Object.values(box.Tasks).filter(t=>t.Settings[form.ID]).map(t=>t.Name).join('、')||'无'}}。</template></p>
         <p v-if="form.op==='unbind'">将停止任务并移除 {{Object.keys(box.Apps).length}} 个应用。<template v-if="status.version?.startsWith('7.')">删除关联任务和计划，停用关联服务，保留原平台摄像头与历史事件。</template><template v-else>移除测试设备上的视频源和任务。</template>收到成功回执后返还设备额度、应用路数及无其他引用的模型额度。</p>
-        <el-form-item v-if="form.op==='unbind'&&Object.keys(box.Apps).length" :label="'输入设备编号确认 '+box.ID"><el-input v-model.trim="form.confirm"/></el-form-item>
+        <section v-if="['uninstall','unbind'].includes(form.op)&&status.impact" class="quote">
+          <b>影响范围 · {{node.online?'最近一次同步':'离线前的记录'}}</b>
+          <p v-if="!affected.length">没有关联任务、服务或已启用的巡检。</p>
+          <div v-for="(r,i) in affected" :key="i" class="row">
+            <span>{{({tasks:'任务',services:'服务',patrols:'巡检'})[r.group]}} · {{r.name}}</span>
+            <b>{{form.op==='unbind'&&(r.group==='tasks'||r.cascade)?'删除配置':r.group==='patrols'?'停止巡检':'停用并等待重新关联'}}</b>
+          </div>
+          <p v-if="node.localRevision!==form.localRevision">现场配置已更新，请关闭后重新确认。</p>
+        </section>
+        <el-form-item v-if="form.op==='unbind'&&(Object.keys(box.Apps).length||affected.length)" :label="'输入设备编号确认 '+box.ID"><el-input v-model.trim="form.confirm"/></el-form-item>
         <template v-if="maintenance">
           <p v-if="status.suiteSession">仅维护 18791 和配套测试推理服务，整机和原有服务保持运行。请先停止任务、文件作业及巡检。升级失败时恢复原版本。</p>
           <p>仅在线设备可维护，指令 2 分钟内有效。当前运行任务为 {{running||'无'}}。</p>
@@ -260,6 +269,7 @@ const box=computed(()=>boxes.value.find(b=>b.ID===chosen.value)||boxes.value[0])
 const taskApps=computed(()=>Object.values(box.value?.Apps||{}).filter(a=>a.ID!=='p5-native-vlm'))
 const node=computed(()=>data.value.nodes[box.value?.ID]||{})
 const status=computed(()=>node.value.status||{})
+const affected=computed(()=>(status.value.impact||[]).filter(r=>form.value?.op==='unbind'||r.apps.includes(form.value?.ID)))
 const actionName=op=>op==='reboot'&&status.value.suiteSession?'重启测试平台':names[op]
 const jobs=computed(()=>data.value.jobs)
 const batches=computed(()=>{
