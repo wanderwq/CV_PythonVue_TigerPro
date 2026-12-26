@@ -4,8 +4,26 @@
       <div><h2>现场设备 · {{ boxes.length }} 台</h2>
         <p>激活占用 1 台设备。应用安装后按路数占用额度，同一客户下的相同模型只占用一次。</p>
       </div>
-      <el-button v-if="can('manage')" type="primary" @click="open('bind')">激活实机</el-button>
+      <div><el-button v-if="data.admin" @click="products">标准应用目录</el-button>
+      <el-button v-if="can('manage')" type="primary" @click="open('bind')">激活实机</el-button></div>
     </div>
+    <el-dialog v-model="showProducts" title="标准应用目录" width="min(780px,94vw)" destroy-on-close>
+      <p>版本按逻辑模型编号计量。发布新配置不会更新已安装的应用。</p>
+      <el-table :data="catalogEntries" max-height="310">
+        <el-table-column label="应用" prop="name" min-width="160"/>
+        <el-table-column label="模型编号" min-width="180"><template #default="{row}">{{row.models.join('、')}}</template></el-table-column>
+        <el-table-column label="版本" prop="version" width="65"/>
+        <el-table-column label="组件"><template #default="{row}">{{row.size?Math.ceil(row.size/1048576)+' MiB':'外接'}}</template></el-table-column>
+        <el-table-column label="操作"><template #default="{row}"><el-button link type="primary" @click="editProduct(row)">新版本</el-button></template></el-table-column>
+      </el-table>
+      <el-button style="margin:16px 0" @click="product={engine:'vlm',name:'',model:'',confidence:50,previous:0}">新增外接 VLM</el-button>
+      <el-form v-if="product" label-width="110px">
+        <el-form-item label="显示名称"><el-input v-model="product.name" maxlength="48"/></el-form-item>
+        <el-form-item v-if="product.engine==='vlm'" label="模型编号"><el-input v-model="product.model" :disabled="!!product.previous" maxlength="48"/></el-form-item>
+        <el-form-item v-else label="默认置信度"><el-input-number :min="1" :max="100" v-model="product.confidence"/> %</el-form-item>
+        <el-form-item><el-button :loading="busy" type="primary" @click="publishProduct">发布配置 v{{product.previous+1}}</el-button></el-form-item>
+      </el-form>
+    </el-dialog>
     <el-empty v-if="!boxes.length&&!jobs.some(j=>j.op==='bind'&&['queued','sent','offline'].includes(j.state))" description="在现场管理页复制 PAIR 注册码或导出激活申请，然后选择在线或离线激活。"/>
     <div v-if="boxes.length" class="line">
       <el-select v-model="chosen" class="chooser" placeholder="选择设备">
@@ -20,6 +38,7 @@
       </div>
       <el-alert v-if="status.error||node.pending" :title="status.error||(status.installing?'设备正在下载或校验模型组件。':'正在等待设备回执，操作进度见下方记录。')" :closable="false" type="warning"/>
       <div class="line" v-if="can('manage')">
+        <span v-if="node.online && status.availableMiB!=null">可用存储 {{status.availableMiB}} MiB · 可用内存 {{status.memoryMiB}} MiB · 最近推理 {{status.runtimeBudgetMs}} ms</span>
         <span>当前负载建议上限 {{status.capacity||'待采集'}} 路 · 接入上限 {{box.Capacity}} 台</span>
         <el-button v-if="!node.frozen" text type="warning" @click="exception('freeze')">挂失冻结</el-button>
         <el-button v-else-if="data.admin" type="warning" @click="exception('recover')">人工核实解冻</el-button>
@@ -164,7 +183,7 @@
             </el-select>
           </el-form-item>
           <el-alert v-if="selected?.Contract?.Runtime==='se7-native-v1'" type="info" :closable="false"
-            :title="selected.ID==='p5-native-vlm'?'外接 VLM 按模型编号计量，需在盒端确认发送节点。':'需要 8791 融合版及匹配的原厂模型文件。安装成功后按一个模型计量，重复引用不重复扣减。'"/>
+            :title="selected.ID.startsWith('p5-native-vlm')?'外接 VLM 按模型编号计量，需在盒端确认发送节点。':'需要 8791 融合版及匹配的原厂模型文件。安装成功后按一个模型计量，重复引用不重复扣减。'"/>
           <el-form-item label="筛选设备">
             <el-select v-model="group" clearable placeholder="全部分组"><el-option v-for="g in groups" :key="g" :label="g" :value="g"/></el-select>
             <el-checkbox v-model="onlineOnly">仅在线 · {{selected?.Chip||'全部芯片'}}</el-checkbox>
@@ -266,7 +285,24 @@ const metrics={cpu:'CPU',memory:'内存',disk:'数据分区',root:'系统分区'
 const url='/ai/projects/'+props.pid+'/fleet'
 const boxes=computed(()=>props.state.Boxes.filter(b=>b.Real))
 const box=computed(()=>boxes.value.find(b=>b.ID===chosen.value)||boxes.value[0])
-const taskApps=computed(()=>Object.values(box.value?.Apps||{}).filter(a=>a.ID!=='p5-native-vlm'))
+const showProducts=ref(false),catalogEntries=ref([]),product=ref(null)
+async function products(){
+ const r=await request.get(url+'/products')
+ catalogEntries.value=r.data
+ product.value=null
+ showProducts.value=true
+}
+function editProduct(row){
+ const previous=Math.max(...catalogEntries.value.filter(v=>v.id===row.id).map(v=>v.version))
+ product.value={name:row.name,confidence:row.confidence,engine:row.engine,previous,
+  model:row.models[0].replace(/^native-(vlm-)?/,'')}
+}
+async function publishProduct(){
+ await ElMessageBox.confirm('将向有权限的项目开放这个配置版本，已安装应用保持原状。','确认发布')
+ busy.value=true
+ try{await request.post(url+'/products',product.value);await products();emit('refresh')}finally{busy.value=false}
+}
+const taskApps=computed(()=>Object.values(box.value?.Apps||{}).filter(a=>!a.ID.startsWith('p5-native-vlm')))
 const node=computed(()=>data.value.nodes[box.value?.ID]||{})
 const status=computed(()=>node.value.status||{})
 const affected=computed(()=>(status.value.impact||[]).filter(r=>form.value?.op==='unbind'||r.apps.includes(form.value?.ID)))

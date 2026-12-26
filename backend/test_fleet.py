@@ -90,3 +90,44 @@ def test_suite_bound_to_session_and_release(relay,monkeypatch,tmp_path):
         assert not call.called
     fleet.settle(node,job,receipt,dict(suiteSession='new',version='7.1.1'))
     assert node.pending is None and job.state=='done'
+
+
+def test_reassignment_only_after_receipted_unbind_and_clean_site(relay,tmp_path,monkeypatch):
+    import hashlib
+    from models.project import DeviceClaim
+    from services import enrollment
+    code='PAIR-'+'a'*32
+    node=FleetNode(id='b'*32,org=7,project=4,seq=23,seen=120,
+                   status={'events':[{'image':'private'}], '_local':42})
+    claim=DeviceClaim(id=node.id,org=7,project=4,seq=23,expiry=fleet.now()+600,
+                      proof=hashlib.sha256(code.encode()).hexdigest(),info={'version':'7.2.0'})
+    db.session.add_all([node,claim])
+    db.session.commit()
+    scope={'Project':8,'Org':11}
+    for clean,released in [(True,0),(False,23),(True,22)]:
+        claim.info=dict(version='7.2.0',clean=clean,released=released)
+        with pytest.raises(Forbidden):
+            enrollment.resolve(tmp_path,code,scope,None)
+        assert (claim.org,node.org)==(7,7)
+    claim.info=dict(version='7.2.0',clean=True,released=23)
+    assert enrollment.resolve(tmp_path,code,scope,None)==node.id
+    assert node.org==claim.org==11 and node.project==8 and node.seq==23 and not node.seen
+    assert 'events' not in node.status and 'released' not in claim.info
+
+
+def test_standard_product_history_and_distinct_models(relay):
+    from services import publications as p
+    initial=list(p.native_catalog())
+    change=dict(name='新检测配置',engine='sam3',confidence=60,previous=1)
+    assert p.release_native(change,1)==2
+    with pytest.raises(ValueError):
+        p.release_native(change,1)
+    external=dict(name='外接复核',engine='vlm',model='review-2',confidence=50,previous=0)
+    assert p.release_native(external,1)==1
+    updated=list(p.native_catalog())
+    assert updated[-2]['Models']==initial[0]['Models']
+    assert p.native_checked(initial[0])['version']==1
+    assert p.native_checked(updated[-2])['version']==2
+    assert updated[-1]['Models']!=initial[-1]['Models']
+    with pytest.raises(ValueError):
+        p.release_native(dict(external,model='../../x'),1)

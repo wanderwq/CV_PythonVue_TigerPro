@@ -183,7 +183,7 @@ def resume(node, job, cert):
         raise
     intent = account.call(dict(Action="intent", Hardware=node.id, Device=node.id, ID=job.id,
                                Actor=job.author, Org=node.org, Project=node.project))
-    cmd.update(box=intent["Desired"])
+    cmd.update(box=intent["Desired"], customer=node.org, project=node.project)
     packet = pack(TRUST, cert, cmd)
     tmp = folder() / (job.id + ".tmp")
     tmp.write_bytes(packet)
@@ -237,7 +237,7 @@ def submit(scope, body):
         raise ValueError("请先等待上一次操作完成或上传离线回执")
     state = account.call(dict(scope, Action="state"))
     data, extra = prepare(body, scope, state, device, rid, supports_native(node,registration))
-    if data["Action"]=="task" and "p5-native-vlm" in (data.get("Settings") or {}):
+    if data["Action"]=="task" and any(k.startswith("p5-native-vlm") for k in (data.get("Settings") or {})):
         raise ValueError("请在盒端巡检或推理引擎中使用外接 VLM 并确认发送目标")
     if data.get("App", {}).get("Contract", {}).get("Runtime") == "se7-native-v1" and not supports_native(node, registration):
         raise ValueError("请先安装支持内置应用的 8791 融合版")
@@ -353,6 +353,13 @@ def settle(node, job, receipt, status):
             claim.proof=None
             claim.expiry=0
             claim.seq=job.seq
+    if ok and job.op == "unbind":
+        # Clear telemetry with the binding. Only a new signed enrollment at
+        # this acknowledged sequence can claim a non-pinned device.
+        node.status = {"_released": job.seq, "_local": node.status.get("_local",0),
+                       "version":node.status.get("version","")}
+        if claim and not (TRUST / (node.id+".scope")).exists():
+            claim.info = dict(claim.info or {}, released=job.seq)
     node.pending, node.seq = None, job.seq
     job.state = "done" if ok else "failed"
     job.reason = "" if ok else str(receipt.get("reason") or "盒端执行失败")[:150]
@@ -407,6 +414,19 @@ def attach_fleet(bp, project_for):
             raise Forbidden("实机管理未开放")
         resource_hub.enabled(write)
         return account.account_info(project_for(pid, write).org, pid, project_for, write)
+
+    @bp.route("/<int:pid>/fleet/products", methods=["GET","POST"])
+    @permission_required("ai:edge:list")
+    def products(pid):
+        scope=scope_for(pid,request.method=="POST")
+        if not current_user().is_admin:
+            raise Forbidden("仅平台管理员可维护标准目录")
+        if request.method=="POST":
+            with serial():
+                return jsonify(code=0,data=publications.release_native(request.get_json(),scope["Actor"]))
+        return jsonify(code=0,data=[dict(name=m["name"],engine=m["engine"],id=m["app"],
+            version=m["version"],models=m["models"],confidence=m["fields"]["Confidence"]["Default"],
+            size=sum(c["size"] for c in m["components"])) for m in publications.product_versions()])
 
     @bp.route("/<int:pid>/fleet", methods=["GET", "POST"])
     @permission_required("ai:edge:list")

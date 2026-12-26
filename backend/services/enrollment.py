@@ -75,7 +75,11 @@ def register(trust, packet, offline=False):
             raise Forbidden("设备已冻结")
         claim.seq,claim.proof=token["seq"],token["proof"]
         claim.expiry=token["issued"]+(86400 if offline else 900)
+        released = (claim.info or {}).get("released")
         claim.info=dict(version=str(token.get("version",""))[:20],chip="BM1684X")
+        if released and released == token["seq"]:
+            claim.info["clean"] = token.get("cleanProfile") is True
+            claim.info["released"] = released
         os.replace(cert,registry()/(device+".pem"))
     db.session.flush()
     return claim
@@ -93,7 +97,14 @@ def resolve(trust, code, scope, packet):
     if fixed.exists() and not claim.org and tuple(map(int,fixed.read_text().split()))!=(org,pid):
         raise Forbidden("该设备已指定归属")
     if claim.org and (claim.org,claim.project)!=(org,pid):
-        raise Forbidden("该设备已关联其他项目")
+        node=db.session.get(FleetNode,claim.id)
+        if (fixed.exists() or not (claim.info or {}).get("clean") or not node or node.pending or not claim.seq or node.seq != claim.seq or
+                (claim.info or {}).get("released") != node.seq or
+                not re.fullmatch(r"7\.(?:[2-9]|[1-9]\d+)\.\d+",claim.info.get("version",""))):
+            raise Forbidden("该设备已关联其他项目")
+        node.org,node.project,node.seen=org,pid,0
+        node.status={"_local":node.status.get("_local",0),"version":claim.info["version"]}
+    claim.info={k:v for k,v in (claim.info or {}).items() if k!="released"}
     if not claim.org and claim.seq!=0 and not db.session.get(FleetNode,claim.id):
         raise ValueError("已有历史序号的设备须人工核实")
     claim.org,claim.project=org,pid

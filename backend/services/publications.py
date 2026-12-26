@@ -371,18 +371,56 @@ def native_manifest(engine):
                 components=[dict(name=k, size=n, sha256=h) for k, n, h in parts])
 
 
-def native_catalog():
+def product_versions():
+    from flask import has_app_context
     for key in NATIVE:
-        m = native_manifest(key)
+        yield native_manifest(key)
+    if has_app_context():
+        for row in ControlRecord.query.filter_by(org=0, project=0, kind="native-release").order_by(ControlRecord.id):
+            yield row.data["manifest"]
+
+
+def native_catalog():
+    for m in product_versions():
         yield dict(ID=m["app"], Name=m["name"], Version=m["version"], Models=m["models"],
                    Chip=m["chip"], Sample=False, Contract=dict(Digest=rel.fingerprint(m),
                                                               Runtime=m["runtime"], **m["fields"]))
 
 
 def native_checked(app):
-    for key in NATIVE:
-        m = native_manifest(key)
+    for m in product_versions():
         if (m["app"] == app["ID"] and m["version"] == app["Version"]
                 and rel.fingerprint(m) == app["Contract"]["Digest"]):
             return m
     raise ValueError("内置应用清单已变更，请重新预检")
+
+
+def release_native(body, actor):
+    """Version approved runtime profiles. Never accept executable paths from a client."""
+    import re
+    import hashlib
+    if not isinstance(body,dict) or body.get("engine") not in tuple(NATIVE):
+        raise ValueError("不支持的内置引擎")
+    m=native_manifest(body["engine"])
+    name=body.get("name")
+    confidence=body.get("confidence")
+    if (not isinstance(name,str) or not name.strip() or not name.isprintable() or len(name)>48 or
+            type(confidence)!=int or not 1<=confidence<=100):
+        raise ValueError("请核对名称和默认置信度")
+    m["name"]=name.strip()
+    m["fields"]["Confidence"]["Default"]=confidence
+    if m["engine"]=="vlm":
+        code=body.get("model")
+        if not isinstance(code,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,47}",code):
+            raise ValueError("外接模型须提供稳定的模型编号")
+        if code!=NATIVE["vlm"][1]:
+            m["app"]+="-"+hashlib.sha256(code.encode()).hexdigest()[:16]
+            m["models"]=["native-vlm-"+code]
+    previous=max((v["version"] for v in product_versions() if v["app"]==m["app"]),default=0)
+    if body.get("previous")!=previous:
+        raise ValueError("目录版本已变化，请重新核对")
+    m["version"]=previous+1
+    db.session.add(ControlRecord(org=0,project=0,actor=actor,kind="native-release",
+        subject=m["app"]+"-"+str(m["version"]),data={"manifest":m}))
+    db.session.commit()
+    return m["version"]

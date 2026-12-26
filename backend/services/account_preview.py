@@ -89,6 +89,8 @@ def catalog(org, pid):
         return []
     apps = [dict(ID=key, Name=name, Version=v, Models=models, Chip="BM1684X", Sample=True)
             for key, name, v, models in SAMPLES]
+    if current_app.config.get("EDGE_HARDWARE_ONLY"):
+        apps = []
     if has_perm(current_user(), "ai:resource:list"):
         from services.resource_hub import app_catalog
         apps.extend(app_catalog(pid, org))
@@ -291,7 +293,7 @@ def usage(org):
 
 
 def call(data):
-    return exchange(data, endpoint="/v4/preview")
+    return exchange(data, endpoint="/v4/ledger" if current_app.config.get("EDGE_HARDWARE_ONLY") else "/v4/preview")
 
 
 def customer_state(scope):
