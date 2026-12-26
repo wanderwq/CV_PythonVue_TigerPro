@@ -64,6 +64,9 @@
           <el-button type="primary" style="width:100%" :disabled="!selected" :loading="busy" @click="submit">加入训练队列</el-button>
         </el-form>
         <p v-if="!canAdd">请由项目管理员提交训练。</p>
+        <el-alert v-else-if="!datasets.length && !user.hasPerm('ai:resource:list')"
+          type="warning" :closable="false" title="当前账号没有资源中心查看权限"
+          description="若要使用平台下发的数据集，请联系管理员为当前组织角色开通资源中心查看权限，并确认数据集已授权训练。也可以在项目中心发布自己的数据集。"/>
         <p v-else-if="!datasets.length">请先在项目中心发布数据集，或由平台下发带训练权限的数据版本。</p>
         <p v-else>GPU 按占用时长计量，CPU 不计卡时。应用下发至盒子后才占用授权。</p>
         <div v-if="!datasets.length && user.isAdmin && !user.contextOrgId && user.hasPerm('ai:resource:send')">

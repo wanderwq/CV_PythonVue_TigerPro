@@ -91,12 +91,12 @@
                   <el-button v-if="current.review.mine" @click="decide('withdraw')">撤回送审</el-button>
                   <template v-else>
                     <el-button @click="decide('reject')">退回修改</el-button>
-                    <el-button type="primary" :disabled="!ready" @click="publish">审核并发布</el-button>
+                    <el-button type="primary" :disabled="!publishable" @click="publish">审核并发布</el-button>
                   </template>
                 </template>
                 <template v-else>
                   <el-button type="primary" :disabled="!ready" @click="decide('submit')">提交审核</el-button>
-                  <el-button v-if="direct&&!current.review" :disabled="!ready" @click="publish">平台直接发布</el-button>
+                  <el-button v-if="direct&&!current.review" :disabled="!publishable" @click="publish">平台直接发布</el-button>
                 </template>
               </template>
               <el-button v-if="canEdit&&current.digest" @click="go('aiPipeline',{app:current.app,from:'apps'})">编辑并保存新版本</el-button>
@@ -130,6 +130,7 @@
 </template>
 <script setup>
 import {ref,computed,onMounted} from 'vue'
+import {canPublish} from './publicationAccess.js'
 import {useRoute,useRouter} from 'vue-router'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import request from '../../../api/request'
@@ -156,6 +157,7 @@ const pending=computed(()=>current.value?.review?.state==='pending')
 const locked=computed(()=>pending.value||!!current.value?.digest||!canEdit.value)
 const manifest=computed(()=>report.value?.manifest)
 const ready=computed(()=>manifest.value&&!report.value.issues.length&&snapshot.value===JSON.stringify(fields.value))
+const publishable=computed(()=>canPublish(current.value,canEdit.value,direct.value,ready.value))
 const path=()=>'/ai/projects/'+pid.value+'/publications'
 const go=(target,extra={})=>router.push({name:target,query:{project:pid.value,...extra}})
 const diagram=computed(()=>{
@@ -229,12 +231,17 @@ async function decide(action){
   }finally{loading.value=false}
 }
 async function publish(){
-  if(!ready.value||locked.value)return
+  if(!publishable.value)return
+  const projectId=pid.value, versionId=vid.value, digest=report.value.digest
   const ok=await ElMessageBox.confirm('发布后此版本的编排、依赖与参数不可更改。需要调整时请保存新版本。','发布 '+current.value.name+' V'+current.value.version).catch(()=>false)
   if(!ok)return
+  if(projectId!==pid.value || versionId!==vid.value || !publishable.value || digest!==report.value.digest){
+    ElMessage.warning('应用版本或预检结果已更新，请重新确认')
+    return
+  }
   loading.value=true
   try{
-    await request.post(path()+'/'+vid.value+'/publish',{fields:fields.value,digest:report.value.digest},{timeout:40000})
+    await request.post(path()+'/'+versionId+'/publish',{fields:fields.value,digest},{timeout:40000})
     ElMessage.success('已发布，可在部署中心选择该版本')
     await load(vid.value)
   }finally{loading.value=false}
