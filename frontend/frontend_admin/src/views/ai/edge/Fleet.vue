@@ -47,7 +47,7 @@
           <el-button v-if="can('operate')" @click="open('camera')">添加摄像头</el-button>
         </div>
         <div class="row" v-for="(name,ID) in box.Cameras" :key="ID">
-          <b>{{name}}</b><span>{{status.sources?.[ID]}}</span>
+          <b>{{name}}</b><span>{{status.sources?.[ID]?.startsWith('local_')?'盒端配置':status.sources?.[ID]}}</span>
           <div v-if="can('operate')">
             <el-button text @click="open('probe',{ID})">测试连接</el-button>
             <el-button text @click="open('editCamera',{ID,Name:name})">修改</el-button>
@@ -56,6 +56,7 @@
         </div>
         <div class="line">
           <h3>推理任务</h3>
+          <span v-if="status.version?.startsWith('7.')" class="muted">与盒端已关联任务同步 · 现场修订 {{node.localRevision||0}}</span>
           <div v-if="can('operate')">
             <el-button :disabled="!node.online" @click="open('watch')">预览 60 秒</el-button>
             <el-button @click="open('task')">创建任务</el-button>
@@ -152,7 +153,8 @@
         <el-form-item v-if="['bind','camera','editCamera','task'].includes(form.op)" label="名称"><el-input v-model.trim="form.Name"/></el-form-item>
         <el-form-item v-if="['bind','group'].includes(form.op)" label="设备分组"><el-input v-model.trim="form.Group"/></el-form-item>
         <el-form-item v-if="['camera','editCamera'].includes(form.op)" label="盒端视频源别名">
-          <el-input v-model.trim="form.source" placeholder="输入盒端登记的别名，sample 为测试画面"/>
+          <el-input v-model.trim="form.source" placeholder="输入盒端登记的视频源别名"/>
+          <p v-if="status.version?.startsWith('7.')">也可以在盒端添加摄像头，关联应用后在这里管理任务。仅修改名称时请保留原别名。</p>
           <p>连接地址和密码留在盒端。新增及修改会先测试能否读取画面。</p>
         </el-form-item>
         <template v-if="form.op==='deploy'">
@@ -193,7 +195,8 @@
         <template v-if="form.op==='task'">
           <el-form-item label="摄像头"><el-select v-model="form.Camera"><el-option v-for="(n,id) in box.Cameras" :key="id" :label="n" :value="id"/></el-select></el-form-item>
           <p>选择应用并分别设置参数。每个应用在启动后占用 1 路，停止后释放。</p>
-          <div v-for="a in box.Apps" :key="a.ID">
+          <p v-if="box.Apps['p5-native-vlm']">外接 VLM 请在盒端的巡检或推理引擎中使用，并确认画面发送目标。</p>
+          <div v-for="a in taskApps" :key="a.ID">
             <el-checkbox :model-value="!!form.Settings[a.ID]" @change="toggle(a,$event)">{{a.Name}} · 已用 {{slots(a.ID)}} / {{a.Streams}} 路</el-checkbox>
             <div v-if="form.Settings[a.ID]">
               <el-form-item v-for="k in ['Confidence','Interval','Region']" :label="fields[k]" :key="k">
@@ -254,6 +257,7 @@ const metrics={cpu:'CPU',memory:'内存',disk:'数据分区',root:'系统分区'
 const url='/ai/projects/'+props.pid+'/fleet'
 const boxes=computed(()=>props.state.Boxes.filter(b=>b.Real))
 const box=computed(()=>boxes.value.find(b=>b.ID===chosen.value)||boxes.value[0])
+const taskApps=computed(()=>Object.values(box.value?.Apps||{}).filter(a=>a.ID!=='p5-native-vlm'))
 const node=computed(()=>data.value.nodes[box.value?.ID]||{})
 const status=computed(()=>node.value.status||{})
 const actionName=op=>op==='reboot'&&status.value.suiteSession?'重启测试平台':names[op]
@@ -398,6 +402,7 @@ function toggle(a,on){
 }
 async function submit(){
   const f=form.value
+  if(f.op==='task'&&(!f.Camera||!Object.keys(f.Settings).length))return ElMessage.warning('请选择摄像头和至少一个已下发的检测应用')
   if(maintenance.value)f.due=due.value?Math.floor(due.value.getTime()/1000):0
   let list=[f]
   if(f.op==='deploy'){

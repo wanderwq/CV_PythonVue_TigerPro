@@ -237,6 +237,8 @@ def submit(scope, body):
         raise ValueError("请先等待上一次操作完成或上传离线回执")
     state = account.call(dict(scope, Action="state"))
     data, extra = prepare(body, scope, state, device, rid, supports_native(node,registration))
+    if data["Action"]=="task" and "p5-native-vlm" in (data.get("Settings") or {}):
+        raise ValueError("请在盒端巡检或推理引擎中使用外接 VLM 并确认发送目标")
     if data.get("App", {}).get("Contract", {}).get("Runtime") == "se7-native-v1" and not supports_native(node, registration):
         raise ValueError("请先安装支持内置应用的 8791 融合版")
     if data["Action"] in ("upgrade", "restore", "reboot") and supports_native(node,registration):
