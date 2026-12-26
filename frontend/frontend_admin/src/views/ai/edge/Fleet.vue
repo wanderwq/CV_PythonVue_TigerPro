@@ -93,11 +93,11 @@
             <p v-if="t.Issues">{{ Object.values(t.Issues).join('、') }}</p>
             <img v-if="node.online&&status.preview?.[t.ID]" :src="'data:image/jpeg;base64,'+status.preview[t.ID]" alt="任务画面">
           </div>
-          <span>{{ !t.Running?'已停止':!node.online?'状态未知':!status.error&&status.frames?.[t.ID]&&now-status.lastFrame<12?'推理中 · '+status.frames[t.ID]+' 帧':'等待有效帧' }}</span>
+          <div><span>{{taskState(t).label}}</span><p v-if="taskState(t).plan">设备时间 {{taskState(t).plan}}</p></div>
           <div v-if="can('operate')">
-            <el-button text type="primary" @click="open(t.Running?'stop':'start',t)">{{t.Running?'停止':'启动'}}</el-button>
-            <el-button text :disabled="t.Running" @click="open('task',t)">编辑</el-button>
-            <el-button text type="danger" :disabled="t.Running" @click="open('deleteTask',t)">删除</el-button>
+            <el-button text type="primary" @click="open(taskState(t).enabled?'stop':'start',t)">{{taskState(t).enabled?'停止':'启动'}}</el-button>
+            <el-button text :disabled="taskState(t).enabled" @click="open('task',t)">编辑</el-button>
+            <el-button text type="danger" :disabled="taskState(t).enabled" @click="open('deleteTask',t)">删除</el-button>
           </div>
         </div>
         <details v-if="status.events?.length"><summary>近期告警 · {{status.events.length}}</summary><el-button text @click="loadHistory">查看 24 小时内最近 100 条</el-button>
@@ -273,7 +273,7 @@
         <el-form-item v-if="form.op==='unbind'&&(Object.keys(box.Apps).length||affected.length)" :label="'输入设备编号确认 '+box.ID"><el-input v-model.trim="form.confirm"/></el-form-item>
         <template v-if="maintenance">
           <p v-if="status.suiteSession">仅维护 18791 和配套测试推理服务，整机和原有服务保持运行。请先停止任务、文件作业及巡检。升级失败时恢复原版本。</p>
-          <p>仅在线设备可维护，指令 2 分钟内有效。当前运行任务为 {{running||'无'}}。</p>
+          <p>仅在线设备可维护，指令 2 分钟内有效。当前已启用任务（含等待计划）为 {{running||'无'}}。</p>
           <el-form-item :label="'再次输入设备编号确认 '+box.ID"><el-input v-model.trim="form.confirm"/></el-form-item>
         </template>
         <el-checkbox v-else-if="form.op!=='watch' && (form.op!=='bind'||claimMode==='online')" v-model="form.offline">离线交付，手动导入包并上传回执</el-checkbox>
@@ -291,7 +291,7 @@ import {computed,onMounted,onBeforeUnmount,ref,watch} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import request from '../../../api/request'
 import { nextTick } from 'vue'
-import {parseClaim,deviceUsage} from './activation'
+import {parseClaim,deviceUsage,taskDisplay} from './activation'
 import {key,labels,makeRequest} from './catalog'
 const props=defineProps({state:Object,pid:Number,can:Function,mode:String,projects:Array})
 const emit=defineEmits(['refresh'])
@@ -418,7 +418,8 @@ function addPoint(e,setting){
 }
 
 const minStreams=computed(()=>Math.max(1,...boxes.value.filter(b=>targets.value.includes(b.ID)).map(b=>b.Apps[selected.value?.ID]?.Streams||1)))
-const running=computed(()=>Object.values(box.value?.Tasks||{}).filter(t=>t.Running).map(t=>t.Name).join('、'))
+const taskState=t=>taskDisplay(t,status.value,node.value.online,now.value)
+const running=computed(()=>Object.values(box.value?.Tasks||{}).filter(t=>taskState(t).enabled).map(t=>t.Name).join('、'))
 const maintenance=computed(()=>['reboot','upgrade','restore'].includes(form.value?.op))
 const usageDetail=r=>[
   ['实时',r.tasks],['视频',r.video],['图片',r.image],['其他',r.other]

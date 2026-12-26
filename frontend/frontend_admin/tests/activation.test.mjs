@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {parseClaim,deviceUsage} from '../src/views/ai/edge/activation.js'
+import {parseClaim,deviceUsage,taskDisplay} from '../src/views/ai/edge/activation.js'
 
 test('accept a full claim but only forward the code and signed application',()=>{
   const code='PAIR-'+'a'.repeat(32)
@@ -13,4 +13,25 @@ test('count allocated streams separately from live use and shared model identiti
   assert.deepEqual(deviceUsage({},()=>1),{allocated:0,used:0,models:0})
   const apps={a:{ID:'a',Streams:2,Models:['x','y']},b:{ID:'b',Streams:1,Models:['x']}}
   assert.deepEqual(deviceUsage(apps,id=>id==='a'?2:0),{allocated:3,used:2,models:2})
+})
+
+test('scheduled and loading tasks can be stopped but do not report live frames',()=>{
+  const task={ID:'t',Running:false}
+  const row={phase:'scheduled',begin:'19:35',end:'00:03'}
+  const status={frames:{t:321},taskStatus:{t:row},lastFrame:100}
+  assert.deepEqual(taskDisplay(task,status,true,100),{enabled:true,label:'等待运行时段',plan:'19:35 – 00:03（次日）'})
+  row.phase='loading'
+  assert.equal(taskDisplay(task,status,true,100).label,'加载模型中')
+  row.phase='stopped'
+  assert.equal(taskDisplay(task,status,true,100).enabled,false)
+  assert.equal(taskDisplay(task,status,false,100).label,'状态未知')
+})
+test('another active camera cannot keep a stale task live',()=>{
+  const task={ID:'t',Running:true}
+  const status={frames:{t:5},lastFrame:100,taskStatus:{t:{phase:'running',lastFrame:55}}}
+  assert.equal(taskDisplay(task,status,true,100).label,'等待有效帧')
+  status.taskStatus.t.lastFrame=99
+  assert.equal(taskDisplay(task,status,true,100).label,'推理中 · 5 帧')
+  delete status.taskStatus
+  assert.equal(taskDisplay(task,status,true,100).label,'推理中 · 5 帧')
 })
