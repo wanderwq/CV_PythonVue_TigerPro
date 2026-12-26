@@ -24,7 +24,7 @@
         <el-form-item><el-button :loading="busy" type="primary" @click="publishProduct">发布配置 v{{product.previous+1}}</el-button></el-form-item>
       </el-form>
     </el-dialog>
-    <el-empty v-if="!boxes.length&&!jobs.some(j=>j.op==='bind'&&['queued','sent','offline'].includes(j.state))" description="在现场管理页复制 PAIR 注册码或导出激活申请，然后选择在线或离线激活。"/>
+    <el-empty v-if="!boxes.length&&!jobs.some(j=>j.op==='bind'&&['queued','sent','offline'].includes(j.state))" description="在盒端「授权中心」复制 PAIR 注册码或导出激活申请，然后选择在线或离线激活。"/>
     <div v-if="boxes.length" class="line">
       <el-select v-model="chosen" class="chooser" placeholder="选择设备">
         <el-option v-for="b in boxes" :key="b.ID" :value="b.ID" :label="b.Name+' · '+b.Group"/>
@@ -47,12 +47,16 @@
       <fieldset :disabled="!!node.pending||busy||node.frozen">
         <template v-if="mode!=='tasks'">
         <div class="line">
-          <h3>应用与路数</h3>
+          <div><h3>应用与路数</h3>
+            <p v-if="counts.allocated">本机分配 {{counts.allocated}} 路 · {{node.online?'运行占用':'上次上报占用'}} {{counts.used}} 路 · 去重后 {{counts.models}} 个模型</p>
+            <p v-else>设备已激活。下发应用并分配路数后，即可在盒端关联任务和服务。</p>
+          </div>
           <el-button type="primary" v-if="can('deliver')" @click="open('deploy')">下发应用</el-button>
         </div>
         <div class="row" v-for="a in box.Apps" :key="a.ID">
           <b>{{a.Name}} · v{{a.Version}}</b>
-          <span>已运行 {{ slots(a.ID) }} / {{a.Streams}} 路 · {{status.latency?.[a.ID]?.toFixed(1)||"—"}} ms · {{a.Models.length}} 个模型
+          <span>{{node.online?'占用':'上次占用'}} {{ slots(a.ID) }} / {{a.Streams}} 路 · {{status.latency?.[a.ID]?.toFixed(1)||"—"}} ms · {{a.Models.length}} 个模型
+            <small v-if="node.online && slots(a.ID)>=a.Streams" class="failed"> · 已满，请先释放或增配</small>
             <small v-if="status.workload?.[a.ID]" style="display:block;line-height:1.7">{{ usageDetail(status.workload[a.ID]) }}</small>
           </span>
           <div v-if="can('deliver')">
@@ -165,9 +169,22 @@
     <el-dialog v-if="form" v-model="visible" :title="actionName(form.op)" width="min(540px,94vw)" :close-on-click-modal="false" @closed="form=null">
       <el-form label-position="top" :disabled="busy" @submit.prevent>
         <template v-if="form.op==='bind'">
-          <el-form-item label="设备注册码"><el-input v-model.trim="form.device" placeholder="在盒端复制 PAIR- 开头的注册码"/></el-form-item>
-          <el-form-item label="或选择离线激活申请"><input type="file" accept=".json" @change="importClaim"></el-form-item>
-          <p>盒子激活成功后占用 1 台设备额度。</p>
+          <el-radio-group v-model="claimMode" aria-label="激活方式" @change="resetClaim">
+            <el-radio-button value="online">在线激活</el-radio-button>
+            <el-radio-button value="file">文件激活</el-radio-button>
+          </el-radio-group>
+          <template v-if="claimMode==='online'">
+            <p>打开盒端「授权中心」，复制当前注册码。请保持盒子与云端连接，等设备返回激活结果。</p>
+            <el-form-item label="设备注册码"><el-input v-model.trim="form.device" autocomplete="off" placeholder="粘贴 PAIR- 开头的注册码" clearable/></el-form-item>
+          </template>
+          <template v-else>
+            <p>在盒端「授权中心」下载申请文件，生成后 24 小时内上传。云端签发离线包后，由现场人员导入并带回回执。</p>
+            <el-form-item label="离线申请文件">
+              <input type="file" accept=".json,application/json" @change="importClaim" :disabled="busy">
+              <span v-if="form.application">已读取申请 · 注册码尾号 {{form.device.slice(-6)}}</span>
+            </el-form-item>
+          </template>
+          <p>激活成功后占用 1 台设备额度。应用和模型在下发时另行分配。</p>
         </template>
         <el-select v-else-if="form.op==='move'" v-model="form.destination" placeholder="迁移空设备到同一客户的其他项目"><el-option v-for="p in projects.filter(p=>p.id!==pid&&p.manage)" :key="p.id" :value="p.id" :label="p.name"/></el-select>
         <p v-else>{{box?.Name}} · {{box?.SN}} {{subject}}</p>
@@ -259,8 +276,8 @@
           <p>仅在线设备可维护，指令 2 分钟内有效。当前运行任务为 {{running||'无'}}。</p>
           <el-form-item :label="'再次输入设备编号确认 '+box.ID"><el-input v-model.trim="form.confirm"/></el-form-item>
         </template>
-        <el-checkbox v-else-if="form.op!=='watch'" v-model="form.offline">离线交付，手动导入包并上传回执</el-checkbox>
-        <p v-if="form.offline">下载离线包，在现场管理页导入并下载回执，再回到本页上传。回执确认前保留原有占用或预留，设备暂时不能接收新操作。</p>
+        <el-checkbox v-else-if="form.op!=='watch' && (form.op!=='bind'||claimMode==='online')" v-model="form.offline">离线交付，手动导入包并上传回执</el-checkbox>
+        <p v-if="form.offline">下载离线包，在盒端「授权中心」导入并下载回执，再回到本页上传。回执确认前保留原有占用或预留，设备暂时不能接收新操作。</p>
       </el-form>
       <template #footer>
         <el-button :disabled="busy" @click="visible=false">取消</el-button>
@@ -274,6 +291,7 @@ import {computed,onMounted,onBeforeUnmount,ref,watch} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import request from '../../../api/request'
 import { nextTick } from 'vue'
+import {parseClaim,deviceUsage} from './activation'
 import {key,labels,makeRequest} from './catalog'
 const props=defineProps({state:Object,pid:Number,can:Function,mode:String,projects:Array})
 const emit=defineEmits(['refresh'])
@@ -351,15 +369,29 @@ async function loadHistory(){
  const res=await request.get(url+'/'+id+'/history')
  if(box.value?.ID===id)history.value=res.data
 }
+const claimMode=ref('online')
+let fileRead=0
+function resetClaim(){
+  fileRead++
+  form.value.device=''
+  delete form.value.application
+  form.value.offline=claimMode.value==='file'
+}
 async function importClaim(event){
- const f=event.target.files[0]
- if(!f)return
- try{
-   if(f.size>20000)throw Error()
-   const file=JSON.parse(await f.text())
-   if(!file.application||!file.code?.startsWith('PAIR-'))throw Error()
-   Object.assign(form.value,{device:file.code,application:file.application,offline:true})
- }catch{ElMessage.error('请选择现场页导出的激活申请文件')}
+  const f=event.target.files[0]
+  if(!f)return
+  resetClaim()
+  const id=fileRead, input=event.target, target=form.value
+  try{
+    if(f.size>20000)throw Error()
+    const claim=parseClaim(await f.text())
+    if(target===form.value && id===fileRead)Object.assign(target,claim)
+  }catch{
+    if(target===form.value && id===fileRead){
+      input.value=''
+      ElMessage.error('请选择盒端导出的离线申请文件')
+    }
+  }
 }
 async function exception(op,j){
  const body={op,device:j?.device||box.value.ID,id:j?.id}
@@ -392,6 +424,7 @@ const usageDetail=r=>[
   ['实时',r.tasks],['视频',r.video],['图片',r.image],['其他',r.other]
 ].filter(([,n])=>n>0).map(([k,n])=>k+' '+n+' 路').join(' · ').concat(r.queued?'　排队 '+r.queued+' 项（未占路）':'').trim() || '空闲'
 const slots=id=>status.value.usage?.[id]??Object.values(box.value.Tasks).filter(t=>t.Running&&t.Settings[id]).length
+const counts=computed(()=>deviceUsage(box.value?.Apps,slots))
 const stamp=v=>v?new Date(v*1000).toLocaleString('zh-CN'):'暂无'
 const filterApp=ref(''), filterTask=ref(''), dates=ref(null), sample=ref(null), reviewing=ref(false), draft=ref()
 const filtered=computed(()=>(history.value.length?history.value:status.value.events||[]).filter(e=>
@@ -431,6 +464,7 @@ function open(op,item={}){
   const b=box.value
   quote.value=null;group.value='';onlineOnly.value=false
   allocation.value=Object.fromEntries(boxes.value.map(x=>[x.ID,1]))
+  claimMode.value='online'
   form.value={op,request:makeRequest(),device:op==='bind'?'':b.ID,ID:item.ID||'',Name:item.Name||'',Group:b?.Group||'默认组',
     source:status.value.sources?.[item.ID]||'',Camera:item.Camera||'',Settings:JSON.parse(JSON.stringify(item.Settings||{})),offline:false,seq:node.value.seq||0,localRevision:node.value.localRevision||0}
   for(const [id,s] of Object.entries(form.value.Settings)){
@@ -453,6 +487,11 @@ function toggle(a,on){
 }
 async function submit(){
   const f=form.value
+  if(f.op==='bind'){
+    if(claimMode.value==='file'&&!f.application)return ElMessage.warning('请先选择离线申请文件')
+    if(!/^PAIR-[0-9A-Fa-f]{32}$/.test(f.device))return ElMessage.warning('请复制盒端完整的 PAIR 注册码')
+    if(!f.Name||!f.Group)return ElMessage.warning('请填写设备名称与分组')
+  }
   if(f.op==='task'&&(!f.Camera||!Object.keys(f.Settings).length))return ElMessage.warning('请选择摄像头和至少一个已下发的检测应用')
   if(maintenance.value)f.due=due.value?Math.floor(due.value.getTime()/1000):0
   let list=[f]
