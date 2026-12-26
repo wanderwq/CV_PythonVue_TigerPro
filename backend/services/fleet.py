@@ -126,6 +126,22 @@ def prepare(body, scope, state, device, rid, integrated=False):
     return data, extra
 
 
+def running_breakdown(status):
+    """Only expose aggregate counts for the applications on this device."""
+    rows = status.get("workload")
+    if not isinstance(rows, dict) or not isinstance(status.get("usage"),dict):
+        return {}
+    result = {}
+    for key, count in status["usage"].items():
+        row = rows.get(key)
+        if not isinstance(row,dict):
+            continue
+        counts = {k:row.get(k,0) for k in ("tasks","video","image","other","queued")}
+        if all(type(v) is int and 0<=v<=64 for v in counts.values()) and sum(counts.values())-counts["queued"]==count:
+            result[key] = counts
+    return result
+
+
 def supports_native(node, registration):
     ver = node.status.get("version") or ((registration.info or {}).get("version") if registration else "")
     return bool(ver and re.fullmatch(r"7\.\d+\.\d+", str(ver)))
@@ -237,6 +253,11 @@ def submit(scope, body):
         raise ValueError("请先等待上一次操作完成或上传离线回执")
     state = account.call(dict(scope, Action="state"))
     data, extra = prepare(body, scope, state, device, rid, supports_native(node,registration))
+    work = running_breakdown(node.status)
+    if data["Action"] in ("upgrade","restore","reboot") and any(d["queued"] for d in work.values()):
+        raise ValueError("设备有排队中的视频作业，请在盒端完成或取消后再维护")
+    if data["Action"] == "deploy" and work.get(extra["app"],{}).get("queued"):
+        raise ValueError("该应用仍有排队中的视频作业，请完成或取消后再变更版本")
     if data["Action"]=="task" and any(k.startswith("p5-native-vlm") for k in (data.get("Settings") or {})):
         raise ValueError("请在盒端巡检或推理引擎中使用外接 VLM 并确认发送目标")
     if data.get("App", {}).get("Contract", {}).get("Runtime") == "se7-native-v1" and not supports_native(node, registration):
@@ -450,6 +471,7 @@ def attach_fleet(bp, project_for):
         nodes = {}
         for n in records:
             status = {k:v for k,v in n.status.items() if not k.startswith("_")}
+            status["workload"] = running_breakdown(status) if now()-n.seen<25 else {}
             if now() - n.seen > 12 or not has_perm(current_user(), "ai:edge:operate"):
                 status.pop("preview", None)
             if not has_perm(current_user(), "ai:edge:operate"):
@@ -460,7 +482,7 @@ def attach_fleet(bp, project_for):
                 status["events"] = [e for e in status["events"] if now()-86400 <= e["time"] <= now()+90]
             claim=db.session.get(DeviceClaim,n.id)
             nodes[n.id] = dict(frozen=bool(claim and claim.frozen),status=status, localRevision=n.status.get("_local",0), seq=n.seq, seen=n.seen, online=now()-n.seen < 25, pending=n.pending)
-        return jsonify(code=0, data=dict(nodes=nodes, jobs=[public(j) for j in pending+recent],
+        return jsonify(code=0, data=dict(hardwareOnly=bool(current_app.config.get('EDGE_HARDWARE_ONLY')),nodes=nodes, jobs=[public(j) for j in pending+recent],
                                          admin=current_user().is_admin, review=has_perm(current_user(), "ai:training:edit")))
 
     @bp.post("/<int:pid>/fleet/quote")

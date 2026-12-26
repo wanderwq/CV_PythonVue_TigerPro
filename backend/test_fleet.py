@@ -131,3 +131,12 @@ def test_standard_product_history_and_distinct_models(relay):
     assert updated[-1]['Models']!=initial[-1]['Models']
     with pytest.raises(ValueError):
         p.release_native(dict(external,model='../../x'),1)
+
+
+def test_workload_is_aggregate_and_consistent():
+    status = dict(usage={"a":2}, workload={"a": dict(tasks=1, video=1, queued=2, source="private")})
+    assert fleet.running_breakdown(status)=={"a": dict(tasks=1,video=1,queued=2,image=0,other=0)}
+    for invalid in (True, -1, 66, "1", 0):
+        status["workload"]["a"]["video"] = invalid
+        assert fleet.running_breakdown(status)=={}
+    assert fleet.running_breakdown({})=={}

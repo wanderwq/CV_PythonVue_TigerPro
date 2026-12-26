@@ -1,7 +1,7 @@
 <template>
   <section class="fleet panel">
     <div class="line">
-      <div><h2>现场设备 · {{ boxes.length }} 台</h2>
+      <div><h2>现场设备 · {{ boxes.length }} 台 <el-tag v-if="data.hardwareOnly" type="success">仅实机授权</el-tag></h2>
         <p>激活占用 1 台设备。应用安装后按路数占用额度，同一客户下的相同模型只占用一次。</p>
       </div>
       <div><el-button v-if="data.admin" @click="products">标准应用目录</el-button>
@@ -52,7 +52,9 @@
         </div>
         <div class="row" v-for="a in box.Apps" :key="a.ID">
           <b>{{a.Name}} · v{{a.Version}}</b>
-          <span>已运行 {{ slots(a.ID) }} / {{a.Streams}} 路 · {{status.latency?.[a.ID]?.toFixed(1)||"—"}} ms · {{a.Models.length}} 个模型</span>
+          <span>已运行 {{ slots(a.ID) }} / {{a.Streams}} 路 · {{status.latency?.[a.ID]?.toFixed(1)||"—"}} ms · {{a.Models.length}} 个模型
+            <small v-if="status.workload?.[a.ID]" style="display:block;line-height:1.7">{{ usageDetail(status.workload[a.ID]) }}</small>
+          </span>
           <div v-if="can('deliver')">
             <el-button text @click="open('deploy',a)">增配或升级</el-button>
             <el-button text v-if="box.Previous?.[a.ID]" @click="open('rollback',a)">回滚</el-button>
@@ -386,6 +388,9 @@ function addPoint(e,setting){
 const minStreams=computed(()=>Math.max(1,...boxes.value.filter(b=>targets.value.includes(b.ID)).map(b=>b.Apps[selected.value?.ID]?.Streams||1)))
 const running=computed(()=>Object.values(box.value?.Tasks||{}).filter(t=>t.Running).map(t=>t.Name).join('、'))
 const maintenance=computed(()=>['reboot','upgrade','restore'].includes(form.value?.op))
+const usageDetail=r=>[
+  ['实时',r.tasks],['视频',r.video],['图片',r.image],['其他',r.other]
+].filter(([,n])=>n>0).map(([k,n])=>k+' '+n+' 路').join(' · ').concat(r.queued?'　排队 '+r.queued+' 项（未占路）':'').trim() || '空闲'
 const slots=id=>status.value.usage?.[id]??Object.values(box.value.Tasks).filter(t=>t.Running&&t.Settings[id]).length
 const stamp=v=>v?new Date(v*1000).toLocaleString('zh-CN'):'暂无'
 const filterApp=ref(''), filterTask=ref(''), dates=ref(null), sample=ref(null), reviewing=ref(false), draft=ref()
