@@ -63,3 +63,30 @@ def test_ack_after_restart_requires_real_frames(relay,monkeypatch):
     fleet.settle(node,job,receipt,dict(boot="b",frames={"t":3}))
     assert node.pending is None and job.state=="done" and node.seq==1
     assert call.call_args.args[0]["Action"]=="hardwareOK"
+
+
+def test_suite_bound_to_session_and_release(relay,monkeypatch,tmp_path):
+    import hashlib
+    monkeypatch.setattr(fleet,'TRUST',tmp_path)
+    (tmp_path/'suite').mkdir()
+    file=tmp_path/'suite'/'7.1.1.tgz'
+    file.write_bytes(b'approved')
+    rid='d'*32
+    node=FleetNode(id='e'*32,project=1,org=8101,pending=rid)
+    extra=dict(session='old',suite=True,version='7.1.1',packageDigest=hashlib.sha256(b'approved').hexdigest())
+    job=FleetJob(id=rid,device=node.id,project=1,author=1,op="upgrade",seq=1,
+                 created=fleet.now(),due=0,state="sent",detail=dict(order=dict(Action='upgrade'),extra=extra))
+    db.session.add_all([node,job])
+    db.session.commit()
+    assert fleet.payload(job)['suiteBlob']
+    file.write_bytes(b'changed')
+    with pytest.raises(ValueError):
+        fleet.payload(job)
+    call=Mock(return_value=dict(Revision=2))
+    monkeypatch.setattr(fleet.account,"call",call)
+    receipt=dict(id=rid,op='upgrade',ok=True,seq=1)
+    for session,version in [('old','7.1.1'),('new','7.1.0')]:
+        fleet.settle(node,job,receipt,dict(suiteSession=session,version=version))
+        assert not call.called
+    fleet.settle(node,job,receipt,dict(suiteSession='new',version='7.1.1'))
+    assert node.pending is None and job.state=='done'

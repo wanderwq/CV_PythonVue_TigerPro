@@ -90,7 +90,14 @@
         <div class="line" v-if="mode==='devices'&&can('manage')">
           <h3>设备维护</h3>
           <div><el-button text @click="open('move')">迁移项目</el-button><el-button text @click="open('group')">调整分组</el-button>
-            <span v-if="status.version?.startsWith('7.')" class="muted">8791 融合版 · 需整包维护</span>
+            <template v-if="status.version?.startsWith('7.')">
+              <span class="muted">现场修订 {{node.localRevision||0}}</span>
+              <template v-if="status.suiteSession&&data.admin">
+                <el-button text @click="open('upgrade')">整包升级</el-button>
+                <el-button text :disabled="!status.previousSuite" @click="open('restore')">回退 {{status.previousSuite||'不可用'}}</el-button>
+                <el-button text @click="open('reboot')">重启测试平台</el-button>
+              </template>
+            </template>
             <template v-else-if="data.admin">
               <el-button text @click="open('upgrade')">升级平台</el-button>
               <el-button text @click="open('restore')">回退平台</el-button>
@@ -111,7 +118,7 @@
         <el-button v-if="batch.failed.length&&can('deliver')" @click="redo(batch.failed)">重新预检失败设备</el-button>
       </div>
       <div class="row" v-for="j in jobs.slice(0,limit)" :key="j.id">
-        <span>{{stamp(j.created)}} · {{j.device.slice(0,10)}} · {{names[j.op]}} {{j.app}} {{j.streams?j.streams+" 路":""}} · 批次 {{j.batch?.slice(0,6)}} · 操作人 #{{j.author}}</span>
+        <span>{{stamp(j.created)}} · {{j.device.slice(0,10)}} · {{j.suite&&j.op==='reboot'?'重启测试平台':names[j.op]}} {{j.app}} {{j.streams?j.streams+" 路":""}} · 批次 {{j.batch?.slice(0,6)}} · 操作人 #{{j.author}}</span>
         <b :class="{failed:j.state==='failed'}">{{ j.verify?'回执超时，待核实':j.state==='queued'&&j.due>now?'预约 '+stamp(j.due):stages[j.state] }} {{j.reason}}</b>
         <div v-if="j.state==='queued'">
           <el-button text v-if="j.op==='deploy'" @click="exception('reschedule',j)">改期</el-button>
@@ -133,7 +140,7 @@
         <el-button type="primary" :disabled="!draft" @click="approve">已复核，加入草稿</el-button>
       </template>
     </el-dialog>
-    <el-dialog v-if="form" v-model="visible" :title="names[form.op]" width="min(540px,94vw)" :close-on-click-modal="false" @closed="form=null">
+    <el-dialog v-if="form" v-model="visible" :title="actionName(form.op)" width="min(540px,94vw)" :close-on-click-modal="false" @closed="form=null">
       <el-form label-position="top" :disabled="busy" @submit.prevent>
         <template v-if="form.op==='bind'">
           <el-form-item label="设备注册码"><el-input v-model.trim="form.device" placeholder="在盒端复制 PAIR- 开头的注册码"/></el-form-item>
@@ -211,11 +218,12 @@
           </div>
         </template>
         <p v-if="form.op==='watch'">需现场开启预览许可。此次访问会记录操作人和时间。</p>
-        <p v-if="form.op==='uninstall'">盒端完成卸载后返还应用路数，最后一次模型引用移除后返还模型授权。</p>
+        <p v-if="form.op==='uninstall'">盒端完成卸载后返还应用路数，最后一次模型引用移除后返还模型授权。受影响的任务将停用并等待重新关联。涉及任务 {{Object.values(box.Tasks).filter(t=>t.Settings[form.ID]).map(t=>t.Name).join('、')||'无'}}。</p>
         <p v-if="form.op==='unbind'">将停止任务并移除 {{Object.keys(box.Apps).length}} 个应用。<template v-if="status.version?.startsWith('7.')">删除关联任务和计划，停用关联服务，保留原平台摄像头与历史事件。</template><template v-else>移除测试设备上的视频源和任务。</template>收到成功回执后返还设备额度、应用路数及无其他引用的模型额度。</p>
         <el-form-item v-if="form.op==='unbind'&&Object.keys(box.Apps).length" :label="'输入设备编号确认 '+box.ID"><el-input v-model.trim="form.confirm"/></el-form-item>
         <template v-if="maintenance">
-          <p>仅在线设备可维护，指令 2 分钟内有效。操作可能中断任务。当前运行任务为 {{running||'无'}}。</p>
+          <p v-if="status.suiteSession">仅维护 18791 和配套测试推理服务，整机和原有服务保持运行。请先停止任务、文件作业及巡检。升级失败时恢复原版本。</p>
+          <p>仅在线设备可维护，指令 2 分钟内有效。当前运行任务为 {{running||'无'}}。</p>
           <el-form-item :label="'再次输入设备编号确认 '+box.ID"><el-input v-model.trim="form.confirm"/></el-form-item>
         </template>
         <el-checkbox v-else-if="form.op!=='watch'" v-model="form.offline">离线交付，手动导入包并上传回执</el-checkbox>
@@ -223,7 +231,7 @@
       </el-form>
       <template #footer>
         <el-button :disabled="busy" @click="visible=false">取消</el-button>
-        <el-button type="primary" :loading="busy" @click="submit">{{form.op==='deploy'&&!quote?'核对额度':'确认'+names[form.op]}}</el-button>
+        <el-button type="primary" :loading="busy" @click="submit">{{form.op==='deploy'&&!quote?'核对额度':'确认'+actionName(form.op)}}</el-button>
       </template>
     </el-dialog>
   </section>
@@ -248,6 +256,7 @@ const boxes=computed(()=>props.state.Boxes.filter(b=>b.Real))
 const box=computed(()=>boxes.value.find(b=>b.ID===chosen.value)||boxes.value[0])
 const node=computed(()=>data.value.nodes[box.value?.ID]||{})
 const status=computed(()=>node.value.status||{})
+const actionName=op=>op==='reboot'&&status.value.suiteSession?'重启测试平台':names[op]
 const jobs=computed(()=>data.value.jobs)
 const batches=computed(()=>{
  const map=new Map()

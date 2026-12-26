@@ -85,7 +85,7 @@ def text(data, key):
     return value.strip()
 
 
-def prepare(body, scope, state, device, rid):
+def prepare(body, scope, state, device, rid, integrated=False):
     op = text(body, "op")
     access(op)
     data = dict(Action=op, Request=rid, Revision=state["Revision"], Device=device)
@@ -101,7 +101,7 @@ def prepare(body, scope, state, device, rid):
     elif op in ("watch", "upgrade", "restore", "reboot"):
         if op != "watch" and body.get("confirm") != device:
             raise ValueError("请核实要维护的设备编号")
-        if op in ("upgrade", "restore"):
+        if op in ("upgrade", "restore") and not integrated:
             # Only administrators with direct host access can stage agent releases.
             release = TRUST / op
             version = (release / "version").read_text().strip()
@@ -155,7 +155,15 @@ def payload(job):
             files[sha] = base64.b64encode(path.read_bytes()).decode()
         cmd.update(manifest=manifest, files=files)
 
-    if job.op in ("upgrade", "restore"):
+    if cmd.get("suite"):
+        if job.op == "reboot":
+            cmd["op"] = "restartSuite"
+        elif job.op in ("upgrade", "restore"):
+            raw = (TRUST / "suite" / (cmd["version"] + ".tgz")).read_bytes()
+            if len(raw)>16*1024**2 or hashlib.sha256(raw).hexdigest()!=cmd["packageDigest"]:
+                raise ValueError("整包发生变化，请重新预检")
+            cmd["suiteBlob"] = base64.b64encode(raw).decode()
+    elif job.op in ("upgrade", "restore"):
         release = TRUST / job.op
         cmd["bundle"] = {name: base64.b64encode((release / name).read_bytes()).decode()
                          for name in ("agent.py", "detector.py", "envelope.py", "console.py", "index.html")}
@@ -188,7 +196,7 @@ def public(job):
     return dict(id=job.id, device=job.device, author=job.author, op=job.op, state=job.state,
                 created=job.created, due=job.due, reason=job.reason, seq=job.seq, batch=job.detail.get("batch",job.id),
                 verify=job.state=="sent" and now()-max(job.due,job.created)>180,
-                appId=job.detail["order"].get("App",{}).get("ID"),version=job.detail["order"].get("App",{}).get("Version"),
+                suite=bool(job.detail.get("extra",{}).get("suite")),appId=job.detail["order"].get("App",{}).get("ID"),version=job.detail["order"].get("App",{}).get("Version"),
                 app=job.detail["order"].get("App",{}).get("Name"),streams=job.detail["order"].get("App",{}).get("Streams"))
 
 
@@ -228,9 +236,33 @@ def submit(scope, body):
     if node.pending:
         raise ValueError("请先等待上一次操作完成或上传离线回执")
     state = account.call(dict(scope, Action="state"))
-    data, extra = prepare(body, scope, state, device, rid)
+    data, extra = prepare(body, scope, state, device, rid, supports_native(node,registration))
     if data.get("App", {}).get("Contract", {}).get("Runtime") == "se7-native-v1" and not supports_native(node, registration):
         raise ValueError("请先安装支持内置应用的 8791 融合版")
+    if data["Action"] in ("upgrade", "restore", "reboot") and supports_native(node,registration):
+        session = node.status.get("suiteSession")
+        if not session:
+            raise ValueError("该设备尚未启用融合版整包维护")
+        if any(node.status.get("usage", {}).values()):
+            raise ValueError("设备正在推理，请先停用相关任务或服务")
+        version = node.status["version"]
+        if data["Action"]=="upgrade":
+            release=TRUST / "suite" / "latest"
+            if not release.is_file():
+                raise ValueError("融合版升级包尚未就绪")
+            version=release.read_text().strip()
+        if data["Action"]=="restore":
+            version=node.status.get("previousSuite","")
+        if not re.fullmatch(r"7[.]\d+[.]\d+",version):
+            raise ValueError("没有可用的整包版本")
+        if data["Action"]=="upgrade" and tuple(map(int,version.split(".")))<=tuple(map(int,node.status["version"].split("."))):
+            raise ValueError("当前已是最新版本")
+        extra.update(suite=True,session=session,version=version)
+        if data["Action"]!="reboot":
+            f=TRUST / "suite" / (version+".tgz")
+            if not f.is_file() or f.stat().st_size>16*1024**2:
+                raise ValueError("整包版本未就绪")
+            extra.update(packageDigest=hashlib.sha256(f.read_bytes()).hexdigest())
     if data["Action"] in ("upgrade","restore") and tuple(map(int,extra["version"].split(".")))<(6,4,0):
         box=next((b for b in state["Boxes"] if b["ID"]==device),None)
         if box and any(a.get("Contract",{}).get("Advanced") or "polygon" in a.get("Contract",{}).get("Region",{}).get("Options",[]) for a in box["Apps"].values()):
@@ -276,9 +308,12 @@ def settle(node, job, receipt, status):
     if receipt.get("seq") != job.seq or receipt.get("op") != job.detail["order"]["Action"] or type(receipt.get("ok")) != bool:
         raise ValueError("回执与操作不匹配")
     ok = receipt["ok"]
-    if ok and job.op == "reboot" and (not status.get("boot") or status["boot"] == receipt.get("boot")):
+    suite=job.detail.get("extra",{}).get("suite")
+    if ok and suite and (not status.get("suiteSession") or status["suiteSession"]==job.detail["extra"]["session"]):
         return
-    if ok and job.op == "reboot":
+    if ok and not suite and job.op == "reboot" and (not status.get("boot") or status["boot"] == receipt.get("boot")):
+        return
+    if ok and not suite and job.op == "reboot":
         intent = account.call(dict(Action="intent", Hardware=node.id, Device=node.id, ID=job.id,
                                    Actor=job.author, Org=node.org, Project=node.project))
         for key, task in intent["Desired"]["Tasks"].items():
