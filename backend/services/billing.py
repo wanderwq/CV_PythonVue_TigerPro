@@ -30,6 +30,29 @@ def model_refs(state):
             for model in app["Models"] if model in refs}
 
 
+def reservation_for(job, org, old, refs):
+    """Explain this order's delta. Pending models are shared across orders."""
+    order = job.detail.get("order") or {}
+    unknown = dict(devices=None, streams=None, models=None)
+    if (job.state not in {"queued", "offline", "sent"} or order.get("Org") != org
+            or order.get("Project") != job.project or order.get("Device", job.device) != job.device):
+        return unknown
+    if job.op == "bind" and not old:
+        return dict(devices=1, streams=0, models=[])
+    if job.op in {"unbind", "uninstall"} and old:
+        return dict(devices=0, streams=0, models=[])
+    app = order.get("App") or {}
+    if (job.op not in {"deploy", "rollback"} or not old or not isinstance(refs, dict)
+            or order.get("Action") != "deploy" or not app.get("ID") or not app.get("Models")
+            or type(app.get("Streams")) is not int):
+        return unknown
+    before = (old.get("Apps") or {}).get(app["ID"], {})
+    streams = app["Streams"] - before.get("Streams", 0)
+    if streams < 0:
+        return unknown
+    return dict(devices=0, streams=streams, models=sorted(set(app["Models"]) - refs.keys()))
+
+
 def occupancy(scope, project_for, fetch, revision):
     projects = visible_projects(scope["Org"], project_for)
     devices, orders, models = [], [], {}
@@ -69,17 +92,11 @@ def occupancy(scope, project_for, fetch, revision):
                 continue
             old = installed.get((job.project, job.device), {})
             app = order.get("App") or {}
-            before = (old.get("Apps") or {}).get(app.get("ID"), {})
-            deploy = order.get("Action") == "deploy"
-            ready = job.state != "preparing"
-            streams = app.get("Streams", 0) - before.get("Streams", 0) if deploy else 0
-            reserved = sorted(set(app.get("Models", [])) - refs.keys()) if deploy else []
             orders.append(dict(id=job.id, project=job.project, projectName=projects[job.project],
                                device=job.device, deviceName=old.get("Name") or order.get("Name"),
                                op=job.op, state=job.state, due=job.due, created=job.created,
                                app=app.get("Name"), version=app.get("Version"),
-                               devices=int(job.op == "bind") if ready else None,
-                               streams=streams if ready else None, models=reserved if ready else None))
+                               **reservation_for(job, scope["Org"], old, refs)))
     # A device can change during a multi-project read. Refuse to join mixed snapshots.
     ending = fetch(dict(scope, Action="state"))
     if ending["Revision"] != revision:
@@ -91,9 +108,11 @@ def occupancy(scope, project_for, fetch, revision):
 class UsageView:
     """Attach labels only after checking both project membership and asset access."""
 
-    def __init__(self, projects):
+    def __init__(self, projects, *, metric=None, page=1, size=25, search=''):
         user = current_user()
         self.projects = projects
+        self.metric, self.offset, self.size = metric, (page - 1) * size, size
+        self.search = search.casefold()
         self.owner = "user:" + str(user.id)
         self.admin = user.is_admin
         self.training = self.admin or has_perm(user, "ai:training:list")
@@ -108,7 +127,7 @@ class UsageView:
             if self.admin or owner == self.owner:
                 return dict(name=name, project="独立资源")
         elif pid in self.projects:
-            return dict(name=name, project=self.projects[pid])
+            return dict(name=name, project=self.projects[pid], **({'projectId': pid} if self.metric else {}))
 
     def dataset(self, row, root):
         if not self.training or root.is_symlink() or root.resolve() != root:
@@ -139,6 +158,8 @@ class UsageView:
             data, complete, key = "历史训练任务", job.status == "done", job.id
             device = params.get("device", "—")
         if label:
+            if self.metric:
+                label.update(taskId=job.id, build=build)
             self.tasks[key] = label
             if complete:
                 date = job.created if build else job.create_time
@@ -146,17 +167,51 @@ class UsageView:
                                          epochs=job.epoch if build else None, created=date.isoformat() if date else ""))
         return label
 
-    def details(self, attempts):
-        records = []
+    def _page(self, rows):
+        # Filter only after checking resource ownership. Return bounded pages,
+        # including for long-running customers with more than 100 jobs.
+        page, total = [], 0
+        for row in rows:
+            if self.search and not any(self.search in str(v).casefold() for v in row.values()):
+                continue
+            if self.offset <= total < self.offset + self.size:
+                page.append(row)
+            total += 1
+        return dict(rows=page, total=total)
+
+    def orders(self, customer):
+        ops = ["bind", "unbind"] if self.metric == "Devices" else ["deploy", "rollback", "unbind", "uninstall"]
+        jobs = FleetJob.query.filter(FleetJob.project.in_(self.projects.keys()), FleetJob.op.in_(ops))
+        def visible():
+            for job in jobs.order_by(FleetJob.created.desc(), FleetJob.id.desc()).yield_per(100):
+                order = job.detail.get("order") or {}
+                if order.get("Org") != customer or order.get("Project") != job.project:
+                    continue
+                app = order.get("App") or {}
+                yield dict(id=job.id, op=job.op, device=job.device, seq=job.seq,
+                           project=job.project, projectName=self.projects[job.project],
+                           app=app.get("Name", ""), state=job.state, created=job.created,
+                           version=app.get("Version"), streams=app.get("Streams"))
+        return self._page(visible())
+
+    def _attempts(self, attempts):
         for row in attempts:
             label = self.tasks.get(row.job)
             if not label and not self.admin:
                 continue
-            records.append(dict(Job=f"构建 #{-row.job}" if row.job < 0 else f"训练 #{row.job}",
-                                Project=label["project"] if label else "历史任务", Cards=row.cards,
-                                Seconds=row.milliseconds / 1000, Closed=row.closed, Start=row.started.isoformat() + "Z"))
-            if len(records) >= 100:
-                break
-        return dict(UsageRecords=records,
+            yield dict(Job=f"构建 #{-row.job}" if row.job < 0 else f"训练 #{row.job}",
+                       Project=label["project"] if label else "历史任务", Cards=row.cards,
+                       Seconds=row.milliseconds / 1000, Closed=row.closed, Start=row.started.isoformat() + "Z",
+                       **(label if self.metric and label else {}))
+
+    def details(self, attempts):
+        if self.metric == "Hours":
+            return self._page(self._attempts(attempts))
+        if self.metric == "GB":
+            return self._page(sorted(self.storage, key=lambda r: (-r["bytes"],r["project"],r["name"],r["kind"])))
+        if self.metric == "Trained":
+            return self._page(sorted(self.outputs, key=lambda r: (r["created"],r["id"]),reverse=True))
+        from itertools import islice
+        return dict(UsageRecords=list(islice(self._attempts(attempts), 100)),
                     TrainingDetails=sorted(self.outputs, key=lambda row:row["created"], reverse=True)[:100],
                     StorageDetails=sorted(self.storage, key=lambda row:row["bytes"], reverse=True)[:100])

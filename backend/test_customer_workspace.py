@@ -221,7 +221,18 @@ def test_customer_usage_keeps_hidden_projects_private(customer, monkeypatch, tmp
     assert len(account["UsageRecords"]) == len(account["TrainingDetails"]) == 1
     assert account["StorageDetails"] == [{"project":"Visible", "name":"Visible training",
                                            "bytes":6, "kind":"Weights"}]
+    for kind in ("Hours", "Trained", "GB", "Models", "Streams"):
+        result = get("5/usage/" + kind + "?size=1")
+        assert result.status_code == 200 and "Hidden" not in result.get_data(as_text=True)
+        assert result.json["data"]["total"] == 1 and len(result.json["data"]["rows"]) == 1
+        assert get("5/usage/" + kind + "?size=1&page=2").json["data"]["rows"] == []
+        assert get("5/usage/" + kind + "?search=Hidden").json["data"]["total"] == 0
+    assert get("5/usage/Models?search=order-1").json["data"]["rows"][0]["app"] == "source-1"
+    assert get("5/usage/Trained").json["data"]["rows"][0]["projectId"] == 1
+    assert get("5/usage/Trained?size=101").status_code == 400
+    assert get("6/usage/Devices").status_code == 403
     user.perms.remove("ai:training:list")
+    assert get("5/usage/Hours").json["data"]["rows"] == []
     account = get("5/0").json["data"]
     assert account["TrainingDetails"] == account["UsageRecords"] == account["StorageDetails"] == []
     assert get("5/1").json["data"]["ModelRefs"] == {"shared": 2}
@@ -236,3 +247,55 @@ def test_customer_usage_keeps_hidden_projects_private(customer, monkeypatch, tmp
     assert rows["orders"][0]["streams"] == 1 and rows["orders"][0]["models"] == ["one-new"]
     assert rows["models"][0]["total"] == 2 and len(rows["models"][0]["uses"]) == 1
     assert set(calls) == {0, 1}
+
+
+def test_mixed_release_scope_and_revision(customer, monkeypatch):
+    from services import composition as mix, publications, resource_hub
+    app, user, _ = customer
+    app.config["EDGE_P5_PREVIEW"] = True
+    user.perms.update({"ai:pipeline:query", "ai:pipeline:edit", "ai:edge:deliver"})
+    monkeypatch.setattr(mix, "has_perm", lambda u, p: p in u.perms)
+    monkeypatch.setattr(resource_hub, "platform", lambda: user.is_admin)
+    with app.app_context():
+        token = create_access_token(identity="23")
+        db.session.add_all([Project(id=i, org=5, owner=user.id, name="P"+str(i)) for i in (1, 2)])
+        db.session.commit()
+    client = app.test_client()
+    def send(url, method="GET", **kw):
+        return client.open("/api/ai/projects/" + url, method=method, headers={"Authorization":"Bearer "+token}, **kw)
+    pins = [mix.pin(publications.native_manifest(e)) for e in mix.ENGINES]
+    recipe = dict(name="现场复核", question="有人员吗", components=pins)
+    base = "1/compositions"
+    assert send(base, "POST", json=dict(recipe, endpoint="external")).status_code == 400
+    assert send(base, "POST", json=dict(recipe, components=pins[::-1])).status_code == 400
+    app_id = send(base, "POST", json=recipe).json["data"]
+    pending = send(base).json["data"]["rows"][0]
+    review = base + "/" + app_id + "/review"
+    body = dict(digest=pending["digest"], approve=True)
+    assert send(review, "POST", json=body).status_code == 403
+    assert send("2/compositions").json["data"]["rows"] == []
+    with app.app_context():
+        assert list(mix.catalog(5, 1)) == []
+    user.is_admin, user.id = True, 31
+    assert send(review, "POST", json=body).status_code == 200
+    with app.app_context():
+        entry, = list(mix.catalog(5, 1))
+        assert not list(mix.catalog(5, 2)) and not list(mix.catalog(6, 1))
+        manifest = publications.native_checked(entry)
+        assert manifest["models"] == ["native-yolov5s", "native-sam3-detect", "native-Qwen3-VL-4B-Instruct"]
+        assert len(manifest["components"]) == 4
+        with pytest.raises(ValueError):
+            publications.native_checked(dict(entry, Models=[]))
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (80, 60)).save(buf, "PNG")
+    buf.seek(0)
+    url = "1/app-example/" + app_id + "/1"
+    assert send(url,"PUT",data=dict(image=(buf,"demo.png"),approved="yes",caption="测试场景")).status_code == 200
+    assert send(url.replace("1/app-", "2/app-")).status_code == 403
+    user.is_admin, user.id = False, 23
+    assert send(url).json["data"]["example"]["caption"] == "测试场景"
+    assert send(url, "DELETE").status_code == 403
+    user.perms.remove("ai:edge:deliver")
+    assert send(url).status_code == 403

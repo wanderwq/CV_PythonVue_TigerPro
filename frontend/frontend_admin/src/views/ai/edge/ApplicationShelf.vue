@@ -2,6 +2,7 @@
   <section class="shelf">
     <div class="filters">
       <h2>选择应用</h2>
+      <NativeComposition v-if="apps.some(a=>a.ID==='p5-native-vlm')" :key="pid" :pid="pid" :apps="apps" :disabled="disabled" @refresh="$emit('refresh')"/>
       <el-input v-model="text" clearable aria-label="搜索应用" placeholder="按名称搜索"/>
       <el-select v-model="source" aria-label="选择来源">
         <el-option v-for="s in ['全部来源','收到的应用','自己发布','标准应用']" :key="s" :value="s"/>
@@ -14,7 +15,7 @@
       <article v-for="a in entries" :key="key(a)" :class="{picked:key(a)===picked}">
         <small>{{origin(a)}}　·　V{{a.Version}}</small>
         <b>{{a.Name}}</b>
-        <p>{{describeRelease(a)}}</p>
+        <p>{{summary(a)}}</p>
         <small>{{a.Models.length}} 个模型　·　{{a.Chip}}</small>
         <el-button link type="primary" @click="detail=a">查看效果与版本差异</el-button>
         <el-button :type="key(a)===picked?'primary':'default'" :disabled="disabled" @click="$emit('select',a)">
@@ -26,8 +27,10 @@
     <el-dialog :model-value="!!detail" @close="detail=null" title="应用详情" width="min(536px,94vw)" align-center destroy-on-close>
       <div v-if="detail" class="description">
         <h3>{{detail.Name}} · V{{detail.Version}}</h3>
-        <p>{{describeRelease(detail)}}</p>
+        <p>{{summary(detail)}}</p>
+        <p v-if="detail.Mix">复核条件为“{{detail.Mix.question}}”。仅在盒端现场授权后向指定节点发送候选帧。模型按账号去重。</p>
         <p>{{origin(detail)}}　·　适配 {{detail.Chip}}　·　{{detail.Models.join('、')}}</p>
+        <ApplicationExample :key="pid+':'+key(detail)" :pid="pid" :app="detail">
         <figure v-if="!detail.ID.includes('native-vlm')">
           <svg viewBox="0 0 360 100" width="100%" role="img" aria-label="检测框与应用规则示意">
             <rect width="360" height="100" rx="6" fill="#18344c"/>
@@ -42,6 +45,7 @@
           </svg>
           <figcaption>规则示意图，实际效果以模型和现场画面为准</figcaption>
         </figure>
+        </ApplicationExample>
         <router-link v-if="published" :to="publication(published)">进入此版本，用自己的图片检查检测效果 →</router-link>
         <p v-if="detail.Contract.Confidence">默认置信度 {{detail.Contract.Confidence.Default}}% · 告警间隔 {{detail.Contract.Interval.Default}} 秒</p>
         <template v-if="previous"><h4>与可用版本 V{{previous.Version}} 相比</h4>
@@ -62,8 +66,11 @@ import {describeRelease,versionChanges} from './delivery'
 import request from '../../../api/request'
 import {useUserStore} from '../../../store/user'
 import {key} from './catalog'
+import ApplicationExample from './ApplicationExample.vue'
+import NativeComposition from './NativeComposition.vue'
+const summary=a=>a.Mix?'YOLO 与 SAM3 检测，'+a.Mix.vlm+' 复核。每个运行任务占 1 路。':describeRelease(a)
 const props=defineProps({apps:Array,pid:Number,picked:String,missing:Boolean,disabled:Boolean})
-defineEmits(['select'])
+defineEmits(['select','refresh'])
 const user=useUserStore(),detail=ref(null),versions=ref([]),failed=ref(false)
 const publication=v=>({name:'publications',query:{project:props.pid,version:v.id}})
 const drafts=computed(()=>versions.value.filter(v=>!v.digest))
@@ -84,7 +91,7 @@ onMounted(async()=>{
   catch{failed.value=true}
 })
 const text=ref(''),source=ref('全部来源'),limit=ref(6)
-const origin=a=>a.Policy?'收到的应用':a.ID.startsWith('p5-native-')?'标准应用':'自己发布'
+const origin=a=>a.Policy?'收到的应用':a.Mix?'自己发布':a.ID.startsWith('p5-native-')?'标准应用':'自己发布'
 const filtered=computed(()=>props.apps.filter(a=>(source.value==='全部来源'||origin(a)===source.value)&&a.Name.toLowerCase().includes(text.value.trim().toLowerCase()))
   .sort((a,b)=>Number(key(b)===props.picked)-Number(key(a)===props.picked)||b.Version-a.Version))
 const entries=computed(()=>filtered.value.slice(0,limit.value))

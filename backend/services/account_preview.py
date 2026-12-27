@@ -99,7 +99,12 @@ def catalog(org, pid):
         return apps
     if current_app.config.get("EDGE_P5_PREVIEW"):
         from services.publications import catalog as published, native_catalog
-        return apps + published(org, pid) + (list(native_catalog()) if current_app.config.get("EDGE_P6_PREVIEW") else [])
+        apps.extend(published(org, pid))
+        if current_app.config.get("EDGE_P6_PREVIEW"):
+            from services import composition
+            apps.extend(native_catalog())
+            apps.extend(composition.catalog(org, pid))
+        return apps
     from services.eva_catalog import MODELS
     pairs = (db.session.query(AiPipeline, AiPipelineVersion)
              .join(AiPipelineVersion, db.and_(AiPipeline.id == AiPipelineVersion.pipeline_id,
@@ -325,6 +330,9 @@ def customer_state(scope):
 
 
 def attach_account(bp, project_for):
+    from services import composition
+    composition.attach(bp, project_for)
+
     def enabled():
         if not current_app.config.get("EDGE_V4_PREVIEW") or bridge_owner():
             raise Forbidden("当前环境未启用 V4 测试")
@@ -392,6 +400,25 @@ def attach_account(bp, project_for):
         if current_user().is_admin and current_context(current_user()) is None:
             data["Templates"] = [dict(name=t.subject, **t.data) for t in ControlRecord.query.filter_by(
                 kind="template", project=0, org=0).order_by(ControlRecord.id.desc())]
+        return jsonify(code=0, data=data)
+
+    @bp.get("/accounts/<int:customer>/usage/<metric>")
+    @permission_required("ai:edge:list")
+    def usage_page(customer, metric):
+        enabled()
+        account_info(customer, 0, project_for)
+        page = integer(request.args.get("page", type=int) if "page" in request.args else 1, 1, 10**7)
+        size = integer(request.args.get("size", type=int) if "size" in request.args else 25, 1, 100)
+        search = request.args.get("search", "").strip()
+        if metric not in ("GB", "Hours", "Trained", "Devices", "Models", "Streams") or len(search) > 90:
+            raise ValueError("请选择用量类型，搜索词不超过 90 字")
+        visible = billing.visible_projects(customer, project_for)
+        report = billing.UsageView(visible, metric=metric, page=page, size=size, search=search)
+        if metric in ("Devices", "Models", "Streams"):
+            data = report.orders(customer)
+        else:
+            snapshot = usage(customer, report)
+            data = dict(rows=snapshot["rows"], total=snapshot["total"], measured=snapshot[metric])
         return jsonify(code=0, data=data)
 
     @bp.get("/accounts/<int:customer>/occupancy")

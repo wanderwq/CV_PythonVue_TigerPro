@@ -10,12 +10,21 @@
       </div>
       <p>总量由客户账户共享。下方只显示你有权查看的明细，可能少于账户总量。</p>
       <p v-if="metric.invalid || metric.left < 0" class="warn">请核对实际用量和待完成的订单。若记录有误，请将订单号或任务编号交给管理员核实，避免重复办理。</p>
+      <form class="filters" @submit.prevent="filter">
+        <el-input v-model="term" clearable maxlength="90" aria-label="查找用量记录" @clear="filter"
+          :placeholder="hardware?'项目、设备编号、应用或订单号':'项目、资源名称或任务编号'"/>
+        <el-button native-type="submit" type="primary" plain :loading="fetching">查询{{hardware?'历史订单':'明细'}}</el-button>
+      </form>
+      <el-alert v-if="pageError" :title="pageError" type="warning" :closable="false"/>
       <template v-if="metric.key === 'Hours'">
-        <h3>最近 100 条可见的 GPU 训练记录</h3>
+        <h3>GPU 训练记录</h3>
         <p>卡时按实际训练时长乘卡数累计，排队和 CPU 训练不计卡时。历史任务删除后，已消耗的卡时不会返还。</p>
-        <el-table :data="state.UsageRecords" empty-text="暂无可查看的 GPU 训练记录">
+        <el-table :data="entries.rows" v-loading="fetching" empty-text="暂无可查看的 GPU 训练记录">
           <el-table-column label="项目" prop="Project" min-width="110"/>
-          <el-table-column label="任务" prop="Job" min-width="100"/>
+          <el-table-column label="任务" min-width="120"><template #default="{row}">
+            <router-link v-if="task(row)" :to="task(row)">{{row.Job}} · {{row.name}} →</router-link>
+            <span v-else>{{row.Job}}</span>
+          </template></el-table-column>
           <el-table-column label="开始时间" min-width="170"><template #default="{row}">{{ new Date(row.Start).toLocaleString('zh-CN',{hour12:false}) }}</template></el-table-column>
           <el-table-column label="卡数" prop="Cards" width="64"/>
           <el-table-column label="运行秒数" prop="Seconds" min-width="90"/>
@@ -29,21 +38,25 @@
         <div class="breakdown">
           <span v-for="(value,key) in state.StorageBreakdown" :key="key">{{kinds[key]}}　<b>{{quantity(value/1e9)}} GB</b></span>
         </div>
-        <h3>占用空间最多的 100 项可见资源</h3>
-        <el-table :data="state.StorageDetails" empty-text="暂无可查看的存储记录">
+        <h3>存储明细 · 按用量排序</h3>
+        <el-table :data="entries.rows" v-loading="fetching" empty-text="暂无可查看的存储记录">
           <el-table-column label="来源" prop="project" min-width="120"/>
-          <el-table-column label="资源名称" prop="name" min-width="160"/>
+          <el-table-column label="资源名称" min-width="160"><template #default="{row}">
+            <router-link v-if="task(row)" :to="task(row)">{{row.name}} →</router-link><span v-else>{{row.name}}</span>
+          </template></el-table-column>
           <el-table-column label="分类" min-width="114"><template #default="{row}">{{kinds[row.kind]}}</template></el-table-column>
           <el-table-column label="占用空间" min-width="114"><template #default="{row}">{{quantity(row.bytes/1e9)}} GB</template></el-table-column>
           <el-table-column label="字节数" min-width="116"><template #default="{row}">{{row.bytes.toLocaleString()}}</template></el-table-column>
         </el-table>
       </template>
       <template v-else-if="metric.key === 'Trained'">
-        <h3>最近 100 条可见的训练成果</h3>
+        <h3>训练成果 · 按创建时间排序</h3>
         <p>云端训练只计成果数量。模型随应用安装到盒子后才占用模型授权。</p>
-        <el-table :data="state.TrainingDetails" empty-text="暂无可查看的训练成果">
+        <el-table :data="entries.rows" v-loading="fetching" empty-text="暂无可查看的训练成果">
           <el-table-column label="项目" prop="project" min-width="120"/>
-          <el-table-column label="任务" prop="name" min-width="140"/>
+          <el-table-column label="任务" min-width="140"><template #default="{row}">
+            <router-link v-if="task(row)" :to="task(row)">{{row.name}} →</router-link><span v-else>{{row.name}}</span>
+          </template></el-table-column>
           <el-table-column label="数据集 / 来源" prop="dataset" min-width="130"/>
           <el-table-column label="训练轮次" width="88"><template #default="{row}">{{row.epochs ?? '—'}}</template></el-table-column>
           <el-table-column label="计算资源" prop="device" min-width="105"/>
@@ -87,6 +100,22 @@
         </div>
         <p v-if="!orders.length">{{metric.held?'账户有预留，当前未查到有权查看的对应订单。请刷新或联系管理员核对。':'暂无可查看的待完成订单。'}}</p>
       </template>
+      <section v-if="hardware">
+        <h3>历史订单 · 仅显示有权查看的项目</h3>
+        <p>以下是订单记录，实际占用和预留以上方账户数据为准。</p>
+        <el-skeleton v-if="fetching" :rows="3" animated/>
+        <div v-for="order in entries.rows" :key="order.id" class="entry">
+          <b>{{order.projectName}} · {{opNames[order.op]}} {{order.app}} {{order.version?'V'+order.version:''}}</b>
+          <p>设备尾号 {{order.device.slice(-6)}}　{{status[order.state] || '请查看原订单'}}　{{new Date(order.created*1000).toLocaleString('zh-CN')}}</p>
+          <router-link :to="devices(order.project,order.device,order.id)">查看原订单 · {{order.id}} →</router-link>
+        </div>
+        <p v-if="!fetching && !pageError && !entries.total">没有符合条件的订单。</p>
+      </section>
+      <div class="pages" v-if="!pageError && (entries.total || page>1)">
+        <span>共 {{entries.total}} 条 · 第 {{page}} 页</span>
+        <el-button :disabled="page<=1 || fetching" @click="load(page-1)">上一页</el-button>
+        <el-button :disabled="page*size>=entries.total || fetching" @click="load(page+1)">下一页</el-button>
+      </div>
     </div>
     <template #footer>
       <el-button v-if="hardware" :loading="loading" @click="$emit('refresh')">刷新账户与明细</el-button>
@@ -103,7 +132,7 @@ const props = defineProps({customer:Object, metric:Object, state:Object})
 defineEmits(['close','refresh'])
 const kinds = {Datasets:'数据集',Models:'已登记模型',Weights:'训练权重',Runs:'训练与构建',Versions:'项目版本',PendingModels:'待审模型'}
 const opNames = {bind:'激活',deploy:'下发或增配',rollback:'回滚',unbind:'解绑',uninstall:'卸载'}
-const status = {preparing:'准备中',queued:'等待盒子领取',sent:'等待盒子确认',offline:'等待离线回执'}
+const status = {preparing:'准备中',queued:'等待盒子领取',sent:'等待盒子确认',offline:'等待离线回执',done:'已完成',failed:'失败',cancelled:'已取消',expired:'已过期',confirmed:'已确认',rejected:'未通过',success:'已成功'}
 const report=ref(null), loading=ref(false), error=ref('')
 const hardware=computed(()=>['Devices','Streams','Models'].includes(props.metric.key))
 const boxes=computed(()=>report.value.devices.filter(b=>props.metric.key==='Devices'||b.apps.length))
@@ -111,6 +140,35 @@ const orders=computed(()=>matchingOrders(props.metric.key, report.value.orders))
 function devices(project,device,order) {
   return {name:'edgeDevices', query:{customer:props.customer.id,project,device,order}}
 }
+const term=ref(''),search=ref(''),page=ref(1),size=12,entries=ref({rows:[],total:0})
+const fetching=ref(false),pageError=ref('')
+let latest=0
+function task(row){
+  if(!row.taskId || !row.projectId)return null
+  return row.build?{name:'aiBuilds',query:{project:row.projectId,run:row.taskId}}:
+    {name:'aiTraining',query:{project:row.projectId,tab:'job',jobId:row.taskId}}
+}
+function filter(){search.value=term.value.trim();load(1)}
+async function load(next){
+  const id=++latest
+  pageError.value=''
+  fetching.value=true
+  entries.value={total:0,rows:[]}
+  try{
+    const {data}=await request.get('/ai/projects/accounts/'+props.customer.id+'/usage/'+props.metric.key,
+      {params:{page:next,size,search:search.value}})
+    if(latest!==id)return
+    entries.value=data
+    page.value=next
+  }catch(e){
+    if(latest===id)pageError.value=e.response?.data?.message||'明细查询失败，请重试。'
+  }finally{if(latest===id)fetching.value=false}
+}
+watch([()=>props.customer.id,()=>props.metric.key,()=>props.state],()=>{
+  term.value=search.value=''
+  page.value=1
+  load(1)
+},{immediate:true})
 watch(()=>props.state, async (state, previous, onCleanup)=>{
   if(!hardware.value) return
   let active=true
@@ -130,6 +188,8 @@ watch(()=>props.state, async (state, previous, onCleanup)=>{
 </script>
 <style scoped>
 .detail {max-height:65dvh;overflow:auto;line-height:1.65;color:var(--el-text-color-primary);font-size:14px;overflow-wrap:anywhere}
+.filters,.pages{display:flex;gap:10px;align-items:center;margin:14px 0}
+.pages{justify-content:flex-end;flex-wrap:wrap}.pages .el-button{margin:0}
 .detail h3 {margin:18px 0 6px;font-size:16px}
 .detail p {color:var(--el-text-color-regular);margin:5px 0}
 .entry,.summary,.breakdown {padding:14px;border-radius:8px;margin:10px 0;background:var(--el-fill-color-light)}
