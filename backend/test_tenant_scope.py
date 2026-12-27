@@ -306,17 +306,28 @@ def test_v4_customer_scope_and_server_dependencies(tenants, monkeypatch):
     assert "Codes" not in client.get(url, headers=a).json["data"]
     body = dict(Action="deploy", Request="a" * 32, Revision=1, Device="box", Offline=False,
                 App={"ID": "sample-A", "Version": 1, "Streams": 4})
-    assert client.post(url, json=dict(body, Org=20), headers=a).status_code == 400
-    assert client.post(url, json=dict(body, App=dict(body["App"], Models=[])), headers=a).status_code == 400
-    for offline in (True, False):
-        estimate = dict(body, Action="estimate", Offline=offline)
-        assert client.post(url, json=estimate, headers=a).status_code == 200
-        assert calls[-1]["App"]["Models"] == ["安全帽", "吸烟"]
+    before = len(calls)
+    for op in ("deploy", "estimate", "batch", "terminal", "file", "camera", "start", "stop", "task"):
+        assert client.post(url, json=dict(body, Action=op), headers=a).status_code == 403
+    assert len(calls) == before
     with client.application.app_context():
         assert db.session.get(v4.EdgeRequest, body["Request"]) is None
-    assert client.post(url, json=body, headers=a).status_code == 200
-    assert calls[-1]["App"]["Models"] == ["安全帽", "吸烟"]
-    assert calls[-1]["Org"] == calls[-1]["Project"] == calls[-1]["Actor"] == 10
+    # Shared validation is still used by the real fleet. Keep the dependency
+    # and forged-field coverage independent of the now-admin-only HTTP path.
+    with client.application.test_request_context():
+        user = type("Operator", (), {"is_admin": False})()
+        with monkeypatch.context() as m:
+            m.setattr(v4, "current_user", lambda: user)
+            m.setattr(v4, "has_perm", lambda u, key: key == "ai:edge:deliver")
+            scope = dict(Org=10, Project=10, Actor=10)
+            with pytest.raises(ValueError):
+                v4.validated(dict(body, Org=20), scope)
+            with pytest.raises(ValueError):
+                v4.validated(dict(body, App=dict(body["App"], Models=[])), scope)
+            for offline in (True, False):
+                row = v4.validated(dict(body, Offline=offline), scope)
+                assert row["App"]["Models"] == ["安全帽", "吸烟"]
+                assert row["Org"] == row["Project"] == row["Actor"] == 10
     assert client.post(path + "/10/0", json=dict(body, Action="issue"), headers=a).status_code == 403
     coupon = dict(Action="activate", Code="secret-fixture", Request="e"*32, Revision=1)
     assert client.post(path + "/10/0", json=coupon, headers=a).status_code == 200
@@ -451,6 +462,13 @@ def test_v4_batch_input_and_audit(tenants, monkeypatch):
     payload = dict(Action="batchEstimate", App={"ID": "sample-B", "Version": 1},
                    Request="a"*32, Revision=0, Targets=[target])
     assert client.post(url, json=payload, headers=b).status_code == 403
+    assert client.post(url, json=payload, headers=a).status_code == 403
+    assert client.post(url, json=dict(payload, Action="batch"), headers=a).status_code == 403
+    # Simulation is restricted to the unscoped platform administrator.
+    with client.application.app_context():
+        db.session.add(User(id=1, username="platform-owner", password_hash="-"))
+        db.session.commit()
+        a = {"Authorization": "Bearer " + create_access_token(identity="1")}
     for invalid in ([], [target, target], [dict(target, Streams=True)], [dict(target, Streams=17)]):
         assert client.post(url, json=dict(payload, Targets=invalid), headers=a).status_code == 400
     assert client.post(url, json=dict(payload, App=dict(payload["App"], Models=[])), headers=a).status_code == 400
