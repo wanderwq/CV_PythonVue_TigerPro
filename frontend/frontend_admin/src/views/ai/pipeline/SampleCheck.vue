@@ -2,8 +2,8 @@
   <div class="sample-check">
     <el-button plain size="small" :loading="testing" @click="input.click()">用图片看检测效果</el-button>
     <input ref="input" type="file" accept="image/png,image/jpeg" hidden @change="choose"/>
-    <p>仅在云端用单张图片检查目标检测，不含现场区域、连续帧与告警规则。</p>
-    <p v-if="failure" role="alert">{{failure}}</p>
+    <p>单张图片仅检查目标检测，当前阈值 {{confidence}}%。现场区域、连续帧与告警规则请在盒端验证。</p>
+    <p v-if="failure" role="alert" class="failure">{{failure}}</p>
     <template v-if="result">
       <div class="pair">
         <figure><img :src="original" alt="原始样本"/><figcaption>原图</figcaption></figure>
@@ -55,5 +55,6 @@ async function choose(e){
 <style scoped>
 .sample-check{margin:12px 0}.pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 p,figcaption{font-size:13px;color:var(--el-text-color-secondary);margin:6px 0;line-height:1.6}
+.failure{color:var(--el-color-danger)}
 figure{margin:0}img{width:100%;max-height:260px;object-fit:contain}
 </style>

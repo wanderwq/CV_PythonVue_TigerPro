@@ -123,7 +123,7 @@
         <SampleCheck v-if="e.release&&user.hasPerm('ai:pipeline:edit')" :model="e.release" :project="pid" :confidence="Math.round((detail.plan.confidence??.5)*100)"/>
         <p v-if="!detail.plan.onnx">{{detail.plan.size}} 像素 · 每批 {{detail.plan.batch}} 张 · {{detail.plan.optimizer}} · 学习率 {{detail.plan.lr}} · 置信度 {{detail.plan.confidence}} · NMS {{detail.plan.iou}}</p>
         <p>类别顺序　{{detail.plan.data.classes.join(' / ')}}</p>
-        <small>数据快照 SHA-256</small><code>{{detail.plan.data.digest}}</code>
+        <details><summary>数据快照摘要</summary><code>{{detail.plan.data.digest}}</code></details>
         <template v-if="e.release">
           <p v-if="detail.plan.onnx">直接构建 · 已通过 CPU 试运行，未测精度。</p><template v-else><h3>验证集 · {{e.images}} 张</h3>
           <el-select v-model="baseId" clearable :disabled="!matches.length" :placeholder="matches.length?'选择同集基线':'暂无数据、标签与阈值一致的基线'">
@@ -135,17 +135,18 @@
             <tbody><tr v-for="(v,i) in e.perClass" :key="i"><td>{{detail.plan.data.classes[i]}}</td><td>{{v.objects}}</td><td>{{percent(v.ap)}}</td><td>{{percent(v.recall)}}</td><td>{{percent(v.precision)}}</td><td>{{percent(v.f1)}}</td><td>{{v.falsePositive??"—"}} / {{v.missed??"—"}}</td><td v-if="baseline">{{delta(v.recall,baseline.perClass[i]?.recall)||'—'}}</td></tr></tbody>
           </table>
           <p v-if="e.images<10">验证样本较少，仅供流程验证，请用有代表性的数据集复测。</p>
-          <p>AP 使用 101 点插值，最低分数 0.001。无标注目标的类别不参与均值。</p>
+          <p>平均精度综合多个置信度计算，最低分数 0.001。召回、精确率和误检漏检使用本次训练阈值 {{detail.plan.confidence}}，两者可能差异很大。</p>
           </template><h3>导出与构建</h3>
           <p>ONNX #{{e.release}} · {{e.input.join(' × ')}} → {{e.output.join(' × ')}} · {{e.decoder}}</p>
-          <SampleCheck v-if="e.release&&user.hasPerm('ai:pipeline:edit')" :model="e.release" :project="pid" :confidence="Math.round((detail.plan.confidence??.5)*100)"/>
-        <p v-if="!detail.plan.onnx">PT 与 ONNX 首图最大绝对误差 {{e.maxAbsDiff.toPrecision(3)}}。边缘端解码抽检通过。</p>
+          <p v-if="!detail.plan.onnx">PT 与 ONNX 首图最大绝对误差 {{e.maxAbsDiff.toPrecision(3)}}。边缘端解码抽检通过。</p>
           <p v-if="e.bmodel">{{e.chip}} · {{e.precision}} · {{e.compiler}} · {{e.format}} · {{(e.bytes/1e6).toFixed(2)}} MB。待 SE7 实机精度和吞吐验收。</p>
           <p v-for="(v,k) in e.runtime" :key="k">{{k}}　{{v}}</p>
         </template>
+        <details><summary>查看文件校验信息</summary>
         <template v-for="k in ['initial','checkpoint','best','onnx','bmodel']" :key="k">
           <template v-if="e[k]"><small>{{titles[k]}} SHA-256</small><code>{{e[k]}}</code></template>
         </template>
+        </details>
       </template>
     </el-drawer>
   </main>
@@ -316,6 +317,7 @@ article{border-top:1px solid var(--el-border-color-light);padding:20px 0;margin-
 article:last-child{padding-bottom:0}
 .metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.metrics b,small{display:block}
 .error{color:var(--el-color-danger)}code,td{overflow-wrap:anywhere}
+summary{font-size:13px;cursor:pointer;color:var(--el-color-primary);margin:10px 0}
 table{font-size:13px;width:100%;text-align:left;border-collapse:collapse}
 th,td{border-bottom:1px solid var(--el-border-color-light);padding:10px 3px}
 :deep(.el-drawer__body) h3{margin:16px 0}

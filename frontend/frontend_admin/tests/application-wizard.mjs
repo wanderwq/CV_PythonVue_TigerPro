@@ -13,14 +13,14 @@ const fields={Confidence:{Min:1,Max:100,Default:50,Editable:true},Interval:{Min:
   Region:{Default:'full',Options:['full','left'],Editable:true}}
 const data={id:9,name:'入口样本',version:1,classes:['人员'],counts:{train:24,val:6}}
 const run={id:13,created:new Date().toISOString(),plan:{data,device:'cpu',epochs:3,target:'BM1684X'},
-  state:'ready',epoch:3,evidence:{release:4,version:1,family:'入口',bmodel:'checked',images:6,map50:0.64}}
+  state:'ready',epoch:3,evidence:{release:4,version:1,family:'入口',bmodel:'checked',images:6,map50:0.64,input:[640,640],output:[1,5,8400],maxAbsDiff:0.001,bytes:10}}
 const dag={projectId:7,nodes:['source.rtsp','detect.yolo','logic.alert','sink.db','sink.overlay']
   .map((type,index)=>({id:'n'+index,type,config:index===1?{releaseId:4,conf:.5}:index===0?{cameraId:1}:{},position:{x:index*240,y:130},custom:'intact'})),
   edges:[['n0','n1'],['n1','n2'],['n2','n3'],['n2','n4']],custom:'retain'}
 const versions=[]
 const publication='/api/ai/projects/7/publications'
 let checked,advancedDag,trainingRequest
-page.on('console',msg=>{if(msg.type()==='error') console.log(msg.text())})
+page.on('console',msg=>{if(msg.type()==='error') errors.push(msg.text())})
 page.on('pageerror',e=>errors.push(e.message))
 await page.route('**/*',async route=>{
   const req=route.request(),url=new URL(req.url()),key=url.pathname
@@ -78,6 +78,10 @@ try{
   assert.equal(trainingRequest.device,'cpu')
   const pos=await page.locator('.runs article').boundingBox()
   assert.ok(pos.y>64&&pos.y+pos.height<=768)
+  await page.getByText('看效果与详情').click()
+  await page.locator('.el-drawer .sample-check').waitFor()
+  assert.equal(await page.locator('.el-drawer .sample-check').count(),1)
+  await page.keyboard.press('Escape')
   await page.getByText('用这个模型制作应用').click()
   await page.locator('.goals button').filter({hasText:'聚集提醒'}).click()
   await page.getByRole('button',{name:/下一步/}).click()
