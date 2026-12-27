@@ -170,9 +170,11 @@
           <el-button text type="danger" @click="exception('cancel',j)">取消订单</el-button>
         </div>
         <el-button v-if="!j.legacy&&j.state==='preparing'&&allowed(j)" @click="retry(j)">恢复交付</el-button>
-        <div v-if="(j.state==='offline'||(j.legacy&&j.state==='sent'))&&allowed(j)">
+        <div v-if="(j.state==='offline'||(j.legacy&&j.state==='sent'))&&allowed(j)" class="file-actions">
           <el-button v-if="!j.legacy" text type="primary" :disabled="!!downloading" @click="download(j)">{{downloading===j.id?'已下载 '+received+' MB':'下载离线包'}}</el-button>
-          <label>上传回执 <input type="file" accept=".cms" @change="receipt($event,j)"></label>
+          <label class="file-picker">上传回执
+            <input type="file" accept=".cms" title="选择 CMS 回执文件" @change="receipt($event,j)">
+          </label>
         </div>
       </div>
       <el-button v-if="limit<jobs.length" text @click="limit+=10">查看更多</el-button>
@@ -200,8 +202,12 @@
           <template v-else>
             <p>在盒端「应用与授权」下载申请文件，生成后 24 小时内上传。云端签发离线包后，由现场人员导入并带回回执。</p>
             <el-form-item label="离线申请文件">
-              <input type="file" accept=".json,application/json" @change="importClaim" :disabled="busy">
-              <span v-if="checkingClaim">正在核验设备签名…</span>
+              <div class="file-actions">
+                <label class="file-picker" :class="{disabled:busy}">{{proof?'重新选择申请文件':'选择申请文件'}}
+                  <input type="file" accept=".json,application/json" title="选择 JSON 离线申请文件" @change="importClaim" :disabled="busy">
+                </label>
+                <span role="status">{{checkingClaim?'正在核验设备签名…':proof?'已选择申请文件':'请选择 JSON 文件'}}</span>
+              </div>
               <div v-if="proof">
                 <b>已验签 · 设备尾号 {{proof.tail}}</b>
                 <p>申请时间 {{stamp(proof.issued)}} · 有效至 {{stamp(proof.expiry)}}</p>
@@ -815,6 +821,12 @@ async function receipt(e,j){
 .fleet :deep(.delivery-dialog .el-dialog__body){overflow:auto;min-height:0;padding-right:6px}
 .fleet :deep(.el-dialog__footer){flex:none}
 .fleet :deep(.el-dialog__header){flex:none}
+.file-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;max-width:100%;color:var(--el-text-color-secondary)}
+.file-picker{position:relative;display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-height:36px;max-width:100%;padding:6px 12px;line-height:1.4;color:var(--el-color-primary);border:1px solid var(--el-color-primary-light-5);border-radius:var(--el-border-radius-base)}
+.file-picker:hover{background:var(--el-color-primary-light-9)}
+.file-picker:focus-within{outline:2px solid var(--el-color-primary);outline-offset:2px}
+.file-picker input{position:absolute;inset:0;width:100%;height:100%;max-width:100%;min-width:0;opacity:0;margin:0;cursor:pointer}
+.file-picker.disabled{opacity:.6;pointer-events:none}
 @media(max-width:620px){.fleet{padding:10px}.fleet :deep(.el-checkbox){white-space:normal;height:auto;min-height:32px}.fleet :deep(.el-checkbox__label){white-space:normal}.line>*{max-width:100%}}
 .quote{padding:12px;background:var(--el-fill-color-light)}.fleet{color:var(--el-text-color-primary)}
 .fleet h2,.fleet h3,.fleet p{margin:0}
