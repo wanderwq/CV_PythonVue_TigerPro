@@ -198,7 +198,7 @@ def resource_snapshot(node, app_id, size):
         return result
     result.update(fresh=True, sampledAt=stamp)
     for key in ("availableMiB", "memoryMiB", "activeStreams", "warmingStreams", "maxStreams",
-                "cycleMs", "budgetMs", "equivalentMs", "branchMs"):
+                "cycleMs", "budgetMs", "equivalentMs", "detectorMs", "branchMs"):
         value = sampled.get(key)
         if key in ("memoryMiB", "availableMiB") and value is None:
             value = status.get(key)
@@ -613,6 +613,11 @@ def attach_fleet(bp, project_for):
         missing = requested - {j.id for j in pending + recent}
         if missing:
             recent.extend(jobs.filter(FleetJob.id.in_(missing), FleetJob.author == scope["Actor"]).all())
+        # A billing link is an explicit project-authorized read, even for a removed
+        # device or an older order by a different project member. Never auto-resume it.
+        original = request.args.get("order")
+        if original and KEY.fullmatch(original) and not any(j.id == original for j in pending + recent):
+            recent.extend(jobs.filter(FleetJob.id == original).all())
         reservations = {}
         relevant = [j for j in pending if j.op in DELIVER | {"bind", "unbind"}]
         if relevant:

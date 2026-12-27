@@ -127,6 +127,7 @@ export function resourceWarnings(r){
   if(r.memoryMiB===0)warnings.push('可用内存不足，请在现场检查并释放内存。')
   if(r.maxStreams>0&&r.activeStreams!=null&&r.warmingStreams!=null&&r.activeStreams+r.warmingStreams>=r.maxStreams)
     warnings.push('当前运行和预热已满，请在现场调整任务后再启动。')
+  if(r.detectorMs>160)warnings.push('YOLO 检测折算耗时超过预算，请在现场调整检测频率。')
   if(r.budgetMs>0&&(r.equivalentMs??r.cycleMs)>r.budgetMs)warnings.push('近期推理耗时超过预算，请在现场检查负载。')
   return warnings
 }

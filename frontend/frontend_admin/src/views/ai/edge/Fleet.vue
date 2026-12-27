@@ -256,6 +256,7 @@
                     <p>采集于 {{stamp(row.Resources.sampledAt)}} · 可用存储 {{row.Resources.availableMiB??'未知'}} MiB · 可用内存 {{row.Resources.memoryMiB??'未知'}} MiB</p>
                     <p v-if="row.Resources.maxStreams">运行 {{row.Resources.activeStreams??'未知'}} 路 · 预热 {{row.Resources.warmingStreams??'未知'}} 路 · 运行上限 {{row.Resources.maxStreams}} 路</p>
                     <p v-if="row.Resources.cycleMs!=null||row.Resources.equivalentMs!=null"><template v-if="row.Resources.equivalentMs!=null">按任务频率折算 {{row.Resources.equivalentMs}} ms</template><template v-else>最近单轮 {{row.Resources.cycleMs}} ms</template> · 预算 {{row.Resources.budgetMs??'未知'}} ms<span v-if="row.Resources.branchMs!=null"> · 此应用实测 {{row.Resources.branchMs}} ms</span></p>
+                    <p v-if="row.Resources.detectorMs!=null">YOLO 检测折算耗时 {{row.Resources.detectorMs}} ms · 预算 160 ms</p>
                     <p v-if="!row.Resources.maxStreams">设备未上报完整运行负载，建议在现场核对。</p>
                   </template>
                   <p class="failed" v-for="note in resourceWarnings(row.Resources)" :key="note">{{note}}</p>
@@ -574,8 +575,10 @@ async function load(){
   if(closed)return
   try {
     const d=draftSaved.value
-    const pending=[route.query.order,d?.binding,...(d?.requests||[])].filter(id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id)).slice(0,66)
-    const res=await request.get(url,{params:pending.length?{requests:pending.join(',')}:{}})
+    const pending=[d?.binding,...(d?.requests||[])].filter(id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id)).slice(0,65)
+    const params=pending.length?{requests:pending.join(',')}:{}
+    if(typeof route.query.order==='string'&&/^[a-f0-9]{32}$/.test(route.query.order))params.order=route.query.order
+    const res=await request.get(url,{params})
     if(closed)return
     data.value=res.data
     now.value=Date.now()/1000

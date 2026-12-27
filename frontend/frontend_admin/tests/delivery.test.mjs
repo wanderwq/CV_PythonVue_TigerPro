@@ -146,6 +146,7 @@ test('review flags resource pressure separately from a change in authorization',
   const r={fresh:true,componentBytes:2097152,availableMiB:1,memoryMiB:0,activeStreams:2,warmingStreams:1,maxStreams:3,cycleMs:180,budgetMs:160}
   assert.equal(resourceWarnings(r).length,4)
   assert.equal(resourceWarnings({...r,equivalentMs:70}).length,3)
+  assert.match(resourceWarnings({fresh:true,detectorMs:161,budgetMs:1800,equivalentMs:850})[0],/检测频率/)
   assert.match(resourceWarnings({fresh:false})[0],/缺少/)
   const old={Delta:{Streams:1,Models:0},Held:{Streams:1,Models:1},Limits:{Streams:2,Models:-1},Rows:[{Device:'d',Resources:r}]}
   const next=(overrides)=>({...old,Rows:[{Device:'d',Resources:{...r,...overrides}}]})

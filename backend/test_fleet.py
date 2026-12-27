@@ -353,3 +353,28 @@ def test_mixed_native_quote_and_submit_require_current_version_and_delivery_perm
         for fn in (quote,order):
             with pytest.raises(Forbidden):
                 fn(app_id)
+
+
+def test_historical_unbound_order_link_is_project_scoped_and_separate_from_draft(relay, monkeypatch):
+    from flask import Blueprint, current_app
+    app = current_app._get_current_object()
+    app.config["EDGE_P6_PREVIEW"] = True
+    monkeypatch.setattr(fleet,"permission_required",lambda p:lambda fn:fn)
+    monkeypatch.setattr(fleet.resource_hub,"enabled",lambda write:None)
+    monkeypatch.setattr(fleet.account,"account_info",lambda *a:dict(Project=3, Org=5, Actor=1))
+    bp = Blueprint("test_archive", __name__)
+    fleet.attach_fleet(bp, lambda *args:SimpleNamespace(org=5))
+    app.register_blueprint(bp)
+    for i in range(133):
+        db.session.add(FleetJob(id=f"{i:032x}", project=4 if i==0 else 3, author=1 if i==2 else 9,
+            op="unbind", device="d"*32, seq=i+1, created=i, due=0, state="done",
+            detail=dict(order=dict(Action="unbind"))))
+    db.session.commit()
+    def found(query,i):
+        with app.test_request_context(f"/3/fleet?{query}={i:032x}"):
+            rows = app.view_functions["test_archive.fleet"](3).json["data"]["jobs"]
+            return any(r["id"] == f"{i:032x}" for r in rows)
+    assert not found("order",0)
+    assert found("order",1)
+    assert not found("requests",1)
+    assert found("requests",2)
