@@ -42,17 +42,28 @@ def check_training(job):
 
 
 @contextmanager
+def storage_lock(org):
+    """Use the same lock for admission, sample publication and deletion, even if the plan expired."""
+    if not org or not current_app.config.get("EDGE_V4_PREVIEW"):
+        yield
+        return
+    import fcntl
+    root = Path(current_app.config["UPLOAD_FOLDER"]).resolve()
+    with (root / f".customer-{org}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+@contextmanager
 def staging(org, raw):
     """Serialize admission and publication across workers on the preview host."""
     if not org or not current_app.config.get("EDGE_V4_PREVIEW"):
         yield raw
         return
-    import fcntl
     root = Path(current_app.config["UPLOAD_FOLDER"]).resolve()
     if raw.resolve() != raw.absolute() or not raw.resolve().is_relative_to(root / "datasets"):
         raise LimitError("数据集目录异常")
-    with (root / f".customer-{org}.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with storage_lock(org):
         limits = entitlement(org)
         if limits["GB"] == 0:
             raise LimitError("当前套餐无可用存储空间")

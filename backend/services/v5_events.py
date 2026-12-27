@@ -154,44 +154,86 @@ def summary(case):
         'revision','owner','verdict','conflict')})
 
 
-def notify(case):
+def notify(case, reason='', recipient=None):
+    """Role-limited reminders never enter the external delivery queue."""
     if case.data.get('test'):
         return
-    config = ControlRecord.query.filter_by(org=case.org,project=case.project,kind='v5hook',subject='subscription').first()
     uid = case.uid + '-' + str(case.data['revision'])
     info = dict(event=case.uid,case=case.id,status=case.state,version=case.data['revision'],
                 occurred=case.data['time'],project=case.project,device=case.device[-6:])
+    if reason:
+        info.update(reason=reason, audience='member' if recipient else 'supervisor')
+        if recipient:
+            info['recipient'] = recipient
+        row(context(case),'notice',uid,info)
+        return
     row(context(case),'notice',uid,info)
+    config = ControlRecord.query.filter_by(org=case.org,project=case.project,kind='v5hook',subject='subscription').first()
     if config and config.data.get('enabled'):
         from services.v5_hooks import enqueue
         enqueue(context(case),uid,info,config)
 
 
-def change(case, op, actor, supervisor=False):
+def visible_notices(scope, uid, supervisor):
+    public = func.coalesce(Entry.data['audience'].as_string(),'project')=='project'
+    mine = db.and_(Entry.data['audience'].as_string()=='member', Entry.data['recipient'].as_integer()==uid)
+    allowed = db.or_(public, mine)
+    if supervisor:
+        allowed = db.or_(allowed, Entry.data['audience'].as_string()=='supervisor')
+    return log(scope,'notice').filter(allowed)
+
+
+def can_handoff(case, actor, supervisor):
+    return (not case.data['conflict'] and case.state in ('pending','claimed','processing')
+            and (supervisor or case.data['owner']==actor))
+
+
+def change(case, op, actor, supervisor=False, *, assignee=None):
     sc = context(case)
     prior = log(sc,'action').filter_by(uid=op['id']).first()
     action, note = op.get('action'), clean(op.get('note'),300)
     verdict = op.get('verdict','')
     expected = dict(event=case.uid, actor=actor, action=action, note=note,
                     verdict=clean(verdict), base=op.get('base'))
+    if action == 'transfer':
+        expected['recipient'] = op.get('recipient')
     signature = fingerprint(dict(expected, note=op.get('note', ''), verdict=verdict))
     if replay(prior, signature, expected):
         return prior.state
     d = dict(case.data)
     goal = {'claim':'claimed','start':'processing','resolve':'resolved',
-            'close':'closed','note':case.state,'reopen':'pending','review':'resolved'}.get(action)
+            'close':'closed','note':case.state,'reopen':'pending','review':'resolved',
+            'transfer':'claimed','escalate':case.state}.get(action)
     if (not goal or action in ('reopen','review') and not supervisor or
             action in ('review','resolve') and verdict not in ('valid','false_positive','unknown','uncertain') or
-            action in ('reopen','note','review') and not note):
+            not isinstance(op.get('note',''),str) or
+            action in ('reopen','note','review','transfer','escalate') and not note):
         raise ValueError('请检查操作权限、结论与备注')
+    if action in ('transfer','escalate'):
+        if not can_handoff(case, actor, supervisor) or op.get('base') != d['revision']:
+            raise ValueError('当前负责人或版本已变化，请刷新后操作')
+        if action=='transfer':
+            if not assignee or type(op.get('recipient')) is not int or op['recipient'] != assignee['id']:
+                raise ValueError('请选择有事件处置权限的项目成员')
+            target='云端 #'+str(assignee['id'])
+            if target in (actor,d['owner']):
+                raise ValueError('请选择其他项目成员')
+            expected.update(previousOwner=d['owner'],recipientName=assignee['name'],newOwner=target)
+        elif d.get('severity')=='urgent':
+            raise ValueError('此事件已标为紧急')
+    if action=='review' and not (d['conflict'] or d.get('reviewRequired')):
+        raise ValueError('当前事件无需复核')
+    if action=='close' and d.get('severity')=='urgent' and (d.get('reviewRequired') or not d.get('reviewedBy')):
+        raise ValueError('紧急事件须先由项目负责人复核')
     same = (goal==case.state and action in ('resolve','close') and
             (not verdict or d['verdict']==verdict))
     legal = {'claim':['pending'],'start':['claimed','pending'],'resolve':['pending','processing','claimed'],
-             'close':['resolved'],'reopen':['closed','resolved'],'review':[case.state],'note':[case.state]}
+             'close':['resolved'],'reopen':['closed','resolved'],'review':[case.state],'note':[case.state],
+             'transfer':[case.state],'escalate':[case.state]}
     conflict = (action!='note' and not same and (
         op.get('base')!=d['revision'] or case.state not in legal[action] or
-        d['conflict'] and action not in ('review','reopen') or
-        d['owner'] and d['owner']!=actor and action not in ('review','reopen','close') and not supervisor))
+        d['conflict'] and action!='review' or
+        d['owner'] and d['owner']!=actor and action not in ('review','reopen') and not supervisor))
     result = 'conflict' if conflict else 'ok'
     row(sc,'action',op['id'],dict(expected, _fingerprint=signature,
         time=op.get('time',int(time.time()))),result)
@@ -202,16 +244,32 @@ def change(case, op, actor, supervisor=False):
             case.state=goal
             if action in ('resolve','review'):
                 d['verdict']=verdict
-            if action in ('review','reopen'):
-                d['conflict']=False
+            if action=='review':
+                d.update(conflict=False, reviewRequired=False, reviewedBy=actor)
             if action=='reopen':
-                d.update(owner='',verdict='')
-            elif action!='close':
+                d.update(owner='',ownerName='',verdict='',reviewedBy='',reviewRequired=False)
+            elif action=='escalate':
+                d['severity']='urgent'
+            elif action=='transfer':
+                d.update(owner=target, ownerName=assignee['name'])
+            elif action not in ('close','review'):
+                if d['owner']!=actor:
+                    d['ownerName']=''
                 d['owner']=actor
+            if action=='resolve' and d.get('severity')=='urgent':
+                d.update(reviewRequired=True,reviewedBy='')
         d['revision']+=1
         case.data=d
         row(sc,'change',op['id'],summary(case))
-        if not conflict:
+        if conflict:
+            notify(case,'conflict')
+        elif action=='transfer':
+            notify(case,'transfer',assignee['id'])
+        elif action=='escalate':
+            notify(case,'urgent')
+        elif d.get('reviewRequired'):
+            notify(case,'review')
+        else:
             notify(case)
     return result
 
@@ -278,16 +336,21 @@ def consume(sc, item, policy, at, names=None):
         data.update(time=int(item['time']),test=item.get('test') is True,kind=kind)
         source={k:item.get(k) for k in (*fields,'time','test','kind','eventId')}
         source.update({k:item[k] for k in ('cameraName','taskName') if k in item})
+        if 'severity' in item:
+            source['severity']=item['severity']
         signature=fingerprint(source)
         if replay(log(sc,'event').filter_by(uid=uid).first(),signature,data):
             return 'ok'
         data.update(aliases(item,names))
-        data.update(_fingerprint=signature,revision=1,conflict=False,owner='',verdict='')
+        data.update(_fingerprint=signature,revision=1,conflict=False,owner='',verdict='',
+                    severity='urgent' if item.get('severity')=='urgent' else 'normal',reviewRequired=False)
         case=row(sc,'event',uid,data,'pending')
         db.session.flush()
         row(sc,'change','event:'+uid,summary(case))
         notify(case)
     elif kind=='action':
+        if item.get('action') not in ('claim','start','resolve','close','note'):
+            raise ValueError('此操作需在云端由授权人员处理')
         case=log(sc,'event').filter_by(uid=item['eventId']).first()
         if not case:
             raise ValueError('无匹配事件')

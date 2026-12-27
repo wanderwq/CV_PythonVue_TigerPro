@@ -65,7 +65,7 @@ def project_assets(p):
 def paths(raw, stem):
     if not isinstance(stem, str) or len(stem) > 260 or "\0" in stem:
         raise ValueError("请选择本数据集样本")
-    if any(d.is_symlink() for d in (raw, raw/"images", raw/"labels")):
+    if not raw.is_dir() or any(d.is_symlink() for d in (raw, raw/"images", raw/"labels")):
         raise ValueError("样本目录无效")
     image = annotation.get_sample_image_path(raw, stem)
     label = annotation.get_sample_label_path(raw, stem)
@@ -80,12 +80,29 @@ def lock(raw):
     # Cross-process lock on the draft directory, shared with the original editor.
     import fcntl
     import os
-    handle = os.open(raw, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        handle = os.open(raw, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise Conflict("草稿目录已变更，请刷新") from exc
     try:
         fcntl.flock(handle, fcntl.LOCK_EX)
+        # A waiter may hold the old inode after a delete/re-create with the same database ID.
+        if not raw.is_dir() or not os.path.samestat(os.fstat(handle), raw.stat(follow_symlinks=False)):
+            raise Conflict("草稿已删除或被替换，请刷新")
         yield
     finally:
         os.close(handle)
+
+
+def identity(ds):
+    return ds.id, ds.work_org, ds.owner_ref, ds.create_time
+
+
+def fresh(snapshot):
+    row = TrainingDataset.query.filter_by(id=snapshot[0]).populate_existing().with_for_update().first()
+    if row is None or identity(row) != snapshot:
+        raise Conflict("草稿已删除或被替换，请重新选择")
+    return row
 
 
 def revision(image, label, classes):
@@ -118,7 +135,8 @@ def capture_groups(image):
 
 def scan(p, ds):
     raw = root(ds)/"raw"
-    samples = annotation.list_annotation_samples(raw)
+    with lock(raw):
+        samples = annotation.list_annotation_samples(raw)
     checks = {r.subject: r.data for r in market.scoped(p.org, p.id, TASK).filter(
         market.ControlRecord.subject.startswith(f"{ds.id}-"))}
     classes = ds.class_list()
@@ -174,9 +192,10 @@ def task_key(ds, stem):
 
 
 def view(p, ds, stem):
-    image, label = paths(root(ds)/"raw", stem)
-    classes = ds.class_list()
-    with lock(root(ds)/"raw"):
+    raw = root(ds)/"raw"
+    with lock(raw):
+        image, label = paths(raw, stem)
+        classes = ds.class_list()
         row = market.row_for(p, TASK, task_key(ds, stem))
         stamp = revision(image, label, classes)
         preview = label_quality.sample_preview(image, label, classes)
@@ -211,7 +230,7 @@ def run_prediction(spec):
         os.close(handle)
 
 
-def predict(p, ds, image, build_id, threshold):
+def predict(p, classes, image, image_hash, build_id, threshold):
     """Only permission-checked, immutable P4 run artifacts with the verified decoder."""
     numeric(threshold, .01, 1)
     numeric(build_id, 1, 2**31, True)
@@ -221,11 +240,10 @@ def predict(p, ds, image, build_id, threshold):
     asset = rel.require(p.id, run.evidence["release"], "use", "model")
     path = rel.verify(asset)
     labels = tuple(run.plan["data"]["classes"])
-    classes = ds.class_list()
     check(bool(set(labels) & set(classes)), "标签名称不匹配，请先核对类别映射")
     check(image.stat().st_size <= 12*1024*1024, "建议框仅支持 12 MB 以内的图片")
     result = run_prediction(dict(image=str(image.resolve()), model=str(path.resolve()), classes=len(labels),
-                                 imageHash=rel.sha(image), modelHash=asset.digest, threshold=threshold))
+                                 imageHash=image_hash, modelHash=asset.digest, threshold=threshold))
     h, w, items = result["height"], result["width"], result["items"]
     boxes = []
     for item in items:
@@ -265,13 +283,15 @@ def install(label, boxes, classes, negative):
 def update(p, ds, body):
     actor = current_user().id
     stem, action = body.get("stem"), body.get("action")
-    raw, classes = root(ds)/"raw", ds.class_list()
-    image, label = paths(raw, stem)
+    raw, snapshot = root(ds)/"raw", identity(ds)
     key = task_key(ds, stem)
     proposal = {}
     if action == "predict":
         # Validate the claim and exact version before allocating any inference resources.
         with lock(raw):
+            ds = fresh(snapshot)
+            classes = ds.class_list()
+            image, label = paths(raw, stem)
             row = market.row_for(p, TASK, key)
             if not row or row.data.get("author") != actor or row.data["status"] not in ("claimed", "proposed"):
                 raise Forbidden("请先本人领取样本")
@@ -280,19 +300,25 @@ def update(p, ds, body):
                     row.data["revision"] != revision(image, label, classes)):
                 raise Conflict("样本或建议已更新，请重新载入")
             check(len(annotation.read_yolo_labels(label, classes)) <= 500, "超过 500 个框，请回原工作台")
-        proposal = predict(p, ds, image, body.get("model"), body.get("threshold"))
+            image_hash = rel.sha(image)
+        db.session.rollback()
+        proposal = predict(p, classes, image, image_hash, body.get("model"), body.get("threshold"))
         db.session.rollback()
         from routes.projects import project_for
         from security import has_perm
         project_for(p.id)
-        if not has_perm(current_user(), "ai:training:edit") or not owned_project(ds, p):
+        if not has_perm(current_user(), "ai:training:edit"):
             raise Forbidden("项目或标注权限已变更")
         run = BuildRun.query.filter_by(id=body["model"], project=p.id, org=p.org, state="ready").first()
         if not run or not local_model(run) or run.evidence["onnx"] != proposal["source"]["digest"]:
             raise Conflict("推理期间模型状态已变化，请重新选择")
-        classes = ds.class_list()
-        image, label = paths(raw, stem)
     with lock(raw):
+        db.session.rollback()
+        ds = fresh(snapshot)
+        if not owned_project(ds, p):
+            raise Forbidden("项目或标注权限已变更")
+        image, label = paths(raw, stem)
+        classes = ds.class_list()
         stamp = revision(image, label, classes)
         if stamp != body.get("revision"):
             raise Conflict("标注已被其他人修改，请重新载入样本")
@@ -418,3 +444,39 @@ def verify_snapshot(ds, classes, files, seen):
                            generation=task["generation"], source=task.get("source"),
                            revision=task["revision"], negative=task["status"] == "negative"))
     return result
+
+def edit_original(ds, stem, body, *, delete=False):
+    """Serialize legacy updates with proposals and deletion, retaining the old label until commit."""
+    raw = root(ds)/"raw"
+    snapshot = identity(ds)
+    with lock(raw):
+        db.session.rollback()
+        ds = fresh(snapshot)
+        asset_access.require_owner(ds)
+        image, label = paths(raw, stem)
+        classes = ds.class_list()
+        if not delete and not classes:
+            raise ValueError("请先在数据集中配置类别名称")
+        if "revision" in body and body["revision"] != revision(image, label, classes):
+            raise Conflict("此样本已更新，请重新载入再保存")
+        if in_review(ds, stem):
+            raise Conflict("此图已进入辅助标注流程，请在应用商城与质量中复核修改")
+        old = label.read_bytes() if label.is_file() else None
+        try:
+            if delete:
+                label.unlink(missing_ok=True)
+                count = 0
+            else:
+                count = annotation.write_yolo_labels(label, body.get("boxes") or [], classes)
+            stamp = revision(image, label, classes)
+            stats = annotation.annotation_stats(raw)
+            ds.status = "draft"
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            if old is None:
+                label.unlink(missing_ok=True)
+            else:
+                label.write_bytes(old)
+            raise
+        return dict(stem=stem, boxCount=count, revision=stamp, stats=stats)

@@ -63,7 +63,8 @@
                     <p v-if="row.proof">线下收款凭证引用　{{ row.proof }}　经办人 #{{ row.cashier }}</p>
                     <p v-if="row.reviewer">复核人 #{{ row.reviewer }}　{{row.reason}}</p>
                     <p v-if="row.activated">激活时间　{{ stamp(row.activated) }}</p>
-                    <p v-if="row.pendingActor">等待 #{{ row.pendingActor }} 重新确认原操作，请勿重复开单。</p>
+                    <p v-if="row.canHandover">原经办人 #{{row.pendingActor}} 已停用。管理员可说明原因后重试原单。</p>
+                    <p v-else-if="row.pendingActor">等待 #{{ row.pendingActor }} 重新确认原操作，请勿重复开单。</p>
                   </div>
                 </template>
               </el-table-column>
@@ -89,6 +90,7 @@
                   </template>
                   <template v-if="can('issue') && ['approved','issued','issuing','voided','voiding'].includes(row.status)">
                     <span v-if="row.cashier===options.actor">请另一人经办</span>
+                    <span v-else-if="row.pendingActor && row.pendingActor!==options.actor && !row.canHandover">待原经办人重试</span>
                     <el-button v-else-if="['issued','voiding'].includes(row.status)" type="danger" link @click="open('void',row)">
                       {{ row.status==='issued' ? '作废未激活码' : '重试作废' }}
                     </el-button>
@@ -139,6 +141,7 @@
               <el-table-column label="经办人" prop="actor"/>
               <el-table-column label="操作" prop="action"/>
               <el-table-column label="说明" min-width="170"><template #default="{row}">{{ row.reason || row.proof || row.roles?.join(' / ') }}
+                <div v-if="row.previousActor">原经办人 #{{row.previousActor}}</div>
                 <div v-if="row.reference">更正凭证 {{row.reference}}</div>
                 <div v-if="row.dispute">原争议 {{row.dispute}}</div>
               </template></el-table-column>
@@ -207,6 +210,9 @@
           <el-form-item v-if="(action==='review' && form.approved===false) || (action==='void' && form.status==='issued')" label="原因">
             <el-input v-model="form.reason" maxlength="160"/>
           </el-form-item>
+          <el-form-item v-if="form.canHandover" :label="'接手原因（沿用原经办人 #'+form.pendingActor+' 的订单）'">
+            <el-input v-model="form.handoverReason" maxlength="160" placeholder="填写交接记录或工单编号"/>
+          </el-form-item>
           <el-alert v-if="action==='issue'" type="warning" title="完整授权码仅本次显示。请通过安全渠道交付客户。" :closable="false"/>
         </template>
         <template v-if="action==='freeze' || action==='correct'">
@@ -241,10 +247,12 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import request from '../../api/request'
 import { useUserStore } from '../../store/user'
 
+const route = useRoute()
 const base = '/v5/contracts'
 const metrics = {Hours:'训练时长（卡时）', GB:'存储（GB）', Devices:'设备（台）', Streams:'应用（路）', Models:'模型（个）'}
 const jobs = {manage:'客户、合同和收款', review:'独立复核', issue:'发码与作废'}
@@ -340,7 +348,7 @@ function submit() {
     const f = form.value
     const payload = Object.fromEntries(({
       freeze:['number','version','reason'], correct:['number','version','reason','reference'],
-      issue:['number','version'], void:['number','version','reason'], pay:['number','version','proof'],
+      issue:['number','version','handoverReason'], void:['number','version','reason','handoverReason'], pay:['number','version','proof'],
       review:['number','version','approved','reason'], appointment:['username','version','roles']
     }[name] || Object.keys(f)).map(k => [k,f[k]]))
     const endpoint = url()
@@ -377,7 +385,7 @@ watch(show, value => {
     if (action.value === 'activate') form.value.code = ''
   }
 })
-watch(() => store.contextRevision, () => {
+watch([() => store.contextRevision, () => route.query.customer], () => {
   generation++
   options.value = {customers:[]}
   org.value = data.value = report.value = null
@@ -386,7 +394,10 @@ watch(() => store.contextRevision, () => {
   tab.value = 'contracts'
   run(async () => {
     options.value = (await request.get(base + '/options')).data
-    org.value = options.value.customers[0]?.id
+    const selected = route.query.customer
+    org.value = selected == null ? options.value.customers[0]?.id
+      : options.value.customers.find(c => String(c.id) === selected)?.id
+    if (selected != null && !org.value) throw new Error('无权访问该客户，请重新选择客户')
     if (org.value) await read()
   })
 }, {immediate:true})

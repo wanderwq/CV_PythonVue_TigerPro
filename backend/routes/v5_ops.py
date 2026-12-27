@@ -68,27 +68,79 @@ def supervisor(pid):
     return current_user().is_admin or project_for(pid).owner==current_user().id
 
 
+def event_actor():
+    return '云端 #'+str(current_user().id)
+
+
+def duty_members(pid):
+    """Resolve assignment rights in the project's own organization, never
+    against the calling supervisor's selected login identity."""
+    from models import User
+    from models.organization import OrgGrant, OrgMembership
+    from routes.projects import _eligible_members
+    from security import _match
+    from services.organization_auth import (grant_effective, managed, org_map,
+                                             primary_type, role_allowed)
+    p=project_for(pid)
+    ids={p.owner,*(p.members or [])}
+    if not p.org:
+        return []
+    org=org_map().get(p.org)
+    result=[]
+    members=_eligible_members(p.org).filter(User.id.in_(ids)).order_by(User.id)
+    for u in members:
+        if u.id==current_user().id:
+            continue
+        if managed(u):
+            grants=OrgGrant.query.join(OrgMembership).filter(
+                OrgMembership.user_id==u.id,OrgMembership.org_id==p.org)
+            roles=[g.role for g in grants if grant_effective(g)]
+            menus=[]
+        elif org and primary_type(org.org_type):
+            roles=[r for r in u.roles if role_allowed(r,org.org_type)]
+            menus=list(u.menus)
+        else:
+            continue
+        perms={m.perms for m in menus+[m for r in roles for m in r.menus] if m.status=='0' and m.perms}
+        if u.is_admin or all(_match(perm,perms) for perm in ('ai:edge:list','ai:edge:operate')):
+            result.append(dict(id=u.id,name=u.nickname or u.username))
+    return result
+
+
 @bp.get('/events')
 @permission_required('ai:edge:list')
 def events(pid):
     sc=scope(pid)
     hooks.start()
-    q=ev.log(sc,'event')
-    totals=dict(q.with_entities(Entry.state,db.func.count()).group_by(Entry.state).all())
+    all_cases=ev.log(sc,'event')
+    is_test=Entry.data['test'].as_boolean().is_(True)
+    production=all_cases.filter(~is_test)
+    totals=dict(production.with_entities(Entry.state,db.func.count()).group_by(Entry.state).all())
+    needs_review=db.or_(Entry.data['conflict'].as_boolean().is_(True),
+                        Entry.data['reviewRequired'].as_boolean().is_(True))
+    totals['review']=production.filter(needs_review).count()
+    q=all_cases.filter(is_test) if request.args.get('mode')=='test' else production
+    if request.args.get('urgent')=='1':
+        q=q.filter(Entry.data['severity'].as_string()=='urgent')
     if request.args.get('state'):
         q=q.filter_by(state=request.args['state'])
     if request.args.get('device'):
         q=q.filter_by(device=request.args['device'])
-    if request.args.get('conflicts'):
-        q=q.filter(Entry.data['conflict'].as_boolean().is_(True))
+    if request.args.get('conflicts')=='1':
+        q=q.filter(needs_review)
     if request.args.get('search'):
         text=request.args['search'].strip()[:80]
         q=q.filter(db.or_(*(Entry.data[k].as_string().contains(text,autoescape=True)
-                            for k in ('task','taskName','app','camera','cameraName','label','owner'))))
+                            for k in ('task','taskName','app','camera','cameraName','label','owner','ownerName'))))
     page=max(1,request.args.get('page',1,type=int))
     items=q.order_by(Entry.id.desc()).offset((page-1)*25).limit(25)
-    return ok(dict(rows=[public(x) for x in items],total=q.count(),totals=totals,
-                   supervisor=supervisor(pid),review=can_review()))
+    leader=supervisor(pid)
+    uid=current_user().id
+    read=ev.log(sc,'read').filter_by(uid=str(uid)).first()
+    after=read.data['last'] if read else 0
+    unread=ev.visible_notices(sc,uid,leader).filter(Entry.id>after).count()
+    return ok(dict(rows=[public(x) for x in items],total=q.count(),totals=totals,unread=unread,
+                   supervisor=leader,review=can_review()))
 
 
 @bp.get('/events/<int:i>')
@@ -105,7 +157,11 @@ def detail(pid,i):
         if archive and archive.data.get('binding')==case.binding:
             valid=fleet.approved_events(node.status,archive.data.get('events',[]))
             image=next((x.get('image') for x in valid if x.get('eventId')==case.uid),None)
-    res=ok(dict(case=public(case),history=[public(x) for x in history],image=image))
+    actor=event_actor()
+    handoff=ev.can_handoff(case,actor,supervisor(pid))
+    people=[u for u in duty_members(pid) if '云端 #'+str(u['id'])!=case.data['owner']] if handoff else []
+    res=ok(dict(case=public(case),history=[public(x) for x in history],image=image,
+                handoff=handoff,people=people,actor=actor))
     res.headers['Cache-Control']='private, no-store'
     return res
 
@@ -120,7 +176,17 @@ def act(pid,i):
     with fleet.serial():
         case=get(sc,'event',i)
         d['time']=fleet.now()
-        result=ev.change(case,d,'云端 #'+str(current_user().id),supervisor(pid))
+        leader=supervisor(pid)
+        actor=event_actor()
+        if (not leader and case.data['owner'] and case.data['owner']!=actor and
+                d['base']==case.data['revision'] and d.get('action') in ('claim','start','resolve','close')):
+            raise Forbidden('此事件由其他人员负责，请先联系负责人转交')
+        recipient=None
+        if d.get('action')=='transfer':
+            recipient=next((u for u in duty_members(pid) if u['id']==d.get('recipient')),None)
+            if not recipient:
+                raise ValueError('转交对象不可用，请重新选择项目内有处置权限的成员')
+        result=ev.change(case,d,actor,leader,assignee=recipient)
         db.session.commit()
         return ok(dict(result=result,case=public(case)))
 
@@ -202,7 +268,8 @@ def review(pid,i):
         if sample.state!='waiting':
             expected={'accept':'accepted','reject':'rejected'}.get(d.get('action'))
             if (sample.state!=expected or sample.data.get('reviewer')!=current_user().id or
-                    (expected=='accepted' and sample.data.get('dataset')!=d.get('dataset'))):
+                    (expected=='accepted' and (sample.data.get('deletedDatasetId')
+                                                 or sample.data.get('dataset')!=d.get('dataset')))):
                 raise ValueError('审核结论已变化，请刷新后核对')
             return ok(public(sample))
         if not sample.content or sample.stamp<=fleet.now()-ev.SAMPLE_TTL:
@@ -273,7 +340,8 @@ def cleanup(pid,i):
         item.data=dict(item.data,cleanup='processed',cleanupBy=current_user().id,
                        cleanupNote=note,cleanupReference=ref,processedAt=fleet.now())
         db.session.add(Activity(project=pid,author=current_user().id,action='已登记回流样本处理凭证',
-            info=dict(sample=i,request=item.data['cleanupRequest'],reference=ref,datasetId=item.data.get('dataset'))))
+            info=dict(sample=i,request=item.data['cleanupRequest'],reference=ref,
+                      datasetId=item.data.get('dataset') or item.data.get('deletedDatasetId'))))
         db.session.commit()
         return ok(public(item))
 
@@ -286,7 +354,7 @@ def messages(pid):
     seen=ev.log(sc,'read').filter_by(uid=uid).first()
     after=seen.data['last'] if seen else 0
     cfg=ControlRecord.query.filter_by(**sc,kind='v5hook',subject='subscription').first()
-    items=ev.log(sc,'notice').order_by(Entry.id.desc()).limit(100)
+    items=ev.visible_notices(sc,current_user().id,supervisor(pid)).order_by(Entry.id.desc()).limit(100)
     result=dict(rows=[public(x) for x in items],last=after)
     if supervisor(pid):
         result.update(config={k:cfg.data[k] for k in ('enabled','url')} if cfg else {},
@@ -305,7 +373,10 @@ def configure(pid):
             mark=ev.log(sc,'read').filter_by(uid=str(uid)).first()
             if not mark:
                 mark=ev.row(dict(sc,device='',binding=''),'read',str(uid),dict(last=0))
-            end=get(sc,'notice',d.get('last'))
+            end=ev.visible_notices(sc,uid,supervisor(pid)).filter_by(
+                id=account_preview.integer(d.get('last'),1)).first()
+            if not end:
+                raise Forbidden('消息不在当前可见范围')
             mark.data=dict(last=max(mark.data['last'],end.id))
         else:
             project_for(pid,True)
@@ -371,13 +442,64 @@ def releases():
                    and f.is_file() and not f.is_symlink()],key=lambda v:tuple(map(int,v.split('.'))),reverse=True)
 
 
+def rollout_id(plan,device):
+    return hashlib.sha256((plan.uid+device).encode()).hexdigest()[:32]
+
+
+def matches_rollout(plan,device,job):
+    if not job:
+        return False
+    order = job.detail.get("order") or {}
+    extra = job.detail.get("extra") or {}
+    return (job.id==rollout_id(plan,device) and job.project==plan.project
+            and job.author==plan.data["actor"] and job.device==device and job.op=="upgrade"
+            and job.detail.get("batch")==plan.uid and order.get("Org")==plan.org
+            and order.get("Project")==plan.project and order.get("Device")==device
+            and extra.get("version")==plan.data["version"]
+            and (extra.get("v5Approval") or {}).get("version")==plan.data["version"])
+
+
+def advance_rollout(plan,boxes,offset):
+    jobs=plan.data['jobs']
+    if (type(offset)!=int or offset<0 or offset>len(jobs) or offset>=len(plan.data['targets'])
+            or plan.data['actor']!=current_user().id):
+        raise ValueError('批次已变化，请刷新后重新核对')
+    device=plan.data['targets'][offset]
+    rid=rollout_id(plan,device)
+
+    def link(job):
+        if not matches_rollout(plan,device,job):
+            raise ValueError('升级订单与计划不一致，请先核对原单')
+        if offset<len(jobs):
+            if jobs[offset]!=dict(device=device,order=rid):
+                raise ValueError('计划已绑定其他订单，请先核对')
+            return
+        plan.data=dict(plan.data,jobs=jobs+[dict(device=device,order=rid)])
+
+    # A pre-fix crash might have persisted a real order but not its plan link.
+    # A retry may repair that link, never resubmit or advance another device.
+    existing=db.session.get(FleetJob,rid)
+    if existing or offset<len(jobs):
+        link(existing)
+        return
+    if plan.state=='paused' or readiness(plan,boxes)['gate']!='ready':
+        raise ValueError('批次已暂停或存在未通过健康检查的设备，请先核对')
+    box=next((x for x in boxes if x['device']==device),None)
+    if not box or box['issues'] or not box['health'].get('ready') or box['approved']!=plan.data['version']:
+        raise ValueError('设备不满足升级条件，请先在现场批准本次版本并核对健康状态')
+    fleet.submit(dict(Org=plan.org,Project=plan.project,Actor=current_user().id),
+        dict(op='upgrade',device=device,confirm=device,request=rid,batch=plan.uid),
+        rollout=plan.data,link_order=link)
+
+
 def readiness(plan,boxes):
     orders=[]
     state='ready'
     for job in plan.data['jobs']:
         current=db.session.get(FleetJob,job['order'])
         box=next((b for b in boxes if b['device']==job['device']),None)
-        if current and current.state in ('failed','cancelled'):
+        if (not matches_rollout(plan,job['device'],current)
+                or current.state in ('failed','cancelled')):
             status='failed'
         elif not current or current.state!='done':
             status='pending'
@@ -439,19 +561,7 @@ def rollouts(pid):
             elif d.get('action')=='resume':
                 plan.state='waiting'
             elif d.get('action')=='next':
-                if (plan.state=='paused' or readiness(plan,boxes)['gate']!='ready' or
-                        d.get('offset')!=len(plan.data['jobs'])):
-                    raise ValueError('批次已变化或存在未通过健康检查的设备，请先核对')
-                offset=len(plan.data['jobs'])
-                # Each step is manually confirmed. Never fan out to devices outside the frozen list.
-                device=plan.data['targets'][offset]
-                box=next((x for x in boxes if x['device']==device),None)
-                if not box or box['issues'] or box['approved']!=plan.data['version']:
-                    raise ValueError('设备不满足升级条件，请先在现场批准本次版本并核对健康状态')
-                rid=hashlib.sha256((plan.uid+device).encode()).hexdigest()[:32]
-                order=fleet.submit(dict(Org=sc['org'],Project=pid,Actor=current_user().id),
-                    dict(op='upgrade',device=device,confirm=device,request=rid,batch=plan.uid),rollout=plan.data)
-                plan.data=dict(plan.data,jobs=plan.data['jobs']+[dict(device=device,order=order['id'])])
+                advance_rollout(plan,boxes,d.get('offset'))
             else:
                 raise ValueError('无效批次操作')
         db.session.commit()

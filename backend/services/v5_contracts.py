@@ -222,6 +222,14 @@ def ledger(org, action, **kw):
     return account_preview.call(dict(Org=org, Project=0, Actor=current_user().id, Action=action, **kw))
 
 
+def handover_allowed(command, cashier):
+    """An inactive operator cannot replay a pending ledger intent in person."""
+    if not platform() or current_user().id in (cashier, command["Actor"]):
+        return False
+    prior = db.session.get(User, command["Actor"])
+    return prior is not None and (prior.del_flag != "0" or prior.status != "0")
+
+
 def dispatch(org, row, body, void=False):
     """Persist command identity before calling the Unix socket; replay the same intent on timeout."""
     d = row.data
@@ -232,7 +240,14 @@ def dispatch(org, row, body, void=False):
     action = "voidCode" if void else "issue"
     if d["status"] == pending:
         if d["command"]["Actor"] != actor:
-            raise Forbidden("请由上次经办人重试未确认的操作")
+            if not handover_allowed(d["command"], d["cashier"]):
+                raise Forbidden("请由上次经办人重试未确认的操作")
+            # Keep the original actor, request ID and quota snapshot for ledger deduplication.
+            # Record the actual operator separately, before the call that can time out.
+            audit(org, row.subject, "接手未确认的作废" if void else "接手未确认的发码",
+                  previousActor=d["command"]["Actor"], request=d["command"]["Request"],
+                  reason=text(body, "handoverReason", 160))
+            db.session.commit()
     else:
         if d["status"] not in (("issued",) if void else ("approved", "voided")):
             raise Conflict("未通过复核、已发放或状态已变化")
@@ -290,6 +305,7 @@ def dashboard(org, roles):
         cmd = d.pop("command", None)
         if cmd:
             d["pendingActor"] = cmd["Actor"]
+            d["canHandover"] = handover_allowed(cmd, d["cashier"])
         if d["status"] == "issued":
             live = codes.get(d.get("issue"))
             if not live:

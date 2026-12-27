@@ -21,7 +21,8 @@ from services import account_preview as account, builds, publications, resource_
 from services.hardware_envelope import identity, pack, unpack
 
 TRUST = Path("/trust")
-MANAGE = {"bind", "move", "group", "unbind", "reboot", "upgrade", "restore"}
+MAINTENANCE = {"reboot", "upgrade", "restore"}
+MANAGE = {"bind", "move", "group", "unbind"} | MAINTENANCE
 SITE_ONLY = {"camera", "editCamera", "deleteCamera", "probe", "task", "start", "stop", "deleteTask"}
 OPERATE = SITE_ONLY | {"watch"}
 DELIVER = {"deploy", "rollback", "uninstall"}
@@ -251,9 +252,53 @@ def payload(job):
     return cmd
 
 
+def requires_site_window(node, registration=None):
+    # 7.6.0 is the first integrated V5 release. A missing health section on
+    # a newer version is not evidence that it may use the legacy protocol.
+    return ("v5Health" in node.status or bool(node.status.get("_v5Maintenance"))
+            or native_version(node, registration) >= (7, 6, 0))
+
+
+def maintenance_window(node, version, due=0, *, expected=None):
+    status = node.status
+    health = status.get("v5Health")
+    at = now()
+    if not node.seen or not 0 <= at-node.seen < 25 or not status.get("suiteSession"):
+        raise ValueError("请等待盒端上报最新维护会话后重试")
+    if not isinstance(health,dict) or health.get("ready") is not True or health.get("blockers"):
+        raise ValueError("设备健康检查未通过，请先停止任务、巡检和文件作业并完成事件同步")
+    approval = health.get("approval")
+    if (not isinstance(approval,dict) or approval.get("version") != version
+            or not isinstance(approval.get("session"),str) or not KEY.fullmatch(approval["session"])
+            or type(approval.get("until")) != int or approval["until"] <= max(at,due)):
+        raise ValueError(f"请在盒端批准 {version} 版本维护，执行时间须处于许可有效期内")
+    permit = dict(version=version, session=approval["session"])
+    if expected is not None and (expected.get("v5Approval") != permit
+            or expected.get("session") != status["suiteSession"]
+            or expected.get("until",0) <= at):
+        raise ValueError("原维护许可或会话已变化，请核对原订单后重新办理")
+    return permit, approval["until"]
+
+
+def check_maintenance_order(node, job):
+    if job.op not in MAINTENANCE:
+        return
+    extra = job.detail["extra"]
+    claim = db.session.get(DeviceClaim, node.id)
+    if claim and claim.frozen:
+        raise ValueError("设备已冻结，维护暂停")
+    if requires_site_window(node,claim) or "v5Approval" in extra:
+        if (node.pending != job.id or job.project != node.project or
+                job.detail["order"].get("Org") != node.org or not extra.get("suite")
+                or "v5Approval" not in extra):
+            raise ValueError("此维护订单缺少现场许可，请核对后重新办理")
+        maintenance_window(node,extra.get("version"),job.due,expected=extra)
+
+
 def resume(node, job, cert):
     if job.state != "preparing":
         return
+    check_maintenance_order(node, job)
     data = job.detail["order"]
     cmd = payload(job)
     try:
@@ -343,7 +388,7 @@ def check_sample_permission(node, event):
 def cancel_unclaimed(scope, job):
     # An old preparing command may have been reserved before a crash. Do not
     # resume its write, and never release a sent or exported packet on timeout.
-    if job.state == "preparing" and job.op in SITE_ONLY:
+    if job.state == "preparing" and job.op in SITE_ONLY | MAINTENANCE:
         try:
             account.call(dict(scope, Action="intent", Hardware=job.device, Device=job.device, ID=job.id))
         except account.Conflict as exc:
@@ -372,7 +417,7 @@ def public(job):
                 app=job.detail["order"].get("App",{}).get("Name"),streams=job.detail["order"].get("App",{}).get("Streams"))
 
 
-def submit(scope, body, *, rollout=None):
+def submit(scope, body, *, rollout=None, link_order=None):
     if not isinstance(body, dict):
         raise ValueError("请求格式错误")
     access(text(body, "op"))
@@ -398,9 +443,13 @@ def submit(scope, body, *, rollout=None):
     fingerprint = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
     job = db.session.get(FleetJob, rid)
     if job:
-        if (job.device, job.author, job.detail["hash"]) != (device, scope["Actor"], fingerprint):
+        if (job.device, job.author, job.detail["hash"], job.project) != (device, scope["Actor"], fingerprint, pid):
             raise ValueError("请求号冲突")
-        resume(node, job, cert)
+        if link_order is not None:
+            link_order(job)
+            db.session.commit()
+        else:
+            resume(node, job, cert)
         return public(job)
     if body.get("op")!="bind" and body.get("seq",node.seq)!=node.seq:
         raise ValueError("设备配置已更新，请刷新后重新操作")
@@ -410,6 +459,8 @@ def submit(scope, body, *, rollout=None):
         raise ValueError("请先等待上一次操作完成或上传离线回执")
     state = account.call(dict(scope, Action="state"))
     require_quote(body, state)
+    if body["op"] in MAINTENANCE and requires_site_window(node,registration) and not supports_native(node,registration):
+        raise ValueError("设备维护版本未知，请先恢复完整心跳")
     data, extra = prepare(body, scope, state, device, rid, supports_native(node,registration))
     if body.get("reviewedDigest") and body["reviewedDigest"] != data.get("App",{}).get("Contract",{}).get("Digest"):
         raise ValueError("应用依赖已变化，请重新选择版本并核对")
@@ -434,20 +485,15 @@ def submit(scope, body, *, rollout=None):
             raise ValueError("设备正在推理，请先停用相关任务或服务")
         version = node.status["version"]
         if data["Action"]=="upgrade":
-            # A staged rollout must not change the default for any other box.
-            release = TRUST / "suite" / ("target-" + device)
-            if not release.is_file():
-                release = TRUST / "suite" / "latest"
-            if not release.is_file():
-                raise ValueError("融合版升级包尚未就绪")
-            version=release.read_text().strip()
             if rollout:
-                approval=(node.status.get('v5Health') or {}).get('approval') or {}
-                if (approval.get('version')!=rollout['version'] or not approval.get('session')
-                        or int(approval.get('until',0))<=now()):
-                    raise ValueError("请现场管理员确认本次维护版本和时间")
-                version=rollout['version']
-                extra['v5Approval']=dict(session=approval['session'],version=version)
+                version=rollout["version"]
+            else:
+                release = TRUST / "suite" / ("target-" + device)
+                if not release.is_file():
+                    release = TRUST / "suite" / "latest"
+                if not release.is_file():
+                    raise ValueError("融合版升级包尚未就绪")
+                version=release.read_text().strip()
         if data["Action"]=="restore":
             version=node.status.get("previousSuite","")
         if not re.fullmatch(r"7[.]\d+[.]\d+",version):
@@ -488,6 +534,12 @@ def submit(scope, body, *, rollout=None):
         extra["until"]=due+120
     if due and due >= state["Until"]:
         raise ValueError("预约时间超过套餐有效期")
+    if data["Action"] in MAINTENANCE and (rollout or requires_site_window(node,registration)):
+        if not extra.get("suite"):
+            raise ValueError("设备不支持现场维护许可")
+        permit, end = maintenance_window(node,extra["version"],due)
+        extra["v5Approval"] = permit
+        extra["until"] = min(extra["until"], end)
     node.pending = rid
     job = FleetJob(id=rid, device=device, project=pid, author=scope["Actor"], op=body["op"],
                    seq=node.seq + 1, created=now(), due=due, state="preparing",
@@ -497,6 +549,10 @@ def submit(scope, body, *, rollout=None):
     payload(job)
     # Reading a model or waiting behind another order can outlast a short appointment.
     validate_schedule(due, now())
+    if link_order is not None:
+        # Persist the frozen rollout slot, pending device and order in the same
+        # transaction, before any external ledger call can reserve the operation.
+        link_order(job)
     db.session.commit()
     resume(node, job, cert)
     return public(job)
@@ -701,6 +757,13 @@ def attach_fleet(bp, project_for):
             status = {k:v for k,v in n.status.items() if not k.startswith("_")}
             status["workload"] = running_breakdown(status) if now()-n.seen<25 else {}
             status.pop("sources", None)
+            status["needsMaintenanceApproval"] = requires_site_window(n)
+            health = status.get("v5Health")
+            if isinstance(health,dict):
+                permit = health.get("approval")
+                public_approval = ({k:permit[k] for k in ("version","until") if k in permit}
+                                   if isinstance(permit,dict) else {})
+                status["v5Health"] = dict(health,approval=public_approval)
             if not current_user().is_admin or now() - n.seen > 12 or not has_perm(current_user(), "ai:edge:operate"):
                 status.pop("preview", None)
             claim=db.session.get(DeviceClaim,n.id)
@@ -801,7 +864,7 @@ def attach_fleet(bp, project_for):
             elif op in ("cancel","reschedule"):
                 job=FleetJob.query.filter_by(id=text(body,"id"),project=pid,device=device).first_or_404()
                 access(job.op, reconcile=op == "cancel")
-                legacy_prepare = op=="cancel" and job.state=="preparing" and job.op in SITE_ONLY
+                legacy_prepare = op=="cancel" and job.state=="preparing" and job.op in SITE_ONLY | MAINTENANCE
                 if n.pending!=job.id or not (job.state=="queued" or legacy_prepare):
                     raise ValueError("只允许修改设备尚未领取的在线订单")
                 if op=="reschedule":
@@ -999,7 +1062,8 @@ def attach_fleet(bp, project_for):
                     status.pop("mediaConsent", None)
                 if (status.get("mediaConsent") or {}).get("preview") is not True:
                     status.pop("preview", None)
-                node.status = dict(status, _local=local, _seen=[nonce]+recent[:96], _stamp=msg["time"])
+                node.status = dict(status, _local=local, _seen=[nonce]+recent[:96], _stamp=msg["time"],
+                                   _v5Maintenance=requires_site_window(node,claim) or "v5Health" in status)
                 if sync_allowed:
                     from services import v5_events, v5_hooks
                     v5_hooks.start()
@@ -1024,8 +1088,16 @@ def attach_fleet(bp, project_for):
                     if job.state in ("queued", "sent"):
                         settle(node, job, msg.get("receipt"), status)
                     if job.state in ("queued", "sent") and job.op not in SITE_ONLY:
-                        job.state = "sent"
-                        reply["packet"] = base64.b64encode((folder()/job.id).read_bytes()).decode()
+                        try:
+                            # Check the latest signed heartbeat before every send,
+                            # including previously queued and rescheduled commands.
+                            check_maintenance_order(node,job)
+                        except ValueError as exc:
+                            job.reason = str(exc)[:150]
+                        else:
+                            job.reason = ""
+                            job.state = "sent"
+                            reply["packet"] = base64.b64encode((folder()/job.id).read_bytes()).decode()
                 snapshot = msg.get("local")
                 if not changing and not node.pending and snapshot and snapshot["revision"] > local and msg.get("seq") == node.seq:
                     actor = FleetJob.query.filter_by(device=device, state="done").order_by(FleetJob.seq.desc()).first()

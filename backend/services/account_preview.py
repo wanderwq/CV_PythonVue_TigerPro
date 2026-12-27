@@ -154,11 +154,13 @@ def validated(body, scope):
     op = body["Action"]
     perm, fields = ACTIONS[op]
     user = current_user()
-    if op == "issue" and (not user.is_admin or current_context(user) is not None):
-        raise Forbidden("仅平台管理员在全部组织视图可生成套餐授权码")
+    if op == "issue":
+        # This API has no verified payment, reviewer or contract snapshot.
+        # The V5 sales service submits directly from a persisted, approved order.
+        raise Forbidden("请前往合同与对账，登记收款并由另一人复核后发码")
     if perm and not has_perm(user, "ai:edge:" + perm):
         raise Forbidden("缺少对应操作权限")
-    if (op in ("issue", "activate", "quote")) != (scope["Project"] == 0):
+    if (op in ("activate", "quote")) != (scope["Project"] == 0):
         raise ValueError("请选择正确的客户或项目")
     if body.keys() != fields | {"Action", "Revision", "Request"}:
         raise ValueError("请求字段不匹配")
@@ -175,13 +177,6 @@ def validated(body, scope):
         data[k] = v.strip()
     if "Offline" in fields and type(data["Offline"]) is not bool:
         raise ValueError("交付方式无效")
-    if op == "issue":
-        integer(data["Months"], 1, 120)
-        limits = data["Limits"]
-        if not isinstance(limits, dict) or limits.keys() != {"Hours", "GB", "Devices", "Streams", "Models"}:
-            raise ValueError("套餐须提供五项额度")
-        for n in limits.values():
-            integer(n, -1)
     if "App" in fields:
         x = data["App"]
         keys = {"ID", "Version"} if "Targets" in fields else {"ID", "Version", "Streams"}
@@ -352,7 +347,7 @@ def attach_account(bp, project_for):
         enabled()
         if not current_app.config.get("EDGE_PREVIEW_WRITES") or not current_user().is_admin or current_context(current_user()) is not None:
             raise Forbidden("仅平台可管理套餐")
-        scope=account_info(customer,0,project_for)
+        scope = account_info(customer, 0, project_for)
         data=request.get_json(silent=True)
         name=data.get("name") if isinstance(data,dict) else None
         if not isinstance(name,str) or not name.isprintable() or not 1<=len(name.strip())<=40:
@@ -363,8 +358,8 @@ def attach_account(bp, project_for):
         else:
             if record:
                 raise ValueError("已有同名模板，请使用新名称保存")
-            package=dict(Months=data.get("Months"),Limits=data.get("Limits"))
-            validated(dict(Action="issue",Request="0"*32,Revision=0,**package),scope)
+            from services.v5_contracts import package as validate_package
+            package = validate_package(data)
             db.session.add(ControlRecord(org=0,project=0,kind="template",subject=name.strip(),
                                          actor=scope["Actor"],data=package))
         try:

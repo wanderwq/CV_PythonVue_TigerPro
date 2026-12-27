@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from flask import Flask, g
+from flask import Blueprint, Flask, g
 from flask_jwt_extended import create_access_token
 
 from extensions import db, jwt
@@ -102,6 +102,9 @@ def sales_api(tmp_path, monkeypatch):
     api = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(api)
     app.register_blueprint(api.v5_contracts_bp)
+    legacy = Blueprint("legacy", __name__)
+    account_preview.attach_account(legacy, None)
+    app.register_blueprint(legacy)
     who = SimpleNamespace(id=1, is_admin=True, context=None, allowed={5, 6}, deny=set())
     ledger = Ledger()
     monkeypatch.setattr(account_preview, "call", ledger)
@@ -142,6 +145,25 @@ def sales_api(tmp_path, monkeypatch):
     with app.app_context():
         db.session.remove()
         db.engine.dispose()
+
+
+def test_platform_cannot_issue_via_legacy_api_but_can_offer_shared_template(sales_api):
+    app, _, ledger, call = sales_api
+    with app.app_context():
+        headers = {"Authorization": "Bearer " + create_access_token(identity="1")}
+    client = app.test_client()
+    response = client.post("/accounts/5/0", headers=headers, json=dict(
+        Action="issue", Request="f"*32, Revision=0, **PACKAGE))
+    assert response.status_code == 403
+    assert not ledger.calls
+    response = client.post("/accounts/5/templates", headers=headers, json=dict(name="通用", **PACKAGE))
+    assert response.status_code == 200, response.get_data(as_text=True)
+    [item] = call()["templates"]
+    assert item["Limits"] == LIMITS and item["name"] == "通用"
+    call("client", company="试点", contact="客户负责人")
+    call("create", templateId=item["id"], **CONTRACT)
+    assert call()["rows"][0]["status"] == "draft"
+    assert not ledger.codes
 
 
 def paid(call):
@@ -199,6 +221,37 @@ def test_template_snapshot_and_separation(sales_api):
     call("review", number="A-7", version=4, approved=True)
     actor.id = 1
     call("issue", 403, number="A-7", version=5)
+
+
+@pytest.mark.parametrize("action", ["issue", "void"])
+def test_disabled_issuer_can_be_replaced_without_duplicate_order(sales_api, action):
+    app, actor, ledger, call = sales_api
+    paid(call)
+    actor.id = 2
+    call("review", number="A-7", version=2, approved=True)
+    if action == "void":
+        call("issue", number="A-7", version=3)
+    version = 3 if action == "issue" else 5
+    ledger.timeout = True
+    call(action, 503, number="A-7", version=version, reason="订单需更正")
+    original = dict(ledger.calls[-1])
+    actor.id = 3
+    kwargs = dict(number="A-7", version=version+1)
+    assert not call()["rows"][0]["canHandover"]
+    call(action, 403, **kwargs, handoverReason="未停用")
+    with app.app_context():
+        db.session.get(User, 2).status = "1"
+        db.session.commit()
+    actor.id = 1
+    call(action, 403, **kwargs, handoverReason="收款人")
+    actor.id = 3
+    assert call()["rows"][0]["canHandover"]
+    call(action, 400, **kwargs)
+    call(action, **kwargs, handoverReason="转交单-10")
+    assert ledger.calls[-1] == original
+    assert len(ledger.events) == (1 if action == "issue" else 2)
+    [log] = [item for item in call()["logs"] if item.get("previousActor")]
+    assert log["actor"] == 3 and log["previousActor"] == 2 and log["reason"] == "转交单-10"
 
 
 def test_timeout_replay_void_reissue_and_customer_activation(sales_api):

@@ -165,7 +165,7 @@
           <small>{{orderHelp(j)}}</small>
         </div>
         <el-button v-if="j.state==='failed'&&j.op==='deploy'&&can('deliver')" link type="primary" @click="redo([j])">按原交付方式重新预检</el-button>
-        <div v-if="(j.state==='queued'||(j.legacy&&j.state==='preparing'))&&allowed(j)">
+        <div v-if="(j.state==='queued'||((j.legacy||['upgrade','restore','reboot'].includes(j.op))&&j.state==='preparing'))&&allowed(j)">
           <el-button text v-if="j.op==='deploy'&&can('deliver')" @click="exception('reschedule',j)">改期</el-button>
           <el-button text type="danger" @click="exception('cancel',j)">取消订单</el-button>
         </div>
@@ -304,6 +304,9 @@
         </aside>
         <el-form-item v-if="form.op==='unbind'" :label="'输入设备编号确认 '+box.ID"><el-input v-model.trim="form.confirm"/></el-form-item>
         <template v-if="maintenance">
+          <el-alert v-if="status.needsMaintenanceApproval" :closable="false"
+            :title="maintenanceHint || ('现场已批准 '+status.v5Health.approval.version+' 版本，许可截至 '+stamp(status.v5Health.approval.until))"
+            :type="maintenanceHint?'warning':'success'"/>
           <p v-if="status.suiteSession">仅维护 18791 和配套测试推理服务，整机和原有服务保持运行。请先停止任务、文件作业及巡检。升级失败时恢复原版本。</p>
           <p>仅在线设备可维护，指令 2 分钟内有效。当前已启用任务（含等待计划）为 {{running||'无'}}。</p>
           <el-form-item :label="'再次输入设备编号确认 '+box.ID"><el-input v-model.trim="form.confirm"/></el-form-item>
@@ -313,7 +316,7 @@
       </el-form>
       <template #footer>
         <el-button :disabled="busy" @click="visible=false">取消</el-button>
-        <el-button type="primary" :loading="busy" :disabled="(form.op==='bind'&&claimMode==='file'&&(!proof||checkingClaim||claimExpired))||(form.op==='deploy'&&(scheduleInvalid||!selected||!targets.length||quote&&!quote.Rows.some(r=>r.Accepted)))" @click="submit()">{{form.op==='deploy'&&!quote?'核对额度':'确认'+actionName(form.op)}}</el-button>
+        <el-button type="primary" :loading="busy" :disabled="!!maintenanceHint||(form.op==='bind'&&claimMode==='file'&&(!proof||checkingClaim||claimExpired))||(form.op==='deploy'&&(scheduleInvalid||!selected||!targets.length||quote&&!quote.Rows.some(r=>r.Accepted)))" @click="submit()">{{form.op==='deploy'&&!quote?'核对额度':'确认'+actionName(form.op)}}</el-button>
       </template>
     </el-dialog>
   </section>
@@ -553,6 +556,20 @@ async function exception(op,j){
 const taskState=t=>taskDisplay(t,status.value,node.value.online,now.value)
 const running=computed(()=>Object.values(box.value?.Tasks||{}).filter(t=>taskState(t).enabled).map(t=>t.Name).join('、'))
 const maintenance=computed(()=>['reboot','upgrade','restore'].includes(form.value?.op))
+const maintenanceHint=computed(()=>{
+  if(!maintenance.value||!status.value.needsMaintenanceApproval)return ''
+  const health=status.value.v5Health
+  if(!node.value.online||!health)return '等待设备在线并上报健康状态。'
+  if(!health.ready||health.blockers?.length)return health.blockers?.join('、')||'请先完成设备健康检查。'
+  const current=status.value.version
+  const expected=form.value.op==='restore'?status.value.previousSuite:form.value.op==='reboot'?current:''
+  const permit=health.approval
+  const start=due.value?Math.max(now.value,due.value.getTime()/1000):now.value
+  if(!permit?.version||permit.until<=start||expected&&permit.version!==expected){
+    return '请现场管理员在盒端「批次维护许可」批准'+(expected||'目标升级')+'版本。执行时间须在许可有效期内。'
+  }
+  return ''
+})
 const usageDetail=r=>[
   ['实时',r.tasks],['视频',r.video],['图片',r.image],['其他',r.other]
 ].filter(([,n])=>n>0).map(([k,n])=>k+' '+n+' 路').join(' · ').concat(r.queued?'　排队 '+r.queued+' 项（未占路）':'').trim() || '空闲'

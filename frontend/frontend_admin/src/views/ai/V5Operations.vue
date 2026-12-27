@@ -37,30 +37,35 @@
     </section>
   </template>
   <template v-else>
+    <p>正式事件统计 · 不含验收记录 · 待复核 {{info.totals?.review||0}} 条</p>
     <div class="cards"><section v-for="s in ['pending','claimed','processing','resolved']" :key="s"><small>{{labels[s]}}</small><b>{{info.totals?.[s]||0}}</b></section></div>
     <section><el-tabs v-model="tab" @tab-change="refresh">
-      <el-tab-pane name="events" label="项目告警"/><el-tab-pane name="notifications" label="站内消息与回调"/>
+      <el-tab-pane name="events" label="项目告警"/><el-tab-pane name="notifications" :label="info.unread?'站内消息与回调（'+info.unread+' 条未读）':'站内消息与回调'"/>
       <el-tab-pane v-if="info.review" name="samples" label="样本审核"/>
     </el-tabs>
     <template v-if="tab==='events'">
       <div class="row">
        <el-input v-model="search" placeholder="搜索相机、应用、标签或处理人" style="width:245px" clearable @change="filter"/>
        <el-select v-model="state" style="width:150px" clearable placeholder="全部状态" @change="filter"><el-option v-for="s in states" :key="s" :label="labels[s]" :value="s"/></el-select>
-       <el-checkbox v-model="conflict" @change="filter">仅需复核</el-checkbox>
+       <el-select v-model="mode" aria-label="事件范围" style="width:135px" @change="filter">
+        <el-option value="production" label="正式事件"/><el-option value="test" label="验收事件"/>
+       </el-select>
+       <el-checkbox v-model="conflict" @change="filter">待复核</el-checkbox>
+       <el-checkbox v-model="urgent" @change="filter">仅紧急</el-checkbox>
       </div>
       <div class="mobile-cases">
        <el-empty v-if="!info.rows?.length" description="暂无匹配告警，请确认盒端任务和事件同步状态。"/>
        <article v-for="r in info.rows" :key="r.id" class="batch">
-        <div><strong>{{r.label||'现场事件'}}</strong> · {{r.conflict?'需复核':labels[r.state]}}<small>{{date(r.time)}} · {{r.device.slice(-6)}} · {{r.cameraName||labelId(r.camera)}}</small></div>
+        <div><strong>{{r.label||'现场事件'}}</strong> <el-tag v-if="r.severity==='urgent'" type="danger">紧急</el-tag> · {{caseStatus(r)}}<small>{{date(r.time)}} · {{r.device.slice(-6)}} · {{r.cameraName||labelId(r.camera)}}</small></div>
         <el-button type="primary" link @click="open(r.id)">处置</el-button>
        </article>
       </div>
       <el-table class="desktop-cases" :data="info.rows||[]" empty-text="当前没有匹配的告警。请确认盒端任务已启动且事件同步正常。">
-       <el-table-column label="事件 / 时间" min-width="174"><template #default="{row:r}"><strong>{{r.label||'现场事件'}}</strong> <el-tag v-if="r.test" type="info">验收</el-tag><small>{{date(r.time)}}</small></template></el-table-column>
+       <el-table-column label="事件 / 时间" min-width="174"><template #default="{row:r}"><strong>{{r.label||'现场事件'}}</strong> <el-tag v-if="r.test" type="info">验收</el-tag> <el-tag v-if="r.severity==='urgent'" type="danger">紧急</el-tag><small>{{date(r.time)}}</small></template></el-table-column>
        <el-table-column label="盒子 / 相机" min-width="148"><template #default="{row:r}">{{r.device.slice(-6)}}<small>{{r.cameraName||labelId(r.camera)}}</small></template></el-table-column>
        <el-table-column label="任务 / 应用" min-width="160"><template #default="{row:r}">{{r.taskName||labelId(r.task)||'现场补报'}}<small>{{r.app}} {{r.version}}</small></template></el-table-column>
-       <el-table-column label="负责人" min-width="112"><template #default="{row:r}">{{r.owner||'未分配'}}</template></el-table-column>
-       <el-table-column label="状态" min-width="102"><template #default="{row:r}"><el-tag :type="r.conflict?'warning':r.state==='closed'?'info':'primary'">{{r.conflict?'需复核':labels[r.state]}}</el-tag></template></el-table-column>
+       <el-table-column label="负责人" min-width="112"><template #default="{row:r}">{{r.ownerName||r.owner||'未分配'}}</template></el-table-column>
+       <el-table-column label="状态" min-width="102"><template #default="{row:r}"><el-tag :type="r.conflict||r.reviewRequired?'warning':r.state==='closed'?'info':'primary'">{{caseStatus(r)}}</el-tag></template></el-table-column>
        <el-table-column label="操作" width="90" fixed="right"><template #default="{row:r}"><el-button link type="primary" @click="open(r.id)">查看处置</el-button></template></el-table-column>
       </el-table>
       <el-pagination v-if="info.total>25" v-model:current-page="page" layout="prev,pager,next" :page-size="25" :total="info.total" @current-change="refresh"/>
@@ -68,7 +73,7 @@
     <template v-if="tab==='notifications'">
       <div class="row"><h2>项目消息</h2><el-button :disabled="!extra.rows?.length" @click="post('/notifications',{action:'read',last:extra.rows[0]?.id})">全部标为已读</el-button></div>
       <p v-if="!extra.rows?.length">暂无新消息。验收事件不发送通知。</p>
-      <div v-for="n in extra.rows" :key="n.id" class="batch"><el-badge is-dot :hidden="n.id<=extra.last"><span>{{date(n.stamp)}}　设备 {{n.device.slice(-6)}}　{{labels[n.status]}}</span></el-badge><el-button type="primary" link @click="open(n.case)">查看事件</el-button></div>
+      <div v-for="n in extra.rows" :key="n.id" class="batch"><el-badge is-dot :hidden="n.id<=extra.last"><span>{{date(n.stamp)}}　设备 {{n.device.slice(-6)}}　{{noticeLabels[n.reason]||labels[n.status]}}</span></el-badge><el-button type="primary" link @click="open(n.case)">查看事件</el-button></div>
       <template v-if="info.supervisor"><h2>通用 HTTP 回调</h2><p>只发送事件摘要。接收地址须先由平台登记，消息不携带图片或摄像头地址。</p>
        <div class="row"><el-switch v-model="hook.enabled" active-text="启用"/><el-input v-model="hook.url" placeholder="接收地址" style="width:275px"/><el-input v-model="hook.key" type="password" placeholder="签名密钥（至少 24 位）" style="width:220px"/>
        <el-button @click="post('/notifications',{...hook,action:'save'})">保存</el-button><el-button :disabled="!extra.config?.enabled" @click="post('/notifications',{action:'test'})">测试投递</el-button></div>
@@ -98,13 +103,33 @@
   </template>
   <el-drawer v-model="shown" title="告警详情" size="min(510px, 100%)" destroy-on-close>
     <template v-if="active">
-      <h2>{{active.label||'现场事件'}} · {{labels[active.state]}}</h2><p>{{active.cameraName||labelId(active.camera)}}　{{date(active.time)}}</p>
+      <h2>{{active.label||'现场事件'}} · {{caseStatus(active)}} <el-tag v-if="active.test" type="info">验收</el-tag></h2>
+      <p>{{active.cameraName||labelId(active.camera)}}　{{date(active.time)}}</p>
+      <p>负责人 {{active.ownerName||active.owner||'未分配'}} · 第 {{active.revision}} 版 · 事件 #{{active.id}}</p>
+      <el-alert v-if="active.severity==='urgent'" type="error" :closable="false"
+         :title="active.reviewedBy?'紧急事件已由 '+active.reviewedBy+' 复核':'紧急事件须在提交结论后，由项目负责人或管理员复核再关闭'"/>
       <img v-if="detail.image" :src="'data:image/jpeg;base64,'+detail.image" alt="现场授权缩略图"/><p v-else>无可用图片。请在现场核对图片授权、连接状态与保留期限。</p>
       <el-alert v-if="active.conflict" title="两端处置不一致，需项目负责人复核" type="warning" :closable="false"/>
       <p>{{active.note}}　{{labels[active.verdict]}}</p><el-input type="textarea" v-model="note" placeholder="处置意见或复核原因" maxlength="300"/>
-      <el-radio-group v-model="verdict"><el-radio value="valid">有效告警</el-radio><el-radio value="false_positive">误报</el-radio><el-radio value="unknown">无法判断</el-radio></el-radio-group>
+      <el-radio-group v-if="actions.includes('resolve')||actions.includes('review')" v-model="verdict"><el-radio value="valid">有效告警</el-radio><el-radio value="false_positive">误报</el-radio><el-radio value="unknown">无法判断</el-radio></el-radio-group>
       <div class="row"><el-button v-for="a in actions" :key="a" :disabled="busy" :type="['resolve','review'].includes(a)?'primary':''" @click="act(a)">{{labels[a]}}</el-button></div>
-      <h2>处置记录</h2><div v-for="h in detail.history" :key="h.id" class="batch">{{h.actor}} · {{labels[h.action]}} {{labels[h.verdict]}} {{h.state==='conflict'?'（冲突）':''}}<small>{{date(h.stamp)}} {{h.note}}</small></div>
+      <template v-if="detail.handoff">
+        <el-divider/>
+        <strong>转交项目成员</strong>
+        <p v-if="!detail.people?.length">没有其他具备处置权限的项目成员。</p>
+        <div v-else class="row">
+          <el-select v-model="recipient" filterable clearable placeholder="选择接手人" style="width:220px">
+            <el-option v-for="u in detail.people" :key="u.id" :value="u.id" :label="u.name+' · #'+u.id"/>
+          </el-select>
+          <el-button :disabled="busy||!recipient" @click="act('transfer')">确认转交</el-button>
+        </div>
+        <small>请在上方填写转交原因。接手人将收到站内消息。</small>
+      </template>
+      <h2>处置记录</h2><div v-for="h in detail.history" :key="h.id" class="batch">
+        {{h.actor}} · {{labels[h.action]}} {{labels[h.verdict]}} {{h.state==='conflict'?'（冲突）':''}}
+        <small v-if="h.action==='transfer'">{{h.previousOwner||'未分配'}} → {{h.recipientName}}（{{h.newOwner}}）</small>
+        <small>{{date(h.time||h.stamp)}} · 基于第 {{h.base}} 版　{{h.note}}</small>
+      </div>
     </template>
   </el-drawer>
   <el-dialog v-model="reviewing" title="审核脱敏样本" width="min(540px, 94vw)">
@@ -129,15 +154,19 @@ const projects=ref([]),pid=ref(),busy=ref(false),info=ref({}),extra=ref({}),tab=
 const search=ref(''),state=ref(''),conflict=ref(false),page=ref(1),note=ref(''),verdict=ref('valid')
 const shown=ref(false),detail=ref({}),active=computed(()=>detail.value.case),reviewing=ref(false),sample=ref({}),dataset=ref()
 const chosen=ref([]),version=ref('')
+const mode=ref('production'),urgent=ref(false),recipient=ref()
 const states=['pending','claimed','processing','resolved','closed']
-const labels={pending:'待认领',claimed:'已认领',processing:'处理中',resolved:'已解决',closed:'已关闭',claim:'认领',start:'开始处理',resolve:'解决',review:'确认复核',reopen:'重新打开',note:'添加备注',close:'关闭事件',valid:'有效',false_positive:'误报',unknown:'无法判断',missed:'漏报',low_confidence:'低置信度',accepted:'已入库',waiting:'待审核',rejected:'已驳回',expired:'已过期',done:'已完成',queued:'排队中',sending:'发送中',failed:'失败',cancelled:'已取消',ready:'可继续',blocked:'等待核验',unhealthy:'健康异常'}
+const noticeLabels={conflict:'两端处置冲突，请复核',urgent:'已标记紧急，请跟进',review:'紧急事件已解决，请复核',transfer:'有事件转交给你'}
+const caseStatus=r=>r.conflict?'冲突待复核':r.reviewRequired?'紧急待复核':labels[r.state]
+const labels={escalate:'标为紧急',transfer:'转交',pending:'待认领',claimed:'已认领',processing:'处理中',resolved:'已解决',closed:'已关闭',claim:'认领',start:'开始处理',resolve:'解决',review:'确认复核',reopen:'重新打开',note:'添加备注',close:'关闭事件',valid:'有效',false_positive:'误报',unknown:'无法判断',missed:'漏报',low_confidence:'低置信度',accepted:'已入库',waiting:'待审核',rejected:'已驳回',expired:'已过期',done:'已完成',queued:'排队中',sending:'发送中',failed:'失败',cancelled:'已取消',ready:'可继续',blocked:'等待核验',unhealthy:'健康异常'}
 const actions=computed(()=>{
  const c=active.value
  if(!c)return []
- if(c.conflict)return info.value.supervisor?['note','review']:['note']
+ if(c.conflict||c.reviewRequired)return info.value.supervisor?['note','review']:['note']
+ if(c.owner&&c.owner!==detail.value.actor&&!info.value.supervisor)return ['note']
  if(c.state==='closed')return info.value.supervisor?['note','reopen']:['note']
  if(c.state==='resolved')return ['close','note']
- return [...(c.state==='pending'?['claim']:[]),...(c.state==='processing'?[]:['start']),'resolve','note']
+ return [...(c.state==='pending'?['claim']:[]),...(c.state==='processing'?[]:['start']),'resolve','note',...(detail.value.handoff&&c.severity!=='urgent'?['escalate']:[])]
 })
 const deviceStats=computed(()=>{
  const rows=info.value.boxes||[]
@@ -155,7 +184,7 @@ async function refresh(){
  const serial=++revision
  busy.value=true
  try{
-  const {data}=await request.get(base.value+(health.value?'/devices':'/events'),{params:{search:search.value,state:state.value,conflicts:conflict.value?1:undefined,page:page.value}})
+  const {data}=await request.get(base.value+(health.value?'/devices':'/events'),{params:{search:search.value,state:state.value,conflicts:conflict.value?1:undefined,mode:mode.value,urgent:urgent.value?1:undefined,page:page.value}})
   if(serial!==revision)return
   info.value=data
   if(!health.value&&tab.value!=='events'){
@@ -173,7 +202,7 @@ function select(id){
 }
 async function reset(){
  shown.value=false;reviewing.value=false;pendingCleanup.value=false;samplePage.value=1;detail.value={};sample.value={};chosen.value=[];version.value=''
- info.value={};extra.value={};hook.value={};state.value='';search.value='';conflict.value=false;tab.value='events'
+ info.value={};extra.value={};hook.value={};state.value='';search.value='';conflict.value=false;mode.value='production';urgent.value=false;tab.value='events'
  const list=projects.value
  pid.value=route.query.project?list.find(p=>p.id===Number(route.query.project))?.id:(preferredProject(user,list)||list[0])?.id
  filter()
@@ -200,13 +229,15 @@ async function open(id){
  const root=base.value
  const {data}=await request.get(root+'/events/'+id)
  if(root!==base.value)return
- detail.value=data;note.value='';verdict.value=data.case.verdict||'valid';shown.value=true
+ detail.value=data;note.value='';recipient.value=undefined;verdict.value='';shown.value=true
 }
 const random=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('')
 async function act(action){
  const c=active.value
- if(['review','reopen','note'].includes(action)&&!note.value.trim())return ElMessage.warning('请填写处置意见')
- if(await post('/events/'+c.id+'/actions',{id:random(),base:c.revision,action,note:note.value,verdict:['resolve','review'].includes(action)?verdict.value:''}))await open(c.id)
+ if(busy.value)return
+ if(['review','reopen','note','escalate','transfer'].includes(action)&&!note.value.trim())return ElMessage.warning('请填写处置意见或操作原因')
+ if(['resolve','review'].includes(action)&&!verdict.value)return ElMessage.warning('请选择处置结论')
+ if(await post('/events/'+c.id+'/actions',{id:random(),base:c.revision,action,recipient:action==='transfer'?recipient.value:undefined,note:note.value,verdict:['resolve','review'].includes(action)?verdict.value:''}))await open(c.id)
 }
 async function preview(item){
  const root=base.value

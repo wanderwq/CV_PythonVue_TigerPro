@@ -35,7 +35,8 @@
             <p v-if="state.Until && !valid">已下发应用仍可按原授权运行。续费后可继续新增交付。</p>
           </div>
           <div class="tools">
-            <el-button v-if="platform" @click="open('issue')">生成套餐授权码</el-button>
+            <el-button v-if="platform" @click="open('template')">管理通用模板</el-button>
+            <el-button v-if="platform" type="primary" @click="contracts">按合同发码</el-button>
             <el-button v-if="can('activate')" type="primary" @click="open('activate')">{{state.Until?'续费或增加额度':'激活授权'}}</el-button>
           </div>
         </section>
@@ -183,7 +184,7 @@
     <el-dialog :model-value="!!form&&action!=='batch'" :title="title" width="min(560px,94vw)" :close-on-click-modal="false" :show-close="!busy" @close="close">
       <el-form v-if="form" :disabled="busy" label-position="top" @submit.prevent>
         <p>{{ customer.name }}{{isCloud?'':' · '+project.name}}{{form.Device?' · '+boxes.find(b=>b.ID===form.Device)?.Name:''}}</p>
-        <template v-if="action==='issue'">
+        <template v-if="action==='template'">
           <el-form-item label="套餐模板">
             <el-select clearable placeholder="选择模板或手动填写" v-model="templateName" @change="applyPlan">
               <el-option v-for="p in state.Templates" :key="p.name" :value="p.name" :label="p.name+' · '+p.Months+' 个月'"/>
@@ -199,7 +200,7 @@
             <el-input-number v-model="form.Limits[q.key]" :min="form.Limits[q.key]===-1?-1:0" :precision="0" :max="10000000" :disabled="form.Limits[q.key]===-1"/>
             <el-checkbox :model-value="form.Limits[q.key]===-1" @change="v=>form.Limits[q.key]=v?-1:0">无限制</el-checkbox>
           </div>
-          <p>0 表示不新增额度。模型训练个数仅统计。生成后请保存授权码，仅完整展示一次。</p>
+          <p>0 表示不新增额度。模型训练个数仅统计。保存的通用模板可以在录入合同时选择。</p>
         </template>
         <el-form-item v-if="'Code' in form" :label="action==='activate'?'套餐授权码':'设备注册码'">
           <el-input v-if="!estimate" v-model.trim="form.Code" type="password" autocomplete="new-password" :placeholder="action==='activate'?'输入平台管理员提供的授权码':'输入盒子本地页面生成的注册码'"/>
@@ -259,7 +260,8 @@
       </el-form>
       <template #footer>
         <el-button :disabled="busy" @click="close">取消</el-button>
-        <el-button type="primary" :loading="busy" @click="submit">{{['deploy','activate'].includes(action)&&!estimate?'核对额度':'确认'}}</el-button>
+        <el-button v-if="action==='template'" type="primary" @click="contracts">前往合同与对账</el-button>
+        <el-button v-else type="primary" :loading="busy" @click="submit">{{['deploy','activate'].includes(action)&&!estimate?'核对额度':'确认'}}</el-button>
       </template>
     </el-dialog>
     <el-dialog :model-value="!!result" :title="result?.title" width="min(500px,94vw)" :close-on-click-modal="false" @close="result=null">
@@ -270,7 +272,7 @@
           <template #append><el-button @click="toggleCode">{{revealed?'隐藏':'查看 20 秒'}}</el-button></template>
         </el-input>
         <div class="tools result">
-          <el-button v-if="result.kind!=='issue'" @click="save(result)">下载{{result.title}}</el-button>
+          <el-button @click="save(result)">下载{{result.title}}</el-button>
           <el-button v-if="result.Code" :disabled="busy" type="primary" @click="useCode">使用此码激活</el-button>
           <el-button v-else @click="result=null">完成</el-button>
         </div>
@@ -313,8 +315,8 @@ const options=computed(()=>(state.value?.Apps||[]).filter(a=>(!locked.value||a.I
 const selected=computed(()=>options.value.find(a=>key(a)===chosen.value))
 const minimum=computed(()=>box.value?.Apps[selected.value?.ID]?.Streams||0)
 const action=computed(()=>form.value?.Action)
-const title=computed(()=>labels[action.value]||'')
-const isCloud=computed(()=>['activate','issue'].includes(action.value))
+const title=computed(()=>action.value==='template'?'管理通用模板':labels[action.value]||'')
+const isCloud=computed(()=>['activate','template'].includes(action.value))
 const can=right=>store.hasPerm('ai:edge:'+right)&&(right==='activate'||project.value?.manage)
 const occupied=id=>tasks.value.filter(t=>t.Running&&t.Settings[id]).length
 const detail=ref(''), revealed=ref(false)
@@ -386,12 +388,15 @@ async function savePlan(remove){
   templateName.value=remove?'':name.trim()
   await refresh()
 }
+function contracts(){
+  router.push({name:'v5Contracts',query:{customer:customer.value.id}})
+}
 function open(Action,data={}){
   templateName.value=''
   if(busy.value)return
   chosen.value='';estimate.value=null;locked.value=''
   const base={Action,Request:makeRequest(),Revision:state.value.Revision}
-  if(Action==='issue')Object.assign(base,{Months:1,Limits:{Hours:100,GB:500,Devices:3,Streams:16,Models:4}})
+  if(Action==='template')Object.assign(base,{Months:1,Limits:{Hours:100,GB:500,Devices:3,Streams:16,Models:4}})
   if(['terminal','camera'].includes(Action))base.Name=''
   if(['activate','bind'].includes(Action))base.Code=''
   if(Action==='bind')base.Group='默认组'
@@ -425,9 +430,9 @@ function choose(){
 }
 function close(){if(!busy.value)form.value=null}
 function useCode(){
-  const {Code,kind}=result.value
+  const {Code}=result.value
   result.value=null
-  open(kind==='issue'?'activate':'bind',{Code})
+  open('bind',{Code})
 }
 function save(item){
   const blob=new Blob([JSON.stringify({kind:item.kind,value:item.File||item.Code})],{type:'application/json'})
@@ -479,7 +484,7 @@ async function send(job){
     }
     if(op==='activate')activated.value=true
     if(op==='batch')ElMessage.success(data.Rows?'已下发 '+data.Count+' 台，跳过 '+(data.Rows.length-data.Count)+' 台，详情见项目操作记录':'请求已处理，请核对操作记录')
-    else if(data.Code)result.value={Code:data.Code,kind:op,title:op==='issue'?'套餐授权码':'设备注册码',tip:op==='issue'?'请妥善保存，仅完整展示一次':'仅供本测试客户使用，有效期 24 小时'}
+    else if(data.Code)result.value={Code:data.Code,kind:op,title:'设备注册码',tip:'仅供本测试客户使用，有效期 24 小时'}
     else if(data.File)result.value={File:data.File,kind:op==='receive'?'receipt':'order',title:op==='receive'?'回执文件':'离线包',tip:op==='receive'?'请下载回执并交回云端确认':'请下载后在下方待确认订单中模拟盒子导入'}
     else ElMessage.success({message:labels[op]+'成功',duration:1600})
     await refresh()

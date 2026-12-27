@@ -45,7 +45,6 @@ from services.dataset_annotation import (
     list_annotation_samples,
     annotation_stats,
     read_yolo_labels,
-    write_yolo_labels,
     get_sample_image_path,
     get_sample_label_path,
 )
@@ -255,6 +254,13 @@ def create_dataset():
     db.session.flush()
 
     ds_root = _dataset_dir(ds.id)
+    if project and ds.work_org and current_app.config.get("EDGE_V4_PREVIEW"):
+        # A fresh primary key can resurrect pre-upgrade labels when SQLite reuses a deleted ID.
+        from services import v5_drafts
+        if project.org != ds.work_org or ds_root.exists() or ds_root.is_symlink():
+            db.session.rollback()
+            return jsonify(code=409, message="新草稿位置已有历史文件或项目归属异常，请联系管理员核对"), 409
+        v5_drafts.unlink_records(ds, project.id, reused=True)
     raw_dir = ds_root / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
     if project:
@@ -296,15 +302,18 @@ def update_dataset(did):
 @permission_required("ai:training:remove")
 def delete_dataset(did):
     ds = TrainingDataset.query.get_or_404(did)
-    access.confirm_delete(ds)
-    if TrainingJob.query.filter_by(dataset_id=did).first():
-        return jsonify(code=400, message="该数据集已被训练任务引用，无法删除"), 400
-    root = _upload_root() / "datasets" / str(did)
-    if root.exists():
-        shutil.rmtree(root, ignore_errors=True)
-    db.session.delete(ds)
-    db.session.commit()
-    return jsonify(code=0, message="删除成功")
+    from services import v5_drafts
+    from werkzeug.exceptions import Conflict
+    from sqlalchemy.exc import SQLAlchemyError
+    try:
+        cleaned = v5_drafts.remove(ds)
+    except ValueError as exc:
+        db.session.rollback()
+        return jsonify(code=400, message=str(exc)), 400
+    except (Conflict, OSError, SQLAlchemyError):
+        db.session.rollback()
+        return jsonify(code=409, message="草稿删除未完成，请刷新并核对项目与文件状态"), 409
+    return jsonify(code=0, message="删除成功" if cleaned else "草稿已移除，隔离文件请联系管理员清理")
 
 
 @training_bp.post("/datasets/<int:did>/upload")
@@ -316,7 +325,6 @@ def upload_dataset_files(did):
         return jsonify(code=400, message="import 格式无需上传，请直接构建"), 400
 
     raw_dir = _dataset_dir(did) / "raw"
-    raw_dir.mkdir(parents=True, exist_ok=True)
 
     files = request.files.getlist("files") or request.files.getlist("file")
     if not files:
@@ -326,8 +334,12 @@ def upload_dataset_files(did):
     if not files:
         return jsonify(code=400, message="未接收到文件"), 400
 
+    from services import v5_labels
+    snapshot = v5_labels.identity(ds)
     try:
         with customer_limits.staging(ds.work_org, raw_dir) as staged:
+            ds = v5_labels.fresh(snapshot)
+            raw_dir.mkdir(parents=True, exist_ok=True)
             saved, zip_extracted = _save_dataset_files(files, ds, staged, staged != raw_dir)
             with customer_limits.publish(ds.work_org, raw_dir, staged):
                 if saved:
@@ -655,78 +667,54 @@ def annotate_labels_get(did, stem):
     """在线标注：读取 YOLO 标签。"""
     ds = TrainingDataset.query.get_or_404(did)
     raw_dir = _dataset_dir(did) / "raw"
+    from services import v5_labels
+    from werkzeug.exceptions import Conflict
     try:
-        get_sample_image_path(raw_dir, stem)
+        with v5_labels.lock(raw_dir):
+            image, lbl_path = v5_labels.paths(raw_dir, stem)
+            class_names = ds.class_list()
+            boxes = read_yolo_labels(lbl_path, class_names)
+            revision = v5_labels.revision(image, lbl_path, class_names)
     except FileNotFoundError:
         return jsonify(code=404, message="图片不存在"), 404
-    lbl_path = get_sample_label_path(raw_dir, stem)
-    class_names = ds.class_list()
-    from services import v5_labels
-    with v5_labels.lock(raw_dir):
-        image, lbl_path = v5_labels.paths(raw_dir, stem)
-        boxes = read_yolo_labels(lbl_path, class_names)
-        revision = v5_labels.revision(image, lbl_path, class_names)
+    except (ValueError, Conflict):
+        return jsonify(code=409, message="样本已发生变化，请刷新"), 409
     return jsonify(code=0, data={"stem": stem, "boxes": boxes, "classNames": class_names,
                                  "revision": revision})
+
+
+def _edit_annotation(did, stem, *, delete=False):
+    from services import v5_labels
+    from werkzeug.exceptions import Conflict
+    from sqlalchemy.exc import SQLAlchemyError
+    ds = TrainingDataset.query.get_or_404(did)
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify(code=400, message="标签格式错误"), 400
+    try:
+        result = v5_labels.edit_original(ds, stem, data, delete=delete)
+    except FileNotFoundError:
+        return jsonify(code=404, message="图片不存在"), 404
+    except Conflict as exc:
+        return jsonify(code=409, message=exc.description), 409
+    except ValueError as exc:
+        return jsonify(code=400, message=str(exc)), 400
+    except (SQLAlchemyError, OSError):
+        return jsonify(code=409, message="保存失败，请刷新样本再试"), 409
+    message = "标签已清除" if delete else f"已保存 {result['boxCount']} 个标注框"
+    return jsonify(code=0, message=message, data=result)
 
 
 @training_bp.put("/datasets/<int:did>/annotate/labels/<stem>")
 @permission_required("ai:training:edit")
 def annotate_labels_put(did, stem):
-    """在线标注：保存 YOLO 标签。"""
-    ds = TrainingDataset.query.get_or_404(did)
-    raw_dir = _dataset_dir(did) / "raw"
-    class_names = ds.class_list()
-    if not class_names:
-        return jsonify(code=400, message="请先在数据集中配置类别名称"), 400
-    try:
-        get_sample_image_path(raw_dir, stem)
-    except FileNotFoundError:
-        return jsonify(code=404, message="图片不存在"), 404
-    data = request.get_json(silent=True) or {}
-    boxes = data.get("boxes") or []
-    lbl_path = get_sample_label_path(raw_dir, stem)
-    try:
-        from services import v5_labels
-        with v5_labels.lock(raw_dir):
-            image, lbl_path = v5_labels.paths(raw_dir, stem)
-            if ("revision" in data and
-                    data["revision"] != v5_labels.revision(image, lbl_path, class_names)):
-                return jsonify(code=409, message="此样本已更新，请重新载入再保存"), 409
-            if v5_labels.in_review(ds, stem):
-                return jsonify(code=409, message="此图已进入辅助标注流程，请在应用商城与质量中复核修改"), 409
-            count = write_yolo_labels(lbl_path, boxes, class_names)
-            revision = v5_labels.revision(image, lbl_path, class_names)
-    except ValueError as e:
-        return jsonify(code=400, message=str(e)), 400
-    ds.status = "draft"
-    db.session.commit()
-    stats = annotation_stats(raw_dir)
-    return jsonify(code=0, message=f"已保存 {count} 个标注框", data={
-        "stem": stem,
-        "boxCount": count,
-        "revision": revision,
-        "stats": stats,
-    })
+    return _edit_annotation(did, stem)
 
 
 @training_bp.delete("/datasets/<int:did>/annotate/labels/<stem>")
 @permission_required("ai:training:edit")
 def annotate_labels_delete(did, stem):
-    """在线标注：删除样本标签文件。"""
-    ds = TrainingDataset.query.get_or_404(did)
-    raw_dir = _dataset_dir(did) / "raw"
-    lbl_path = get_sample_label_path(raw_dir, stem)
-    from services import v5_labels
-    with v5_labels.lock(raw_dir):
-        if v5_labels.in_review(ds, stem):
-            return jsonify(code=409, message="此图已进入辅助标注流程，不能直接删除标签"), 409
-        if lbl_path.is_file():
-            lbl_path.unlink()
-    ds.status = "draft"
-    db.session.commit()
-    stats = annotation_stats(raw_dir)
-    return jsonify(code=0, message="标签已清除", data={"stats": stats})
+    return _edit_annotation(did, stem, delete=True)
 
 
 # ── 四套独立标注工具（Web / X-AnyLabeling / CVAT / Roboflow）──
