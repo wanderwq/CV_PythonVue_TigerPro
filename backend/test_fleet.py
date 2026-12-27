@@ -204,3 +204,152 @@ def test_interrupted_legacy_cancel_only_checks_ledger(relay, monkeypatch):
     call.reset_mock()
     fleet.cancel_unclaimed({},job)
     assert [c.args[0]["Action"] for c in call.call_args_list]==["intent","state","hardwareFail"]
+
+
+def test_claim_preview_uses_signed_device_identity_without_registering(relay, tmp_path, monkeypatch):
+    import base64
+    import hashlib
+    import ssl
+    from models.project import DeviceClaim
+    from services import enrollment
+
+    trust = tmp_path / "trust"
+    trust.mkdir()
+    (trust / "cert.pem").write_text(ssl.DER_cert_to_PEM_cert(b"test authority"))
+    pem = ssl.DER_cert_to_PEM_cert(b"test applicant")
+    device = hashlib.sha256(b"test applicant").hexdigest()[:32]
+    code = "PAIR-" + "e" * 32
+    packet = dict(certificate=pem, packet=base64.b64encode(b"preview").decode())
+    issued = 190000
+    token = dict(device=device, purpose="enroll", seq=0, issued=issued,
+                 proof=hashlib.sha256(code.encode()).hexdigest())
+    monkeypatch.setattr(enrollment.time, "time", lambda: 200000)
+    monkeypatch.setattr(enrollment, "unpack", lambda trust, cert, blob: token)
+    result = enrollment.inspect_application(trust, code, packet)
+    assert result == dict(tail=device[-6:], issued=issued, expiry=issued+86400, now=200000)
+    assert result["tail"] != code[-6:]
+    with pytest.raises(ValueError, match="不匹配"):
+        enrollment.inspect_application(trust, "PAIR-"+"b"*32, packet)
+    token["issued"] = 200000 - 86400
+    with pytest.raises(ValueError, match="过期"):
+        enrollment.inspect_application(trust, code, packet)
+    assert DeviceClaim.query.count() == 0
+    assert not list(enrollment.registry().glob("*.pem"))
+
+
+def test_first_submission_guards_both_sides_of_slow_model_load(relay, monkeypatch):
+    device = "d"*32
+    now = [1000]
+    scope = dict(Actor=1, Org=2, Project=3)
+    node = FleetNode(id=device, project=3, org=2, seq=1, seen=1000, status={})
+    db.session.add(node)
+    db.session.commit()
+    monkeypatch.setattr(fleet, "now", lambda: now[0])
+    monkeypatch.setattr(fleet, "peer", lambda *args: ("cert", 2, 3))
+    monkeypatch.setattr(fleet.account, "call", lambda op: dict(Revision=1, Until=3000))
+    monkeypatch.setattr(fleet, "prepare", lambda *args: (dict(Action="deploy", App={}), dict(app="A")))
+    resume = Mock()
+    monkeypatch.setattr(fleet, "resume", resume)
+    def slow(_):
+        now[0] += 5
+    monkeypatch.setattr(fleet, "payload", slow)
+    for due in [999, 1000, 1002]:
+        now[0] = 1000
+        with pytest.raises(ValueError, match="预约时间已过"):
+            fleet.submit(scope, dict(device=device, request="f"*32, op="deploy", due=due))
+        db.session.rollback()
+        assert not node.pending and FleetJob.query.count() == 0
+        resume.assert_not_called()
+    fleet.validate_schedule(0, 1000)
+    fleet.validate_schedule(1001, 1000)
+
+
+def test_resource_snapshot_filters_private_and_stale_fields(relay, monkeypatch):
+    monkeypatch.setattr(fleet, "now", lambda: 1000)
+    status = dict(resources=dict(maxStreams=16, activeStreams=3, warmingStreams=1, budgetMs=160,
+        cycleMs=210, branchMs={"A":43.5,"secret":66}, sampledAt=999, memoryMiB=100, availableMiB=66,
+        token="private"))
+    node = SimpleNamespace(status=status, seen=999)
+    assert fleet.resource_snapshot(node,"A",123) == dict(fresh=True, sampledAt=999, maxStreams=16,
+        activeStreams=3, warmingStreams=1, budgetMs=160, cycleMs=210, memoryMiB=100, availableMiB=66,
+        componentBytes=123, branchMs=43.5)
+    node.seen=920
+    assert fleet.resource_snapshot(node,"A",123) == dict(fresh=False,componentBytes=123)
+    node.seen=999
+    status["resources"]["sampledAt"]=900
+    assert not fleet.resource_snapshot(node,"A",123)["fresh"]
+    node.status=dict(memoryMiB=20,availableMiB=5)
+    assert fleet.resource_snapshot(node,"A",0)==dict(fresh=True,sampledAt=999,componentBytes=0,
+        memoryMiB=20,availableMiB=5)
+
+
+def test_order_reservation_reports_increment_and_shared_model_scope():
+    from services.billing import reservation_for
+    order = dict(Action="deploy", Org=1, Project=7, Device="box",
+                 App=dict(ID="A", Streams=3, Models=["shared","new"]))
+    job = SimpleNamespace(op="deploy", project=7, device="box", state="queued", detail=dict(order=order))
+    old = dict(Apps={"A":dict(Streams=2)})
+    assert reservation_for(job,1,old,{"shared":2}) == dict(devices=0, streams=1, models=["new"])
+    for args in [(1,None,{}),(1,old,None),(2,old,{})]:
+        assert reservation_for(job,*args)["devices"] is None
+    job.state="preparing"
+    assert reservation_for(job,1,old,{}) == dict(devices=None,streams=None,models=None)
+
+
+def test_mixed_native_quote_and_submit_require_current_version_and_delivery_perm(relay, monkeypatch):
+    from flask import Blueprint, current_app
+    app = current_app._get_current_object()
+    app.config["EDGE_P6_PREVIEW"] = True
+    scope = dict(Project=3, Org=5, Actor=1)
+    device = "d"*32
+    node = FleetNode(id=device, project=3, org=5, seq=0, status={"version":"7.5.1"})
+    db.session.add(node)
+    db.session.commit()
+    mixed = "p5-native-mix-count"
+    ordinary = "p5-native-yolov5"
+    claim = SimpleNamespace(info={"version":"7.5.2"})
+    assert "7.5.2" in fleet.native_incompatibility(mixed, node, claim)
+    assert not fleet.native_incompatibility(ordinary, node, claim)
+    assert fleet.native_incompatibility(mixed, SimpleNamespace(status={}), None)
+    assert not fleet.native_incompatibility(mixed, SimpleNamespace(status={}), claim)
+    for version in ("7.5.2","7.5.10","7.10.0"):
+        assert not fleet.native_incompatibility(mixed, SimpleNamespace(status={"version":version}), None)
+    monkeypatch.setattr(fleet,"permission_required",lambda perm:lambda fn:fn)
+    monkeypatch.setattr(fleet.resource_hub,"enabled",lambda write:None)
+    monkeypatch.setattr(fleet.account,"account_info",lambda *a:scope)
+    monkeypatch.setattr(fleet,"peer",lambda *a:("cert",5,3))
+    def ledger(op):
+        if op["Action"] == "state":
+            return dict(Revision=1,Until=fleet.now()+300,Boxes=[])
+        assert op["Action"]=="hardwareQuote"
+        return dict(Rows=[dict(Device=device,Accepted=True)])
+    monkeypatch.setattr(fleet.account,"call",ledger)
+    def validate(data, scope):
+        data["App"]["Contract"] = dict(Runtime="se7-native-v1", Digest="x")
+        return data
+    monkeypatch.setattr(fleet.account,"validated",validate)
+    monkeypatch.setattr(fleet,"download_size",lambda app:123)
+    bp=Blueprint("test_relay",__name__)
+    fleet.attach_fleet(bp,lambda *args:SimpleNamespace(org=5))
+    app.register_blueprint(bp)
+
+    def quote(app_id):
+        with app.test_request_context("/3/fleet/quote", method="POST", json={
+                "app":app_id,"version":1,"targets":[dict(device=device,streams=1)]}):
+            return app.view_functions["test_relay.fleet_quote"](3).json["data"]["Rows"][0]
+    def order(app_id):
+        return fleet.submit(scope, dict(device=device,op="deploy",request="b"*32,
+            App=dict(ID=app_id,Version=1,Streams=1)))
+    assert quote(ordinary)["Accepted"]
+    for fn in (quote,order):
+        with pytest.raises(ValueError,match="7.5.2"):
+            fn(mixed)
+    assert not node.pending and FleetJob.query.count()==0
+    node.status={"version":"7.5.2"}
+    db.session.commit()
+    assert quote(mixed)["Accepted"]
+    monkeypatch.setattr(fleet,"has_perm",lambda u,p:False)
+    for app_id in (mixed,ordinary):
+        for fn in (quote,order):
+            with pytest.raises(Forbidden):
+                fn(app_id)

@@ -15,7 +15,7 @@ from werkzeug.exceptions import Forbidden
 
 from extensions import db
 from models.project import AppPublication, FleetJob, FleetNode, DeviceClaim, ControlRecord, Activity
-from services import enrollment
+from services import billing, enrollment
 from security import current_user, has_perm, permission_required
 from services import account_preview as account, builds, publications, resource_hub
 from services.hardware_envelope import identity, pack, unpack
@@ -148,9 +148,71 @@ def running_breakdown(status):
     return result
 
 
-def supports_native(node, registration):
+def native_version(node, registration):
     ver = node.status.get("version") or ((registration.info or {}).get("version") if registration else "")
-    return bool(ver and re.fullmatch(r"7\.\d+\.\d+", str(ver)))
+    if not isinstance(ver, str) or not re.fullmatch(r"7\.[0-9]{1,6}\.[0-9]{1,6}", ver):
+        return ()
+    return tuple(map(int, ver.split(".")))
+
+
+def supports_native(node, registration):
+    return bool(native_version(node, registration))
+
+
+def native_incompatibility(app_id, node, registration):
+    version = native_version(node, registration)
+    if app_id.startswith("p5-native-mix-") and version < (7, 5, 2):
+        return "组合应用需要边缘平台 7.5.2 或更高兼容版本，请联系管理员升级后重新预检"
+    if not version:
+        return "设备平台版本不支持内置应用，请联系管理员升级后重试"
+    return ""
+
+
+def delivery_manifest(app):
+    if app["Contract"]["Runtime"] == "se7-native-v1":
+        return publications.native_checked(app)
+    pub = AppPublication.query.filter_by(digest=app["Contract"]["Digest"]).first()
+    return publications.checked(pub)
+
+
+def download_size(app):
+    """Upper bound on model components only. Box caches and actual RAM use are unknown."""
+    manifest = delivery_manifest(app)
+    files = {row["sha256"]: row["size"] for row in manifest.get("components", [])}
+    for dep in manifest["dependencies"]:
+        files[dep["bmodel"]] = (builds.folder(dep["build"]) / "det.bmodel").stat().st_size
+    return sum(files.values())
+
+
+def resource_snapshot(node, app_id, size):
+    """A recent heartbeat provides advice, never a new entitlement or admission rule."""
+    result = dict(componentBytes=size, fresh=False)
+    if not node or not node.seen or now() - node.seen >= 25:
+        return result
+    status = node.status
+    sampled = status.get("resources")
+    if not isinstance(sampled, dict):
+        sampled = {}
+    stamp = sampled.get("sampledAt", node.seen)
+    if type(stamp) not in (int, float) or not -3 <= now() - stamp < 25:
+        return result
+    result.update(fresh=True, sampledAt=stamp)
+    for key in ("availableMiB", "memoryMiB", "activeStreams", "warmingStreams", "maxStreams",
+                "cycleMs", "budgetMs", "branchMs"):
+        value = sampled.get(key)
+        if key in ("memoryMiB", "availableMiB") and value is None:
+            value = status.get(key)
+        if key == "branchMs" and isinstance(value, dict):
+            value = value.get(app_id)
+        if type(value) in (int, float) and 0 <= value < 2**53:
+            result[key] = value
+    return result
+
+
+def validate_schedule(due, at):
+    # Previously accepted orders may arrive late. Only guard new submissions.
+    if due and due <= at:
+        raise ValueError("预约时间已过，请重新选择未来时间或明确取消预约后再提交")
 
 
 def payload(job):
@@ -160,10 +222,7 @@ def payload(job):
                op=data["Action"], target=data.get("ID", ""))
     if job.op in ("deploy", "rollback"):
         app = data["App"]
-        digest = app["Contract"]["Digest"]
-        pub = AppPublication.query.filter_by(digest=digest).first()
-        manifest = (publications.native_checked(app) if app["Contract"]["Runtime"] == "se7-native-v1"
-                    else publications.checked(pub))
+        manifest = delivery_manifest(app)
         files = {}
         size = 0
         for dep in manifest["dependencies"]:
@@ -318,8 +377,10 @@ def submit(scope, body):
         removing = data.get("ID") if data["Action"] == "uninstall" else None
         if any(n for k, n in node.status.get("usage", {}).items() if removing is None or k == removing):
             raise ValueError("请在盒端停止关联任务与服务，待状态同步后重试")
-    if data.get("App", {}).get("Contract", {}).get("Runtime") == "se7-native-v1" and not supports_native(node, registration):
-        raise ValueError("请先安装支持内置应用的 8791 融合版")
+    if data.get("App", {}).get("Contract", {}).get("Runtime") == "se7-native-v1":
+        reason = native_incompatibility(data["App"]["ID"], node, registration)
+        if reason:
+            raise ValueError(reason)
     if data["Action"] in ("upgrade", "restore", "reboot") and supports_native(node,registration):
         session = node.status.get("suiteSession")
         if not session:
@@ -361,6 +422,7 @@ def submit(scope, body):
         extra["until"] = now()+120
     extra.update(localRevision=node.status.get("_local",0))
     due = account.integer(body.get("due", 0), 0, now() + 86400 * 30)
+    validate_schedule(due, now())
     offline = body.get("offline", False)
     if type(offline) != bool or (offline and due) or (due and body["op"] not in ("deploy","upgrade","restore","reboot")):
         raise ValueError("仅在线下发或设备维护可预约")
@@ -381,6 +443,8 @@ def submit(scope, body):
     db.session.add(job)
     # Persist the exact request before contacting the independent quota ledger.
     payload(job)
+    # Reading a model or waiting behind another order can outlast a short appointment.
+    validate_schedule(due, now())
     db.session.commit()
     resume(node, job, cert)
     return public(job)
@@ -510,6 +574,19 @@ def attach_fleet(bp, project_for):
             version=m["version"],models=m["models"],confidence=m["fields"]["Confidence"]["Default"],
             size=sum(c["size"] for c in m["components"])) for m in publications.product_versions()])
 
+    @bp.post("/<int:pid>/fleet/claim-preview")
+    @permission_required("ai:edge:list")
+    def claim_preview(pid):
+        scope_for(pid, True)
+        access("bind")
+        if not request.content_length or request.content_length > 32768:
+            raise ValueError("申请大小无效")
+        body = request.get_json()
+        if not isinstance(body, dict):
+            raise ValueError("请选择有效的离线申请")
+        return jsonify(code=0, data=enrollment.inspect_application(
+            TRUST, body.get("device"), body.get("application")))
+
     @bp.route("/<int:pid>/fleet", methods=["GET", "POST"])
     @permission_required("ai:edge:list")
     def fleet(pid):
@@ -529,6 +606,25 @@ def attach_fleet(bp, project_for):
         jobs = FleetJob.query.filter_by(project=pid).order_by(FleetJob.created.desc(), FleetJob.seq.desc())
         pending = jobs.filter(FleetJob.state.in_(["offline","preparing","queued","sent"])).all()
         recent = jobs.filter(FleetJob.state.in_(["failed","done","cancelled"])).limit(128).all()
+        # Include the user's exact draft orders even after they leave the recent page.
+        requested = set(request.args.get("requests", "").split(",")) - {""}
+        if len(requested) > 66 or any(not KEY.fullmatch(k) for k in requested):
+            raise ValueError("待核对订单编号无效")
+        missing = requested - {j.id for j in pending + recent}
+        if missing:
+            recent.extend(jobs.filter(FleetJob.id.in_(missing), FleetJob.author == scope["Actor"]).all())
+        reservations = {}
+        relevant = [j for j in pending if j.op in DELIVER | {"bind", "unbind"}]
+        if relevant:
+            try:
+                state = account.call(dict(scope, Action="state"))
+                installed = {b["ID"]: b for b in state["Boxes"] if b["Project"] == pid}
+                for job in relevant:
+                    reservations[job.id] = billing.reservation_for(
+                        job, scope["Org"], installed.get(job.device), state.get("Refs"))
+            except (OSError, account.Conflict):
+                # Preserve the order and its actions even if the ledger is temporarily unavailable.
+                pass
         nodes = {}
         for n in records:
             status = {k:v for k,v in n.status.items() if not k.startswith("_")}
@@ -545,13 +641,14 @@ def attach_fleet(bp, project_for):
             if "events" in status:
                 status["events"] = approved_events(status, status["events"])
             nodes[n.id] = dict(frozen=bool(claim and claim.frozen),status=status, localRevision=n.status.get("_local",0), seq=n.seq, seen=n.seen, online=now()-n.seen < 25, pending=n.pending)
-        return jsonify(code=0, data=dict(hardwareOnly=bool(current_app.config.get('EDGE_HARDWARE_ONLY')),nodes=nodes, jobs=[public(j) for j in pending+recent],
+        return jsonify(code=0, data=dict(hardwareOnly=bool(current_app.config.get('EDGE_HARDWARE_ONLY')),nodes=nodes, jobs=[dict(public(j), reservation=reservations.get(j.id)) for j in pending+recent],
                                          admin=current_user().is_admin, review=has_perm(current_user(), "ai:training:edit")))
 
     @bp.post("/<int:pid>/fleet/quote")
     @permission_required("ai:edge:list")
     def fleet_quote(pid):
         scope=scope_for(pid,True)
+        access("deploy")
         body=request.get_json()
         targets=body.get("targets",[])
         if not isinstance(targets,list) or not 1<=len(targets)<=64:
@@ -567,8 +664,8 @@ def attach_fleet(bp, project_for):
                 claim=db.session.get(DeviceClaim,device)
                 if not node or node.pending or (claim and claim.frozen):
                     notes[device]="设备未就绪、已冻结或有在途订单"
-                elif (body.get("app","").startswith("p5-native-") and not supports_native(node,claim)):
-                    notes[device]="设备平台版本不支持内置应用，请联系管理员升级后重试"
+                elif body["app"].startswith("p5-native-") and (reason := native_incompatibility(body["app"], node, claim)):
+                    notes[device]=reason
                 elif running_breakdown(node.status).get(body.get("app"),{}).get("queued"):
                     notes[device]="请在盒端完成或取消排队中的视频作业"
                 else:
@@ -580,6 +677,12 @@ def attach_fleet(bp, project_for):
                            scope,state,rows[0]["Device"],os.urandom(16).hex())
             if len({r["Device"] for r in rows})!=len(rows):
                 raise ValueError("请勿重复选择同一台设备")
+            due = account.integer(body.get("due", 0), 0, now() + 86400 * 30)
+            validate_schedule(due, now())
+            if due and (body.get("offline") or due >= state["Until"] or
+                        due >= data["App"].get("Policy", {}).get("Expires", 2**53)):
+                raise ValueError("预约须为在线交付，且在套餐和应用授权到期前")
+            size = download_size(data["App"])
             data.update(Action="hardwareQuote",Targets=rows)
             quote=account.call(data)
             quote["Digest"] = data["App"]["Contract"]["Digest"]
@@ -588,13 +691,15 @@ def attach_fleet(bp, project_for):
                 node=db.session.get(FleetNode,r["Device"])
                 r["Online"]=bool(node and now()-node.seen<25)
                 r["Version"]=node.status.get("version","未知") if node else ""
-                if (node and data.get("App",{}).get("Contract",{}).get("Runtime")=="se7-native-v1" and
-                        not supports_native(node,db.session.get(DeviceClaim,r["Device"]))):
-                    r.update(Accepted=False, Reason="请先升级到 8791 融合版")
+                if node and data["App"]["Contract"]["Runtime"]=="se7-native-v1" and r.get("Accepted"):
+                    reason = native_incompatibility(data["App"]["ID"], node, db.session.get(DeviceClaim,r["Device"]))
+                    if reason:
+                        r.update(Accepted=False, Reason=reason)
                 b=next((b for b in state["Boxes"] if b["ID"]==r["Device"]),{})
                 r["Tasks"]=[t["Name"] for t in b.get("Tasks",{}).values()
                             if t["Running"] and body["app"] in t["Settings"]]
                 r["Capacity"]=b.get("Capacity",0)
+                r["Resources"] = resource_snapshot(node, body["app"], size)
                 r["LocalRevision"] = node.status.get("_local",0) if node else 0
                 r["Seq"] = node.seq if node else 0
                 r["Impact"] = [i for i in node.status.get("impact",[]) if body["app"] in i["apps"]] if node and "impact" in node.status else None
@@ -631,7 +736,7 @@ def attach_fleet(bp, project_for):
                 if op=="reschedule":
                     if job.op!="deploy":
                         raise ValueError("只支持调整应用下发时间")
-                    job.due=account.integer(body.get("due"),now(),min(now()+2592000,job.detail["extra"]["until"]-1))
+                    job.due=account.integer(body.get("due"),now()+1,min(now()+2592000,job.detail["extra"]["until"]-1))
                     note="改期至 "+str(job.due)
                 else:
                     # A released order never left the server. The next order reuses its device sequence.

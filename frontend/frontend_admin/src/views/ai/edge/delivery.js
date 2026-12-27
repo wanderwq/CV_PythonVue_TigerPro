@@ -11,6 +11,7 @@ function draftFields(d){
   const allocation=Object.fromEntries(targets.filter(id=>Number.isSafeInteger(d.allocation[id])).map(id=>[id,d.allocation[id]]))
   const clean={app:d.app,version:d.version,targets,allocation}
   if(Array.isArray(d.requests))clean.requests=d.requests.filter(safeID)
+  if(typeof d.binding==='string'&&/^[a-f0-9]{32}$/.test(d.binding))clean.binding=d.binding
   if('offline' in d)clean.offline=d.offline===true
   // Unix seconds. Unknown or malformed schedules must never become immediate delivery.
   if('due' in d)clean.due=Number.isSafeInteger(d.due)&&d.due>=0&&d.due<=8640000000000?d.due:-1
@@ -71,6 +72,65 @@ export function scheduleBlocked(due,offline,now){
   return due!==0&&(offline||!Number.isSafeInteger(due)||due<=now)
 }
 
+// Existing requests are authoritative. A matching publication alone is not a match.
+export function matchingOrders(draft,jobs,actor){
+  if(!draft||!actor)return []
+  const exact=draft.requests?.length
+  return jobs.filter(j=>j.op==='deploy'&&j.appId===draft.app&&j.version===draft.version&&
+    String(j.author)===String(actor)&&draft.targets.includes(j.device)&&
+    (exact?draft.requests.includes(j.id):['preparing','queued','offline','sent'].includes(j.state)))
+}
+export function remainingDraft(draft,submitted){
+  const targets=draft.targets.filter(id=>!submitted.includes(id))
+  if(!targets.length)return null
+  return {...draft,targets,requests:[],allocation:Object.fromEntries(targets.map(id=>[id,draft.allocation[id]]))}
+}
+export function retryDraft(rows){
+  const first=rows[0]
+  if(!first||rows.some(j=>j.appId!==first.appId||j.version!==first.version||
+      !!j.offline!==!!first.offline||j.due!==first.due))return null
+  return {app:first.appId,version:first.version,targets:rows.map(j=>j.device),
+    allocation:Object.fromEntries(rows.map(j=>[j.device,j.streams])),offline:!!first.offline,due:first.due??0}
+}
+export function continueBinding(draft,jobs,boxes,actor){
+  if(!actor||!draft?.binding)return null
+  const job=jobs.find(j=>j.id===draft.binding&&j.op==='bind'&&String(j.author)===String(actor)&&j.state==='done')
+  const box=job&&boxes.find(b=>b.ID===job.device)
+  if(!box)return null
+  const {binding,...next}=draft
+  next.targets=[...new Set([...draft.targets,box.ID])]
+  next.allocation={...draft.allocation,[box.ID]:draft.allocation[box.ID]??Math.max(1,box.Apps?.[draft.app]?.Streams||1)}
+  return {draft:next,device:box.ID}
+}
+
+export function reservationText(job){
+  const r=job.reservation
+  if(!['bind','unbind','deploy','rollback','uninstall'].includes(job.op))return ''
+  if(r?.devices==null)return '本单预留待核对，请刷新或查看套餐明细。'
+  if(job.op==='bind')return '设备已预留 '+r.devices+' 台，确认后占用。'
+  if(['unbind','uninstall'].includes(job.op))return '原授权仍占用，收到成功回执后按实际释放量返还。'
+  return '本单预留 '+r.streams+' 路，'+(r.models.length?'涉及模型 '+r.models.join('、')+'（多单共享时只计一次）。':'无新增模型预留。')
+}
+export function orderHelp(job){
+  if(job.verify)return '回执未到，请核对现场安装记录和连接，保留原订单等待同步，勿重复下发。'
+  if(job.state==='offline')return '下载本单离线包交给对应盒子导入，完成后在此上传回执。丢失回执可在盒端重新导出。'
+  if(job.state==='preparing')return '请在原订单恢复交付，勿另建订单。'
+  if(job.state==='queued')return '请保持盒子联网，领取前可取消订单。'
+  if(job.state==='sent')return '盒子已领取，等待执行结果，请保持连接。'
+  return ''
+}
+export function resourceWarnings(r){
+  if(!r?.fresh)return ['缺少近期资源数据，请在现场核对存储、内存和运行负载。']
+  const warnings=[]
+  if(r.availableMiB!=null&&r.componentBytes>r.availableMiB*1024**2)
+    warnings.push('整包组件可能超过可用存储，请核对盒端缓存及可用空间。')
+  if(r.memoryMiB===0)warnings.push('可用内存不足，请在现场检查并释放内存。')
+  if(r.maxStreams>0&&r.activeStreams!=null&&r.warmingStreams!=null&&r.activeStreams+r.warmingStreams>=r.maxStreams)
+    warnings.push('当前运行和预热已满，请在现场调整任务后再启动。')
+  if(r.budgetMs>0&&r.cycleMs>r.budgetMs)warnings.push('近期推理耗时超过预算，请在现场检查负载。')
+  return warnings
+}
+
 export function releaseEstimate(apps,refs){
   const removed=new Map()
   for(const app of apps)for(const m of app.Models)removed.set(m,(removed.get(m)||0)+1)
@@ -98,6 +158,11 @@ export function quoteChanges(old,next){
     const before=old.Rows.find(o=>o.Device===r.Device)
     if(!before||['Accepted','CurrentVersion','Current','Impact','Added','Covered','Seq','LocalRevision','Reason'].some(k=>JSON.stringify(before[k])!==JSON.stringify(r[k])))
       changes.push((r.Name||r.Device.slice(-6))+' 的版本、依赖或可用状态变化')
+  }
+  for(const r of next.Rows){
+    const prior=old.Rows.find(o=>o.Device===r.Device)
+    if(prior&&JSON.stringify(resourceWarnings(prior.Resources))!==JSON.stringify(resourceWarnings(r.Resources)))
+      changes.push((r.Name||r.Device.slice(-6))+' 的资源提示已变化')
   }
   if(next.Digest!==old.Digest)changes.push('应用发布内容已更新')
   return changes

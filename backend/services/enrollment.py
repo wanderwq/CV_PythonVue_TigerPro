@@ -1,5 +1,6 @@
 """Possession of a device-generated pairing code and a signed device proof is required."""
 import base64
+from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
@@ -34,7 +35,8 @@ def lookup(trust, device):
     return None, None
 
 
-def register(trust, packet, offline=False):
+@contextmanager
+def verified_packet(trust, packet, offline):
     if not isinstance(packet,dict) or set(packet)!={"certificate","packet"}:
         raise ValueError("申请文件无效")
     try:
@@ -60,6 +62,21 @@ def register(trust, packet, offline=False):
                 type(token.get("issued"))!=int or not stamp-(86400 if offline else 900)<token["issued"]<=stamp+90 or
                 type(token.get("seq"))!=int or token["seq"]<0):
             raise ValueError("申请与设备不匹配或已过期")
+        yield device, token, cert, stamp
+
+
+def inspect_application(trust, code, packet):
+    """Check the signed application without enrolling the device or reserving quota."""
+    if not isinstance(code, str) or not re.fullmatch(r"PAIR-[0-9A-Fa-f]{32}", code):
+        raise ValueError("请重新导出完整的离线激活申请")
+    with verified_packet(trust, packet, True) as (device, token, _, stamp):
+        if hashlib.sha256(code.encode()).hexdigest() != token["proof"]:
+            raise ValueError("申请与注册码不匹配，请从同一台盒子重新导出")
+        return dict(tail=device[-6:], issued=token["issued"], expiry=token["issued"] + 86400, now=stamp)
+
+
+def register(trust, packet, offline=False):
+    with verified_packet(trust, packet, offline) as (device, token, cert, stamp):
         claim=db.session.get(DeviceClaim,device)
         node=db.session.get(FleetNode,device)
         if node and (node.pending or node.seq!=token["seq"]):

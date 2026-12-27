@@ -35,3 +35,11 @@ test('another active camera cannot keep a stale task live',()=>{
   delete status.taskStatus
   assert.equal(taskDisplay(task,status,true,100).label,'推理中 · 5 帧')
 })
+
+test('reconnecting or stopping is not healthy even with previously fresh frames',()=>{
+  for(const [phase,pattern] of [['reconnecting',/重连/],['stopping',/停止/]]){
+    const status={frames:{t:99},taskStatus:{t:{phase,lastFrame:100}}}
+    assert.match(taskDisplay({ID:'t',Running:true},status,true,101).label,pattern)
+    assert.equal(taskDisplay({ID:'t',Running:true},status,false,101).label,'状态未知')
+  }
+})

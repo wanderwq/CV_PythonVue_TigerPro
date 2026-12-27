@@ -17,7 +17,7 @@ export function deviceUsage(apps,usage){
 
 export function taskDisplay(task,status,online,now){
   const detail=status.taskStatus?.[task.ID]
-  const waiting={scheduled:'等待运行时段',loading:'加载模型中',recovering:'自动重试中',waiting:'等待运行'}
+  const waiting={scheduled:'等待运行时段',loading:'加载模型中',recovering:'自动重试中',reconnecting:'画面中断，正在重连',stopping:'正在停止，等待释放资源',waiting:'等待运行'}
   const phase=detail?.phase
   const pending=Object.hasOwn(waiting,phase)
   const enabled=task.Running||pending||phase==='running'

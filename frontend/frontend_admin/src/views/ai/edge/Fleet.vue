@@ -1,7 +1,7 @@
 <template>
   <section class="fleet panel">
     <ApplicationShelf v-if="mode==='deploy'&&can('deliver')" :pid="pid" :apps="available" :disabled="!valid || busy"
-      :picked="pendingApp?key(pendingApp):''" :missing="missing" @select="begin"/>
+      :picked="pendingApp?key(pendingApp):''" :missing="missing" @select="begin" @refresh="emit('refresh')"/>
     <el-alert v-if="!can('deliver')&&mode==='deploy'" type="info" title="仅可查看已装应用，请联系项目负责人下发。" :closable="false"/>
     <div class="line">
       <div><h2>我的盒子 · {{ boxes.length }} 台</h2>
@@ -160,7 +160,11 @@
         <span>{{stamp(j.created)}} · 订单 {{j.id.slice(-8)}} · {{boxes.find(b=>b.ID===j.device)?.Name||j.device.slice(-6)}} · {{j.suite&&j.op==='reboot'?'重启测试平台':names[j.op]}} {{j.app}} {{j.version?'V'+j.version:''}} {{j.streams?j.streams+" 路":""}} · 批次 {{j.batch?.slice(0,6)}} · 操作人 #{{j.author}}</span>
         <b :class="{failed:j.state==='failed'}">{{ j.verify?'回执超时，待核实':j.state==='queued'&&j.due>now?'预约 '+stamp(j.due):stages[j.state] }} {{j.reason}}</b>
         <small v-if="j.legacy&&activeJob(j)">旧现场操作已隔离，不能再次投递。{{['sent','offline'].includes(j.state)?'请从原盒子重导本单回执并上传，无法核实时请联系平台管理员。':'请取消尚未交付的旧指令。'}}</small>
-        <small v-else-if="j.verify">请核对现场记录并恢复连接，保留原订单等待回执，暂不重复操作。</small>
+        <div v-else-if="activeJob(j)">
+          <p>{{reservationText(j)}}</p>
+          <small>{{orderHelp(j)}}</small>
+        </div>
+        <el-button v-if="j.state==='failed'&&j.op==='deploy'&&can('deliver')" link type="primary" @click="redo([j])">按原交付方式重新预检</el-button>
         <div v-if="(j.state==='queued'||(j.legacy&&j.state==='preparing'))&&allowed(j)">
           <el-button text v-if="j.op==='deploy'&&can('deliver')" @click="exception('reschedule',j)">改期</el-button>
           <el-button text type="danger" @click="exception('cancel',j)">取消订单</el-button>
@@ -184,6 +188,7 @@
     <el-dialog v-if="form" class="delivery-dialog" v-model="visible" :title="actionName(form.op)" width="min(610px,94vw)" top="4vh" :close-on-click-modal="false" @closed="form=null">
       <el-form label-position="top" :disabled="busy" @submit.prevent>
         <template v-if="form.op==='bind'">
+          <p>激活到项目 · {{projects.find(p=>p.id===pid)?.name}}</p>
           <el-radio-group v-model="claimMode" aria-label="激活方式" @change="resetClaim">
             <el-radio-button value="online">在线激活</el-radio-button>
             <el-radio-button value="file">离线激活</el-radio-button>
@@ -196,7 +201,13 @@
             <p>在盒端「应用与授权」下载申请文件，生成后 24 小时内上传。云端签发离线包后，由现场人员导入并带回回执。</p>
             <el-form-item label="离线申请文件">
               <input type="file" accept=".json,application/json" @change="importClaim" :disabled="busy">
-              <span v-if="form.application">已读取申请 · 注册码尾号 {{form.device.slice(-6)}}</span>
+              <span v-if="checkingClaim">正在核验设备签名…</span>
+              <div v-if="proof">
+                <b>已验签 · 设备尾号 {{proof.tail}}</b>
+                <p>申请时间 {{stamp(proof.issued)}} · 有效至 {{stamp(proof.expiry)}}</p>
+                <p v-if="claimExpired" class="failed">申请已过期，请在这台盒子重新导出。</p>
+                <p v-else>请与现场设备尾号核对，确认一致后再激活。</p>
+              </div>
             </el-form-item>
           </template>
           <p>确认后预留 1 台，收到有效回执后占用设备额度。应用和模型在下发时另行分配。</p>
@@ -232,12 +243,22 @@
           <section v-if="quote" ref="summary" class="quote">
             <h3>本次新增 {{quote.Delta.Streams}} 路应用、{{quote.Delta.Models}} 个模型</h3>
             <p>预计剩余应用 {{balance('Streams')}} 路，模型 {{balance('Models')}} 个。已包含在途预留。</p>
+            <p>交付方式 · {{form.offline?'离线包':scheduled?'在线预约 '+stamp(scheduled):'在线立即下发'}}</p>
+            <p>分配的是授权路数。运行负载仅供参考，增加授权不会增加硬件容量。实际能否启动由盒端检查。</p>
             <div v-for="row in quote.Rows" :key="row.Device" class="row">
-              <div><b>{{row.Name||row.Device.slice(0,8)}}</b>　{{row.Current||0}} → {{row.Streams||0}} 路　{{row.Version}}
+              <div><b>{{row.Name||'设备'}} · 尾号 {{row.Device.slice(-6)}}</b>　{{row.Current||0}} → {{row.Streams||0}} 路　{{row.Version}}
                 <p v-if="row.Reason" class="failed">{{row.Reason}}</p>
                 <template v-else>
                   <p>新增 {{(row.Added||[]).join('、')||'无'}} · 复用 {{(row.Covered||[]).join('、')||'无'}}</p>
                   <p>{{row.Online?'在线':'离线，显示上次上报'}} · {{row.CurrentVersion?'V'+row.CurrentVersion+' → ':''}}V{{selected.Version}} · 接入上限 {{row.Capacity}}</p>
+                  <p>完整模型组件约 {{formatMiB(row.Resources?.componentBytes)}}，实际下载量受缓存影响。</p>
+                  <template v-if="row.Resources?.fresh">
+                    <p>采集于 {{stamp(row.Resources.sampledAt)}} · 可用存储 {{row.Resources.availableMiB??'未知'}} MiB · 可用内存 {{row.Resources.memoryMiB??'未知'}} MiB</p>
+                    <p v-if="row.Resources.maxStreams">运行 {{row.Resources.activeStreams??'未知'}} 路 · 预热 {{row.Resources.warmingStreams??'未知'}} 路 · 运行上限 {{row.Resources.maxStreams}} 路</p>
+                    <p v-if="row.Resources.cycleMs!=null">最近单轮 {{row.Resources.cycleMs}} ms · 预算 {{row.Resources.budgetMs??'未知'}} ms<span v-if="row.Resources.branchMs!=null"> · 此应用实测 {{row.Resources.branchMs}} ms</span></p>
+                    <p v-if="!row.Resources.maxStreams">设备未上报完整运行负载，建议在现场核对。</p>
+                  </template>
+                  <p class="failed" v-for="note in resourceWarnings(row.Resources)" :key="note">{{note}}</p>
                   <p v-if="!row.Impact">现场依赖待核实，请在盒端确认。</p>
                   <p v-else-if="row.Impact.length">关联项 · {{row.Impact.map(impactLabel).join('、')}}</p>
                   <p v-if="row.CurrentVersion&&row.CurrentVersion!==selected.Version">升级可能中断关联服务。请先在现场停用，失败时保留原版，成功后核对参数再启动。</p>
@@ -268,7 +289,8 @@
         <p v-if="['unbind','uninstall'].includes(form.op)">成功回执后预计返还 {{form.op==='unbind'?counts.allocated:box.Apps[form.ID]?.Streams}} 路，模型按账户最后一次引用结算。{{status.impact?'':'影响范围待核实，请先在现场确认。'}}</p>
         <aside v-if="['unbind','uninstall'].includes(form.op)" class="handoff">
           <b>将移除 {{removing.map(a=>a.Name+' V'+a.Version).join('、')||'当前设备绑定'}}</b>
-          <p>按当前已安装的应用计算，预计返还 {{refund.released.length}} 个模型<span v-if="refund.released.length"> · {{refund.released.join('、')}}</span></p>
+          <p v-if="refund.unknown.length">模型引用尚未核实完整，返还总数待确认。<span v-if="refund.released.length">已确认可返还 {{refund.released.join('、')}}</span></p>
+          <p v-else>按当前已安装的应用计算，预计返还 {{refund.released.length}} 个模型<span v-if="refund.released.length"> · {{refund.released.join('、')}}</span></p>
           <p v-if="refund.shared.length">仍有其他应用引用，继续占用 · {{refund.shared.join('、')}}</p>
           <p v-if="refund.unknown.length" class="failed">待核对的引用 · {{refund.unknown.join('、')}}</p>
           <p>其他订单的安装和卸载可能改变引用，最终以收到回执时的用量为准。</p>
@@ -284,7 +306,7 @@
       </el-form>
       <template #footer>
         <el-button :disabled="busy" @click="visible=false">取消</el-button>
-        <el-button type="primary" :loading="busy" :disabled="form.op==='deploy'&&(scheduleInvalid||!selected||!targets.length||quote&&!quote.Rows.some(r=>r.Accepted))" @click="submit">{{form.op==='deploy'&&!quote?'核对额度':'确认'+actionName(form.op)}}</el-button>
+        <el-button type="primary" :loading="busy" :disabled="(form.op==='bind'&&claimMode==='file'&&(!proof||checkingClaim||claimExpired))||(form.op==='deploy'&&(scheduleInvalid||!selected||!targets.length||quote&&!quote.Rows.some(r=>r.Accepted)))" @click="submit()">{{form.op==='deploy'&&!quote?'核对额度':'确认'+actionName(form.op)}}</el-button>
       </template>
     </el-dialog>
   </section>
@@ -299,7 +321,8 @@ import {key,labels,makeRequest} from './catalog'
 import {useRoute} from 'vue-router'
 import {useUserStore} from '../../../store/user'
 import ApplicationShelf from './ApplicationShelf.vue'
-import {readDraft,writeDraft,matchRelease,resumeDelivery,scheduleBlocked,releaseEstimate,impactLabel,quoteChanges} from './delivery'
+import {readDraft,writeDraft,matchRelease,resumeDelivery,scheduleBlocked,
+  matchingOrders,remainingDraft,retryDraft,continueBinding,reservationText,orderHelp,resourceWarnings,releaseEstimate,impactLabel,quoteChanges} from './delivery'
 const route=useRoute(),store=useUserStore()
 const props=defineProps({customer:Number,valid:Boolean,state:Object,pid:Number,can:Function,mode:String,projects:Array})
 const emit=defineEmits(['refresh'])
@@ -366,16 +389,15 @@ const batches=computed(()=>{
  }
  return [...map.values()].filter(b=>b.total>1||b.failed.length).slice(0,8)
 })
-async function redo(rows){
+function redo(rows){
  const a=props.state.Apps.find(a=>a.ID===rows[0].appId&&a.Version===rows[0].version)
  const available=rows.filter(j=>boxes.value.some(b=>b.ID===j.device)&&!data.value.nodes[j.device]?.pending)
  if(!a||!available.length)return ElMessage.warning('原版本或设备已不可用，请刷新核实')
+ const restored=retryDraft(available)
+ if(!restored)return ElMessage.warning('交付方式或预约时间不同，请按单重新预检')
  chosen.value=available[0].device
- open('deploy')
- release.value=key(a)
- targets.value=available.map(j=>j.device)
- await nextTick()
- for(const j of available)allocation.value[j.device]=j.streams
+ saveDraft(restored)
+ begin(a)
 }
 const available=computed(()=>props.state.Apps.filter(a=>a.Contract))
 const choices=computed(()=>available.value.filter(a=>!form.value?.ID||(a.ID===form.value.ID&&a.Version>=box.value.Apps[a.ID].Version)))
@@ -466,10 +488,13 @@ async function loadHistory(){
  const res=await request.get(url+'/'+id+'/history')
  if(box.value?.ID===id&&node.value.online&&epoch===status.value.mediaConsent?.epoch)history.value=res.data
 }
-const claimMode=ref('online')
+const claimMode=ref('online'),proof=ref(null),checkingClaim=ref(false)
+const claimExpired=computed(()=>!!proof.value&&now.value>=proof.value.localExpiry)
 let fileRead=0
 function resetClaim(){
   fileRead++
+  proof.value=null
+  checkingClaim.value=false
   form.value.device=''
   delete form.value.application
   form.value.offline=claimMode.value==='file'
@@ -479,15 +504,25 @@ async function importClaim(event){
   if(!f)return
   resetClaim()
   const id=fileRead, input=event.target, target=form.value
+  checkingClaim.value=true
+  const same=()=>!closed&&target===form.value&&id===fileRead
   try{
     if(f.size>20000)throw Error()
     const claim=parseClaim(await f.text())
-    if(target===form.value && id===fileRead)Object.assign(target,claim)
-  }catch{
-    if(target===form.value && id===fileRead){
+    if(!same())return
+    const started=Date.now()/1000
+    const {data:verified}=await request.post(url+'/claim-preview',claim)
+    if(!same())return
+    Object.assign(target,claim)
+    proof.value={...verified,localExpiry:started+verified.expiry-verified.now}
+    now.value=Date.now()/1000
+  }catch(err){
+    if(same()){
       input.value=''
-      ElMessage.error('请选择盒端导出的离线申请文件')
+      if(!err.response)ElMessage.error('未能核实申请，请检查文件及网络后重试')
     }
+  }finally{
+    if(same())checkingClaim.value=false
   }
 }
 async function exception(op,j){
@@ -516,6 +551,7 @@ const usageDetail=r=>[
 ].filter(([,n])=>n>0).map(([k,n])=>k+' '+n+' 路').join(' · ').concat(r.queued?'　排队 '+r.queued+' 项（未占路）':'').trim() || '空闲'
 const slots=id=>status.value.usage?.[id]??Object.values(box.value.Tasks).filter(t=>t.Running&&t.Settings[id]).length
 const counts=computed(()=>deviceUsage(box.value?.Apps,slots))
+const formatMiB=n=>Number.isFinite(n)?Math.ceil(n/1048576*10)/10+' MiB':'大小未知'
 const stamp=v=>v?new Date(v*1000).toLocaleString('zh-CN'):'暂无'
 const filterApp=ref(''), filterTask=ref(''), dates=ref(null), sample=ref(null), reviewing=ref(false), draft=ref()
 const filtered=computed(()=>(history.value.length?history.value:status.value.events||[]).filter(e=>
@@ -537,7 +573,9 @@ async function load(){
   clearTimeout(timer)
   if(closed)return
   try {
-    const res=await request.get(url)
+    const d=draftSaved.value
+    const pending=[route.query.order,d?.binding,...(d?.requests||[])].filter(id=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id)).slice(0,66)
+    const res=await request.get(url,{params:pending.length?{requests:pending.join(',')}:{}})
     if(closed)return
     data.value=res.data
     now.value=Date.now()/1000
@@ -556,35 +594,62 @@ async function showOrder(id){
   await nextTick()
   document.getElementById('order-'+id)?.scrollIntoView({block:'center'})
 }
+// A delayed receipt and the refreshed box list can arrive in either order.
+const initialized=ref(false)
+const bound=computed(()=>{
+  const d=draftSaved.value
+  if(!initialized.value||!d?.binding||!props.valid||!props.can('deliver')||props.mode==='tasks')return null
+  if(route.query.order&&route.query.order!==d.binding)return null
+  if(route.query.app&&(route.query.app!==d.app||route.query.version!==String(d.version)))return null
+  return continueBinding(d,jobs.value,boxes.value,store.userInfo?.id)
+})
+watch([bound,visible,form,busy,pendingApp],async()=>{
+  if(closed||!bound.value||visible.value||form.value||busy.value||!pendingApp.value)return
+  const {draft,device}=bound.value
+  chosen.value=device
+  saveDraft(draft)
+  begin(pendingApp.value)
+  ElMessage.success('盒子已激活，占用 1 台设备。请核对应用与路数。')
+  await nextTick()
+  if(!closed&&visible.value&&form.value?.op==='deploy'&&targets.value.includes(device))await submit(true)
+},{flush:'post'})
 onMounted(async()=>{
   if(boxes.value.some(b=>b.ID===route.query.device))chosen.value=route.query.device
   await load()
   if(closed)return
+  initialized.value=true
   if(route.query.order){
     if(jobs.value.some(j=>j.id===route.query.order))resumed.value=[route.query.order]
     return showOrder(route.query.order)
   }
   if(props.mode!=='deploy'||!props.can('deliver'))return
-  const d=draftSaved.value
-  if(Array.isArray(d?.requests)){
-    const matched=jobs.value.filter(j=>d.requests.includes(j.id)&&j.op==='deploy'&&j.appId===d.app&&j.version===d.version)
-    if(matched.length){
-      resumed.value=matched.map(j=>j.id)
-      const remaining=d.targets.filter(id=>!matched.some(j=>j.device===id))
-      saveDraft(remaining.length?{...d,targets:remaining,requests:[]}:null)
-      return showOrder(resumed.value[0])
-    }
-  }
   const {app,version}=route.query
   const exact=matchRelease(available.value,app,version)
+  const d=draftSaved.value
+  const same=d&&(!(app||version)||(app===d.app&&String(d.version)===version))
+  if(same&&d.binding){
+    const bind=jobs.value.find(j=>j.id===d.binding&&j.op==='bind'&&String(j.author)===String(store.userInfo?.id))
+    if(bind&&bind.state==='done'){
+      if(!pendingApp.value)missing.value=true
+      return
+    }
+    if(bind&&activeJob(bind))return showOrder(bind.id)
+  }
+  if(same){
+    const matched=matchingOrders(d,jobs.value,store.userInfo?.id)
+    if(matched.length){
+      resumed.value=matched.map(j=>j.id)
+      saveDraft(remainingDraft(d,matched.map(j=>j.device)))
+      return showOrder(resumed.value[0])
+    }
+    if(d.requests?.length){
+      ElMessage.warning('未找到原下发请求，请先核对操作记录，确认未提交后再继续。')
+      return
+    }
+  }
   if((app||version)&&!exact){
     missing.value=true
     return
-  }
-  const inFlight=jobs.value.filter(j=>j.op==='deploy'&&j.appId===app&&String(j.version)===version&&activeJob(j))
-  if(inFlight.length){
-    resumed.value=inFlight.map(j=>j.id)
-    return showOrder(resumed.value[0])
   }
   if(exact&&props.valid)await begin(exact)
   else missing.value=!!draftSaved.value&&!pendingApp.value
@@ -595,6 +660,9 @@ function open(op,item={}){
   quote.value=null;changes.value=[];group.value='';onlineOnly.value=false
   allocation.value=Object.fromEntries(boxes.value.map(x=>[x.ID,x.Apps[item.ID]?.Streams||1]))
   claimMode.value='online'
+  proof.value=null
+  checkingClaim.value=false
+  fileRead++
   form.value={op,request:makeRequest(),device:op==='bind'?'':b?.ID,ID:item.ID||'',Name:item.Name||'',Group:b?.Group||'默认组',
     offline:false,seq:node.value.seq||0,localRevision:node.value.localRevision||0}
   if(op==='rollback')form.value.App={ID:item.ID,Version:b.Previous[item.ID].Version,Streams:item.Streams}
@@ -606,9 +674,11 @@ function open(op,item={}){
   scheduled.value=0
   visible.value=true
 }
-async function submit(){
+async function submit(reviewOnly=false){
   const f=form.value
   if(f.op==='bind'){
+    now.value=Date.now()/1000
+    if(claimMode.value==='file'&&(!proof.value||claimExpired.value))return ElMessage.warning('请重新导出有效的盒端申请')
     if(claimMode.value==='file'&&!f.application)return ElMessage.warning('请先选择离线申请文件')
     if(!/^PAIR-[0-9A-Fa-f]{32}$/.test(f.device))return ElMessage.warning('请复制盒端完整的 PAIR 注册码。套餐授权码请在“套餐与用量”激活')
     if(!f.Name||!f.Group)return ElMessage.warning('请填写设备名称与分组')
@@ -617,6 +687,7 @@ async function submit(){
   if(maintenance.value)f.due=due.value?Math.floor(due.value.getTime()/1000):0
   let list=[f]
   if(f.op==='deploy'){
+    if(!props.valid)return ElMessage.warning('请先续费套餐，再下发或增配')
     const a=selected.value
     if(!a||!targets.value.length)return ElMessage.warning('请选择版本和目标设备')
     if(targets.value.some(id=>data.value.nodes[id]?.pending||data.value.nodes[id]?.frozen))return ElMessage.warning('所选设备有待确认订单或已冻结，请先核对状态')
@@ -625,11 +696,11 @@ async function submit(){
     const before=quote.value
     busy.value=true
     try{
-      const r=await request.post(url+'/quote',{app:a.ID,version:a.Version,targets:targets.value.map(device=>({device,streams:allocation.value[device]}))},{timeout:60000})
+      const r=await request.post(url+'/quote',{app:a.ID,version:a.Version,offline:f.offline,due:scheduled.value,targets:targets.value.map(device=>({device,streams:allocation.value[device]}))},{timeout:60000})
       if(closed||form.value!==f||!visible.value||revision!==inputRevision||!checkSchedule())return
       quote.value=r.data
       changes.value=before?quoteChanges(before,r.data):[]
-      if(!before||changes.value.length){
+      if(reviewOnly||!before||changes.value.length){
         await nextTick()
         summary.value?.scrollIntoView({block:'nearest'})
         return
@@ -650,12 +721,22 @@ async function submit(){
     saveDraft({...draftSaved.value,requests:list.map(b=>b.request)})
   }
   if(['uninstall','unbind'].includes(f.op))f.quoteRevision=props.state.Revision
-  const rejected=[]
+  const bindingDraft=f.op==='bind'&&props.mode==='deploy'&&draftSaved.value&&props.can('deliver')?draftSaved.value:null
+  if(bindingDraft)saveDraft({...bindingDraft,binding:f.request})
+  const acceptedDevices=[]
   let sent=0
   busy.value=true
   try{
     for(const body of list){
-      try{await request.post(url,body,{timeout:90000});sent++}
+      if(f.op==='deploy'&&scheduleBlocked(body.due,body.offline,Date.now()/1000)){
+        ElMessage.warning(scheduleWarning)
+        break
+      }
+      try{
+        await request.post(url,body,{timeout:90000})
+        acceptedDevices.push(body.device)
+        sent++
+      }
       catch(err){
         if(f.op==='deploy'){
           quote.value=null
@@ -665,20 +746,27 @@ async function submit(){
             return
           }
           if(list.length===1){f.request=makeRequest();remember();return}
-        }else return
-        rejected.push(body.device)
+        }else{
+          if(bindingDraft&&err.response?.status<500)saveDraft(bindingDraft)
+          return
+        }
       }
     }
-    if(sent===list.length)ElMessage.success('已提交，请查看盒端执行结果')
-    else {
-      ElMessage.warning('已提交 '+sent+' / '+list.length+' 台，请复核未提交的设备')
-      targets.value=rejected
-      f.request=makeRequest()
-      quote.value=null
-      return
+    if(f.op==='deploy'){
+      const remaining=remainingDraft(draftSaved.value,acceptedDevices)
+      resumed.value=list.filter(b=>acceptedDevices.includes(b.device)).map(b=>b.request)
+      if(remaining){
+        ElMessage.warning('已提交 '+sent+' 台，另有 '+remaining.targets.length+' 台未提交，已保留在草稿中。')
+        saveDraft(remaining)
+        targets.value=remaining.targets
+        f.request=makeRequest()
+        quote.value=null
+        return
+      }
+      discard()
     }
     visible.value=false
-    if(f.op==='deploy'){resumed.value=list.map(b=>b.request);discard()}
+    ElMessage.success('已提交，请查看盒端执行结果')
   }finally{
     busy.value=false
     await load()

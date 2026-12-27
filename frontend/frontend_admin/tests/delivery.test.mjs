@@ -103,3 +103,60 @@ test('only persist deployment fields, never claims or codes, and reject a damage
   assert.ok(scheduleBlocked(restored.due,restored.offline,123))
   writeDraft(user,5,4,null)
 })
+
+import {matchingOrders,remainingDraft,continueBinding,retryDraft,resourceWarnings,reservationText,orderHelp} from '../src/views/ai/edge/delivery.js'
+
+test('activation resumes only the original signed-in operator and the confirmed device',()=>{
+  const binding='a'.repeat(32)
+  const draft={...saved,binding,offline:true,due:0}
+  const device={...soleBox,ID:'new'}
+  const ack={id:binding,device:'new',state:'done',op:'bind',author:9}
+  for(const delta of [{state:'offline'},{state:'sent'},{state:'failed'},{op:'deploy'},{author:8},{device:'elsewhere'},{id:'unrelated'}])
+    assert.equal(continueBinding(draft,[{...ack,...delta}],[device],9),null)
+  assert.equal(continueBinding(draft,[ack],[],9),null)
+  assert.deepEqual(continueBinding(draft,[ack],[device],9),{
+    device:'new',draft:{...saved,offline:true,due:0,targets:['box','new'],allocation:{box:3,new:1}}
+  })
+  assert.equal(continueBinding(saved,[ack],[device],9),null)
+})
+test('a saved order ID, operator and selected devices must all match before resuming',()=>{
+  const original={id:'order',appId:saved.app,version:1,device:'box',author:9,op:'deploy',state:'queued'}
+  const unrelated=[{author:91},{version:2},{device:'another'},{appId:'different'},{op:'uninstall'}].map(e=>({...original,...e}))
+  assert.deepEqual(matchingOrders(saved,[...unrelated,original],9),[original])
+  const submitted={...saved,requests:['order']}
+  assert.deepEqual(matchingOrders(submitted,[...unrelated,{...original,id:'different'}],9),[])
+  const done={...original,state:'done'}
+  assert.deepEqual(matchingOrders(saved,[done],9),[])
+  assert.deepEqual(matchingOrders(submitted,[done],9),[done])
+})
+test('partial batch preserves unquoted and rejected devices with the original times and allocations',()=>{
+  const draft={...saved,targets:['one','two','three'],allocation:{one:1,two:2,three:3},requests:['id'],due:123,offline:false}
+  assert.deepEqual(remainingDraft(draft,['one']),{
+    ...draft,targets:['two','three'],allocation:{two:2,three:3},requests:[]
+  })
+  assert.equal(remainingDraft(draft,draft.targets),null)
+  const row={appId:saved.app,version:1,device:'box',streams:3,state:'failed',offline:true,due:0}
+  assert.deepEqual(retryDraft([row]),{...saved,offline:true,due:0})
+  const late={...row,offline:false,due:120}
+  assert.deepEqual(retryDraft([late]),{...saved,offline:false,due:120})
+  assert.equal(scheduleBlocked(retryDraft([late]).due,false,150),true)
+  assert.equal(retryDraft([row,late]),null)
+})
+test('review flags resource pressure separately from a change in authorization',()=>{
+  const r={fresh:true,componentBytes:2097152,availableMiB:1,memoryMiB:0,activeStreams:2,warmingStreams:1,maxStreams:3,cycleMs:180,budgetMs:160}
+  assert.equal(resourceWarnings(r).length,4)
+  assert.match(resourceWarnings({fresh:false})[0],/缺少/)
+  const old={Delta:{Streams:1,Models:0},Held:{Streams:1,Models:1},Limits:{Streams:2,Models:-1},Rows:[{Device:'d',Resources:r}]}
+  const next=(overrides)=>({...old,Rows:[{Device:'d',Resources:{...r,...overrides}}]})
+  assert.deepEqual(quoteChanges(old,next({sampledAt:123,cycleMs:185})),[])
+  assert.match(quoteChanges(old,next({cycleMs:110}))[0],/资源/)
+})
+test('orders show current reservation rather than total streams or an unknown zero',()=>{
+  const j={op:'deploy',state:'offline',streams:7}
+  assert.match(reservationText(j),/待核对/)
+  assert.match(reservationText({...j,reservation:{devices:0,streams:2,models:['M']}}),/2 路.*M/)
+  assert.match(orderHelp(j),/回执/)
+  assert.match(orderHelp({...j,verify:true}),/勿重复/)
+  assert.match(reservationText({op:'bind',reservation:{devices:1}}),/1 台/)
+  assert.match(reservationText({op:'unbind',reservation:{devices:0}}),/仍占用/)
+})
