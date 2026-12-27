@@ -529,6 +529,10 @@ def create_pipeline():
         remark=(data.get("remark") or "v1")[:255],
     )
     db.session.add(ver)
+    if data.get("copyFrom") and original.current_version:
+        from services.publications import inherit_fields
+        inherit_fields(original.versions.filter_by(version=original.current_version).first(),
+                       ver, original, data.get("sourceVersion"))
     db.session.commit()
     return jsonify(code=0, message="已创建", data=pl.to_dict(with_dag=True))
 
@@ -590,6 +594,10 @@ def update_pipeline(pid):
             remark=(data.get("remark") or f"v{new_ver}")[:255],
         )
         db.session.add(ver)
+        if pl.current_version and project_id:
+            from services.publications import inherit_fields
+            inherit_fields(pl.versions.filter_by(version=pl.current_version).first(),
+                           ver, pl, data.get("sourceVersion"))
         pl.current_version = new_ver
 
     pl.update_time = datetime.utcnow()

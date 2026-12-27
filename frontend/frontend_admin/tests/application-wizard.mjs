@@ -1,6 +1,7 @@
 // Serve the built UI entirely from disk. The browser cannot contact any real service.
 import assert from 'node:assert/strict'
 import path from 'node:path'
+import {presetFields} from '../src/views/ai/pipeline/authoring.js'
 const {chromium}=await import(process.env.PLAYWRIGHT_PATH||'playwright')
 const dist=path.resolve(process.env.ADMIN_DIST||'dist')
 const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH})
@@ -32,6 +33,7 @@ await page.route('**/*',async route=>{
       '/api/auth/routers':[],
       '/api/ai/projects':[project],'/api/ai/projects/7':{project,assets:[]},
       '/api/ai/projects/publication-projects':[project],
+      '/api/ai/projects/7/builds/quality/9':{images:30,boxes:30,errors:0,total:0,files:[]},
       '/api/ai/projects/7/builds':{datasets:[data],runs:[run],weights:[],onnx:[]},
       '/api/ai/projects/accounts/8/0':{Limits:{Hours:10},Hours:1},
       '/api/ai/pipeline/12':{dag,name:'聚集提醒',currentVersion:1,versionId:19,chip:'BM1684X'},
@@ -45,10 +47,21 @@ await page.route('**/*',async route=>{
     if(key===publication+'/indicator'){
       const submitted=req.postDataJSON()
       assert.equal(submitted.model,4)
-      versions.unshift({id:19,name:submitted.name,active:true,app:12,version:1,fields})
+      assert.equal(submitted.preset,'crowd')
+      versions.unshift({id:19,name:submitted.name,active:true,app:12,version:1,generation:1,fields:presetFields(fields,submitted.preset)})
       result=19
     }
+    if(key.endsWith('/draft')){
+      const payload=req.postDataJSON()
+      assert.equal(payload.generation,versions[0].generation)
+      versions[0].fields=payload.fields
+      result={generation:++versions[0].generation}
+    }
+    if(key==='/api/ai/pipeline/preview'){
+      result={width:100,height:100,boxes:[0,1,2].map(id=>({classId:id,bbox:[10,10,20,20],confidence:.91}))}
+    }
     if(key==='/api/ai/pipeline/12'&&req.method()==='PUT'){
+      assert.equal(req.postDataJSON().sourceVersion,19)
       advancedDag=req.postDataJSON().dag
       versions.unshift({...versions[0],id:20,version:2})
       result={versionId:20}
@@ -88,6 +101,15 @@ try{
   await page.getByText('预检通过',{exact:true}).waitFor()
   assert.equal(checked.Advanced.Mode.Default,3)
   assert.equal(checked.Advanced.MinObjects.Default,3)
+  await page.locator('.rules summary').click()
+  await page.locator('.rules input[type=file]').setInputFiles([1,2].map(i=>({name:i+'.png',mimeType:'image/png',buffer:Buffer.from('mock')})))
+  await page.getByText(/已检测 2 帧，1 帧触发告警/).waitFor()
+  const confidence=page.locator('table input[aria-label*="置信度"]').first()
+  await confidence.fill('61')
+  await confidence.blur()
+  await page.getByText('参数已自动保存到项目').waitFor()
+  assert.equal(versions[0].fields.Confidence.Default,61)
+  await page.evaluate(()=>sessionStorage.clear())
   await page.reload()
   await page.getByText('预检通过',{exact:true}).waitFor()
   assert.equal(checked.Advanced.Mode.Default,3)
@@ -97,6 +119,7 @@ try{
   await page.getByText('预检通过',{exact:true}).waitFor()
   assert.equal(checked.Advanced.Mode.Default,3)
   assert.equal(advancedDag.custom,'retain')
+  assert.equal(checked.Confidence.Default,61)
   assert.equal(advancedDag.nodes[1].custom,'intact')
   assert.equal(new URL(page.url()).searchParams.get('version'),'20')
   await page.setViewportSize({width:390,height:780})

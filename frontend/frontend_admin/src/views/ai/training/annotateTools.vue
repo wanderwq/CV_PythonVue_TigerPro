@@ -146,7 +146,7 @@
 import { useRoute } from 'vue-router'
 import { allPages } from './flow.js'
 const projectId = useRoute().query.project
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
 import { trainingApi } from '../../../api/ai'
@@ -334,7 +334,13 @@ onMounted(async () => {
   }
 })
 
-defineExpose({ setDatasetId, dirty: computed(() => webRef.value?.dirty || busy.value) })
+async function repair(id,stem){
+  activeTool.value='web'
+  datasetId.value=id
+  await nextTick()
+  await webRef.value?.repair(id,stem)
+}
+defineExpose({ setDatasetId, repair, dirty: computed(() => webRef.value?.dirty || busy.value) })
 </script>
 
 <style scoped>

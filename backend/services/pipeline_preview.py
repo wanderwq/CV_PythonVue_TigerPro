@@ -199,6 +199,7 @@ class Preview:
             "mime": "image/png" if jpg.startswith(b"\x89PNG") else "image/jpeg",
             "nodes": graph.metrics,
             "boxes": packet.boxes,
+            "width": int(img.shape[1]), "height": int(img.shape[0]),
             "report": packet.report,
             "ready": packet.ready,
             "frame": self.session.frame_seq,

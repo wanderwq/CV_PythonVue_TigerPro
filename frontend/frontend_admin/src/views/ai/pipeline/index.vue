@@ -610,7 +610,7 @@ import TemplateTest from './TemplateTest.vue'
 import PipelineNode from './PipelineNode.vue'
 import PipelineEdge from './PipelineEdge.vue'
 import { defaultHandlesForMeta, applyAutoRouteHandles } from './handleGeometry'
-import { advancedReason, draftKey, readDraft, writeDraft } from './authoring.js'
+import { advancedReason } from './authoring.js'
 import { applyNodeConfig } from './pipelineGraphState'
 
 let graphSource = {}
@@ -651,11 +651,11 @@ function goDeploy() {
   if (route.query.from === 'apps' && editId.value) return toManagement(true)
   router.push({ path: '/ai/projects', query: { project: projectId.value, tab: 3 } })
 }
-const copyFrom = ref()
+const copyFrom = ref(), copyRevision = ref()
 const targetChip = ref()
 const imageSource = computed(() => nodes.value.some(n => n.data.nodeType === 'source.image'))
 function newApp() {
-  if (editId.value) copyFrom.value = editId.value
+  if (editId.value) {copyFrom.value = editId.value;copyRevision.value = oldId.value}
   editId.value = null
   history.value = []
   oldId.value = null
@@ -832,17 +832,20 @@ function toPublication(){
 async function backToWizard(){
   const reason = advancedReason(graphToDag())
   if (reason) {
-    const original = history.value.find(v=>!advancedReason(v.dag))
-    if (!original) {
-      ElMessage.warning(reason+'，请保留高级编排，并从发布预检查看适配情况。')
-      return
-    }
-    const ok=await ElMessageBox.confirm(reason+'，无法用模板完整表示。'+
-      (dirty.value?'将先保存当前高级编排为新版本，再':'将')+'复制兼容的 V'+original.version+' 为独立应用，原应用与历史版本均保留。',
-      '保留自定义编排',{confirmButtonText:'保留并复制兼容版本',cancelButtonText:'留在高级编排'}).catch(()=>false)
-    if(!ok || busy.value || dirty.value && !(await onSave()))return
-    const name=(form.name.slice(0,112)+' · 模板副本')
-    const {data}=await pipelineApi.create({name,copyFrom:editId.value,dag:{...original.dag,name,id:'draft'}})
+    const compatible = history.value.find(v=>!advancedReason(v.dag))
+    const choice=await ElMessageBox.confirm(reason+'，当前模板无法完整展示。'+
+      (dirty.value?'将先保存当前高级编排为新版本。':'')+
+      '复制完整编排将保留所有节点、连线和现场参数。向导只编辑参数，不改动节点。'+
+      (compatible?'也可以复制兼容模板的 V'+compatible.version+'。':'')+'原应用与历史版本均保留。',
+      '保留自定义编排',{confirmButtonText:'复制完整编排',cancelButtonText:compatible?'复制兼容的 V'+compatible.version:'留在高级编排',
+        distinguishCancelAndClose:true,closeOnClickModal:false}).catch(action=>action)
+    if((choice!=='confirm'&&!(choice==='cancel'&&compatible))||busy.value)return
+    if(dirty.value&&!(await onSave()))return
+    const original=choice==='confirm'?history.value.find(v=>v.id===oldId.value):compatible
+    if(!original)return ElMessage.warning('来源版本已变化，请刷新后重试')
+    const name=form.name.slice(0,112)+(choice==='confirm'?' · 编排副本':' · 模板副本')
+    const {data}=await pipelineApi.create({name,copyFrom:editId.value,sourceVersion:original.id,
+      dag:{...original.dag,name,id:'draft'}})
     return router.push({name:'publications',query:{project:projectId.value,version:data.versionId}})
   }
   if (dirty.value && !(await onSave())) return
@@ -1515,23 +1518,17 @@ async function onSave() {
     await pipelineApi.validate({ dag, phase: graphPhase.value })
     let savedVersion
     if (editId.value) {
-      const res=await pipelineApi.update(editId.value, { name: form.name, dag, phase: graphPhase.value })
+      const res=await pipelineApi.update(editId.value, { name: form.name, sourceVersion:previous, dag, phase: graphPhase.value })
       savedVersion=res.data.versionId
       ElMessage.success('已保存新版本')
     } else {
-      const res = await pipelineApi.create({ name: form.name, copyFrom: copyFrom.value, dag, phase: graphPhase.value })
+      const res = await pipelineApi.create({ name: form.name, copyFrom: copyFrom.value, sourceVersion:copyRevision.value, dag, phase: graphPhase.value })
       editId.value = res.data.id
       savedVersion=res.data.versionId
       ElMessage.success('已创建')
     }
     history.value = (await request.get('/ai/pipeline/' + editId.value + '/versions')).data
     oldId.value = savedVersion
-    if(previous && savedVersion && projectId.value && targetChip.value==='BM1684X'){
-      const key=id=>draftKey(useUserStore(),projectId.value,id)
-      const draft=readDraft(key(previous)) || (route.query.from==='wizard' && readDraft(key('advanced-'+previous)))
-      if(draft?.fields&&!writeDraft(key(savedVersion),{fields:draft.fields,fromVersion:previous}))
-        ElMessage.warning('新版本已保存，现场参数未能沿用，请在发布预检页重新核对。')
-    }
     baseline.value = dagJson.value
     await loadList()
     return !!oldId.value

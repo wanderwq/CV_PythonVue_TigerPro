@@ -93,16 +93,34 @@ def root(a):
     return storage() / a.folder
 
 
+def public_model(a):
+    """Resolve a *granted* catalog release. Workers cannot see platform assets via ORM."""
+    from flask import has_request_context
+    from models.ai_model import AiModel
+    from werkzeug.exceptions import Forbidden
+    public_id = a.info.get("publicId")
+    if not public_id or a.project != 0 or a.source != public_id:
+        raise Forbidden("公共模型版本无效")
+    if has_request_context():
+        model = AiModel.query.filter(AiModel.in_catalog, AiModel.id == public_id).first()
+    else:
+        # Never widen worker_scope. Select only the one active, platform-owned
+        # catalog entry, after the caller's project grant check.
+        col = AiModel.__table__.c
+        model = db.session.execute(db.select(col.public_base, col.file_path, col.status, col.model_key, col.task)
+            .where(col.id == public_id, col.work_org.is_(None), col.public_base.is_(True),
+                   col.status == "0")).first()
+    if not model or model.model_key != a.info.get("modelKey"):
+        raise Forbidden("公共模型已变更或不可用")
+    return model
+
+
 def verify(a):
     folder = root(a)
     if a.kind == "model":
         if a.info.get("publicId"):
-            from models.ai_model import AiModel
             from services.resource_hub import public_path
-            m = db.session.get(AiModel, a.info["publicId"])
-            if not m:
-                raise Forbidden("公共模型不可用")
-            path = public_path(m)
+            path = public_path(public_model(a))
         else:
             path = folder / a.info["filename"]
         if not path.is_file() or sha(path) != a.digest:

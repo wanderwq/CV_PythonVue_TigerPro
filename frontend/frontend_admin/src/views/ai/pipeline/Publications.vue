@@ -3,7 +3,7 @@
     <header>
       <div><h2>制作与发布应用</h2><p>选模板和模型 → 设置现场参数 → 测试效果 → 审核发布。发布不扣应用和模型授权。</p></div>
       <div class="actions">
-        <el-select v-model="pid" aria-label="客户项目" placeholder="选择客户项目" style="width:220px" @change="changeProject">
+        <el-select :model-value="pid" aria-label="客户项目" placeholder="选择客户项目" style="width:220px" @change="changeProject">
           <el-option v-for="p in projects" :key="p.id" :value="p.id" :label="p.name"/>
         </el-select>
         <el-button v-if="canDeliver" @click="go('edgeDeploy',{customer:project.org})">使用现成应用</el-button>
@@ -68,13 +68,19 @@
         </section>
         <section v-if="fields">
           <header><h3>现场参数</h3>
-            <small v-if="!locked">{{saveStatus}}</small>
+            <small v-if="!locked">{{saveStatus}}
+              <el-button v-if="saveStatus.includes('失败')" link type="primary" @click="flushFields">重试</el-button>
+              <el-button v-if="issue||saveStatus.includes('刷新')||saveStatus.includes('失败')" link type="primary" @click="discardLocal">放弃本地更改并刷新</el-button>
+            </small>
           </header>
           <p v-if="current.review">提交人 #{{current.review.actor}} · {{pending?'待其他管理员审核':current.review.state==='approved'?'审核通过':current.review.state==='rejected'?'已退回':'已撤回'}} {{current.review.note}}</p>
           <p>可调项由每个任务单独保存。关闭开关后，盒子只能使用云端默认值。</p>
           <p>提高置信度可减少误报，也可能漏检。告警间隔限制同一任务重复提醒的频率。自定义区域请保留常规默认值，并允许现场绘制多边形。</p>
           <details :open="!!fields.Advanced"><summary>更多规则</summary>
-          <p>规则模式 1 常规检测 · 2 越过水平线 · 3 聚集 · 4 目标计数。持续时间与连续帧作用于告警节点。</p>
+          <p>勾选需要启用的规则。连续帧与持续时间同时满足才会告警，命中中断或采样间隔超过 2 秒时重新累计。</p>
+          <details class="rule-help"><summary>查看规则含义和调整建议</summary>
+            <p v-for="(hint,k) in tips" :key="k"><b>{{extra[k][0]}}</b>　{{hint}}</p>
+          </details>
           <el-checkbox v-for="(v,k) in extra" :key="k" :disabled="locked" :model-value="!!fields.Advanced?.[k]" @change="toggleRule(k,$event)">{{v[0]}}</el-checkbox>
           </details>
           <div class="scroll">
@@ -103,6 +109,7 @@
           <template v-if="manifest && user.hasPerm('ai:pipeline:edit')">
             <div v-for="m of manifest.dependencies" :key="m.id">
               <b>检查模型效果 · {{m.labels.join(' / ')}}</b>
+              <RuleCheck v-if="!issue" :key="current.id+'-'+m.id" :project="pid" :model="m.id" :fields="fields"/>
               <SampleCheck v-if="!issue" :project="pid" :model="m.id" :confidence="fields.Confidence.Default"/>
             </div>
           </template>
@@ -167,10 +174,11 @@
 <script setup>
 import {preferredProject, rememberProject} from '../projects/history.js'
 import {draftKey,readDraft,writeDraft,requestedItem,presets,presetFields} from './authoring.js'
+import RuleCheck from './RuleCheck.vue'
 import SampleCheck from './SampleCheck.vue'
 import {ref,computed,onMounted,watch} from 'vue'
 import {canPublish} from './publicationAccess.js'
-import {useRoute,useRouter} from 'vue-router'
+import {useRoute,useRouter,onBeforeRouteLeave} from 'vue-router'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import request from '../../../api/request'
 import {useUserStore} from '../../../store/user'
@@ -181,7 +189,16 @@ const createDialog=ref(false),name=ref('目标检测'),model=ref(),fields=ref(),
 const titles={'source.rtsp':'摄像头输入','detect.yolo':'目标检测','logic.alert':'告警判断','logic.classes':'类别过滤','track.bytetrack':'目标跟踪','sink.db':'事件记录','sink.overlay':'画面叠加'}
 const numeric={Confidence:'置信度（%）',Interval:'告警间隔（秒）'}
 const regions={full:'全画面',left:'左半区',right:'右半区',top:'上半区',bottom:'下半区',polygon:'自定义多边形'}
-const extra={MinFrames:['连续帧',1,300,1],Duration:['持续秒数',0,3600,0],MinObjects:['最少目标',1,300,1],TrackAge:['轨迹保留帧',1,300,15],LineY:['水平线高度 %',0,100,50],MinArea:['最小面积 %',0,100,0],Mode:['规则模式',1,4,1]}
+const extra={MinFrames:['连续帧（帧）',1,300,1],Duration:['持续时间（秒）',0,3600,0],MinObjects:['最少目标（个）',1,300,1],TrackAge:['轨迹保留（帧）',1,300,15],LineY:['水平线高度（%）',0,100,50],MinArea:['最小面积（%）',0,100,0],Mode:['规则模式',1,4,1]}
+const tips={
+  Mode:'1 常规检测，2 越过水平线，3 聚集，4 目标计数。按业务选一种。若现场只需调整阈值，请关闭模式的现场可调开关。',
+  MinFrames:'需要连续命中的帧数。偶发误报可调高。越线通常只在跨线瞬间命中，建议保留 1 帧。',
+  Duration:'从首帧命中起计时。短暂经过不需提醒时可调高。瞬时越线建议保留 0 秒。',
+  MinObjects:'同一帧至少需要几个符合条件的目标。聚集模式最低 2 个，人数误报多时可提高。',
+  TrackAge:'同类目标短时消失后仍保留轨迹的帧数。遮挡多可提高，不同目标被误认成同一个时调低。',
+  LineY:'越线模式下，从画面顶部向下计算水平线的位置。50% 为画面中央，目标中心跨线时触发。请按出入口高度调整。',
+  MinArea:'目标框占整幅画面的面积下限。远处小目标造成误报时可提高，小目标漏检时降低。'
+}
 function toggleRule(k,on){
   const f=fields.value
   if(!on){delete f.Advanced[k];if(!Object.keys(f.Advanced).length)delete f.Advanced;return}
@@ -237,12 +254,38 @@ const diagram=computed(()=>{
   return {width:rows.length*166-20,height,nodes:[...positions.values()],lines}
 })
 const key=id=>draftKey(user,pid.value,id)
-const fieldStamp=r=>JSON.stringify([r.fields,r.review?.state,r.review?.digest])
+const fieldStamp=r=>JSON.stringify([r.generation,r.fields,r.review?.state,r.review?.digest])
+let saveTimer, saving
+async function flushFields(){
+  clearTimeout(saveTimer)
+  while(saving){if(!await saving)return false}
+  if(locked.value||!current.value||!fields.value)return true
+  const row=current.value, value=JSON.stringify(fields.value)
+  if(value===JSON.stringify(row.fields))return true
+  if(issue.value){ElMessage.warning(issue.value);return false}
+  const payload=JSON.parse(value)
+  saveStatus.value='正在保存参数…'
+  saving=request.put(path()+'/'+row.id+'/draft',{generation:row.generation??0,fields:payload}).then(({data})=>{
+    row.generation=data.generation
+    row.fields=payload
+    const changed=JSON.stringify(fields.value)!==value
+    writeDraft(key(row.id),changed?{stamp:fieldStamp(row),fields:fields.value}:null)
+    saveStatus.value=changed?'参数有更改':'参数已自动保存到项目'
+    return true
+  }).catch(e=>{
+    saveStatus.value=e.response?.status===409?'其他窗口已修改或已送审，请核对后刷新':'草稿保存失败，请检查网络后重试'
+    return false
+  }).finally(()=>{saving=null})
+  return await saving && (value===JSON.stringify(fields.value) || flushFields())
+}
+onBeforeRouteLeave(flushFields)
 watch(fields, f=>{
   if(locked.value||!f||!current.value)return
   const changed=JSON.stringify(current.value.fields)!==JSON.stringify(f)
   const saved=writeDraft(key(vid.value),changed?{stamp:fieldStamp(current.value),fields:f}:null)
-  saveStatus.value=!changed?'':saved?'参数草稿已保存在此标签页':'浏览器未能保存草稿，请勿关闭页面'
+  clearTimeout(saveTimer)
+  saveStatus.value=!changed?'':saved?'本地草稿待同步':'浏览器未能保存草稿，请勿关闭页面'
+  if(changed&&!issue.value)saveTimer=setTimeout(flushFields,600)
 },{deep:true,flush:'sync'})
 watch([preset,name,model],()=>{
   if(createDialog.value&&canEdit.value)writeDraft(key('new'),{preset:preset.value,name:name.value,model:model.value})
@@ -264,7 +307,7 @@ function openWizard(requested){
 }
 let checkSeq=0,loadSeq=0
 async function check(){
-  if(!vid.value||issue.value)return
+  if(!vid.value||issue.value||!await flushFields())return
   const value=JSON.stringify(fields.value),id=vid.value,seq=++checkSeq
   checking.value=true;report.value=null
   try{
@@ -272,7 +315,14 @@ async function check(){
     if(seq===checkSeq&&id===vid.value){snapshot.value=value;report.value=data}
   }finally{if(seq===checkSeq)checking.value=false}
 }
-async function pick(r){
+async function discardLocal(){
+  if(!await ElMessageBox.confirm('保留云端最新参数，放弃此标签页尚未同步的调整？','刷新应用版本').catch(()=>false))return
+  fields.value=JSON.parse(JSON.stringify(current.value.fields))
+  writeDraft(key(vid.value),null)
+  await load(vid.value)
+}
+async function pick(r,loaded=false){
+  if(!loaded&&!await flushFields())return
   checkSeq++;checking.value=false;saveStatus.value='';notice.value=''
   vid.value=r?.id
   const saved=r&&!locked.value?readDraft(key(r.id)):null
@@ -280,7 +330,7 @@ async function pick(r){
   const origin=r&&saved?.fromVersion&&versions.value.find(other=>other.id===saved.fromVersion&&other.app===r.app)
   const valid=f?.Confidence&&f.Interval&&Array.isArray(f.Region?.Options)&&
     Object.keys(f.Advanced||{}).every(k=>Object.hasOwn(extra,k))&&
-    (saved.stamp===fieldStamp(r)||(origin&&!r.review))
+    (saved.stamp===fieldStamp(r)||(origin&&!r.review&&!r.generation))
   fields.value=r?JSON.parse(JSON.stringify(valid?f:r.fields)):null
   report.value=null
   if(r){
@@ -289,7 +339,7 @@ async function pick(r){
   }
 }
 async function load(id){
-  if(!pid.value)return
+  if(!pid.value||!await flushFields())return
   loading.value=true
   const seq=++loadSeq
   try{
@@ -299,11 +349,13 @@ async function load(id){
     direct.value=data.direct
     models.value=data.models
     const row=id!=null?requestedItem(versions.value,id):versions.value[0]
-    await pick(row)
+    await pick(row,true)
     if(id!=null&&!row) notice.value='目标应用版本不属于此项目或已失效。请重新选择。'
   }finally{if(seq===loadSeq)loading.value=false}
 }
-function changeProject(){
+async function changeProject(next){
+  if(!await flushFields())return
+  pid.value=next
   versions.value=[];models.value=[];report.value=null;fields.value=null
   filter.value='';category.value='all'
   rememberProject(user,pid.value,0)
@@ -311,22 +363,21 @@ function changeProject(){
   router.replace({query:{project:pid.value}})
   return load().then(()=>{if(creating&&canEdit.value)openWizard()})
 }
-function advanced(){
-  if(!current.value)return
-  if(canEdit.value&&fields.value&&writeDraft(key('advanced-'+vid.value),{fields:fields.value})===false)
-    return ElMessage.warning('无法保存现场参数快照，请检查浏览器存储。')
+async function advanced(){
+  if(!current.value||!await flushFields())return
   return go('aiPipeline',{app:current.value.app,version:vid.value,from:'wizard'})
 }
 async function create(openAdvanced){
   if(!requestedItem(models.value,model.value)||!canEdit.value||loading.value)return
+  if(!await flushFields())return
   loading.value=true
   try{
-    const {data}=await request.post(path()+'/indicator',{name:name.value,model:model.value})
+    const {data}=await request.post(path()+'/indicator',{name:name.value,model:model.value,preset:preset.value})
     createDialog.value=false;category.value='all';filter.value=''
     writeDraft(key('new'),null)
     await load(data)
     if(data!==vid.value)return
-    if(preset.value!=='detect'){
+    if(!current.value?.generation&&preset.value!=='detect'){
       fields.value=presetFields(fields.value,preset.value)
       await check()
     }
@@ -338,8 +389,8 @@ async function decide(action){
   const id=vid.value
   const body={action,digest:current.value.review?.digest}
   if(action==='submit'){
-    if(!ready.value)return
-    Object.assign(body,{fields:fields.value,digest:report.value.digest})
+    if(!await flushFields()||!ready.value||vid.value!==id)return
+    Object.assign(body,{fields:fields.value,digest:report.value.digest,generation:current.value.generation})
   }else{
     body.note=(await ElMessageBox.prompt('请填写原因',action==='reject'?'退回修改':'撤回送审').catch(()=>null))?.value
     if(!body.note?.trim())return
@@ -352,7 +403,7 @@ async function decide(action){
   }finally{loading.value=false}
 }
 async function publish(){
-  if(!publishable.value)return
+  if(!publishable.value||!await flushFields())return
   const projectId=pid.value, versionId=vid.value, digest=report.value.digest
   const ok=await ElMessageBox.confirm('发布后此版本的编排、依赖与参数不可更改。需要调整时请保存新版本。','发布 '+current.value.name+' V'+current.value.version).catch(()=>false)
   if(!ok)return
@@ -362,7 +413,7 @@ async function publish(){
   }
   loading.value=true
   try{
-    await request.post(path()+'/'+versionId+'/publish',{fields:fields.value,digest},{timeout:40000})
+    await request.post(path()+'/'+versionId+'/publish',{fields:fields.value,digest,generation:current.value.generation},{timeout:40000})
     writeDraft(key(versionId),null);category.value='all'
     ElMessage.success('应用版本已发布，可以下发到盒子')
     await load(vid.value)

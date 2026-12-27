@@ -28,12 +28,25 @@
             </el-select>
             <small v-if="selected">训练 {{selected.counts.train}} 张 · 验证 {{selected.counts.val}} 张 · {{selected.classes.length}} 类<br/>{{selected.classes.slice(0,6).join("、")}}{{selected.classes.length>6?"…":""}}</small>
           </el-form-item>
+          <TrainingQuality v-if="selected" :key="pid+'-'+selected.id" :project="pid" :asset="selected.id"
+            :editable="canAdd&&canEdit&&user.hasPerm('ai:training:query')" @checked="qualityOk=$event"/>
           <el-form-item label="基础模型">
             <el-select v-model="parent" clearable placeholder="推荐 · YOLO11n">
               <el-option v-for="w in weights" :key="'pt'+w.id" :value="'pt'+w.id" :label="'已审核 PT · '+w.name+' V'+w.version"/>
               <el-option v-for="r in parents" :key="r.id" :label="'继续迭代 #'+r.id+' · V'+r.evidence.version" :value="r.id"/>
             </el-select>
           </el-form-item>
+          <details class="base-models" v-if="catalog.length">
+            <summary>公共基础模型推荐 · {{recommended.filter(m=>m.granted).length}} 个已授权</summary>
+            <p>优先显示已获使用与部署权限的模型，再按类别名称匹配。公共 ONNX 可直接构建，不能用作训练起点。需要训练时请选择上方推荐模型或已审核的 PT。</p>
+            <el-input v-model="modelSearch" placeholder="搜索模型、分类或标识" clearable/>
+            <div v-for="m in recommended.slice(0,6)" :key="m.id">
+              <b>{{m.name}}</b> · {{m.hits.length?'匹配 '+m.hits.join('、'):m.category||'目标检测'}}
+              <el-button link type="primary" size="small" @click="useCatalog(m)">{{m.granted?'使用模型':'查看授权要求'}}</el-button>
+            </div>
+            <p v-if="!recommended.length">没有匹配的基础模型，请调整关键词。</p>
+            <el-button link type="primary" @click="go('aiModel')">查看全部模型</el-button>
+          </details>
           <el-form-item label="计算资源"><el-radio-group v-model="device">
             <el-radio-button value="cpu">CPU</el-radio-button><el-radio-button v-if="gpu" value="gpu">独立 GPU · 1 卡</el-radio-button>
           </el-radio-group></el-form-item>
@@ -56,6 +69,11 @@
             <el-form-item label="学习率"><el-input-number v-model="lr" :step=".001" :precision="5" :min=".00001" :max=".1"/></el-form-item>
             <el-form-item label="召回率统计置信度"><el-input-number v-model="confidence" :step=".05" :min=".001" :max=".99"/></el-form-item>
             <el-form-item label="NMS 重叠阈值"><el-input-number v-model="iou" :step=".05" :min=".01" :max=".99"/></el-form-item>
+            <details class="base-models"><summary>专家参数如何调整？</summary>
+              <p>分辨率以像素为单位。提高到 640 可保留小目标细节，降低可节省显存。每批样本是每次更新使用的图片数，显存不足先减到 2 张。</p>
+              <p>数据增强用来模拟现场变化。光照和视角变化大可试加强，细节敏感场景建议从标准开始。优化器决定如何更新权重，建议先用 SGD，收敛慢时小幅降低学习率并试用 AdamW。</p>
+              <p>学习率控制每次更新的步长，损失震荡可减半。置信度是 0 至 1 的分数，调高会过滤低分预测。NMS 是重叠框去重，降低重叠阈值可减少重复框，密集场景可适度调高。</p>
+            </details>
           </template>
           <el-form-item label="训练完成后">
             <el-select v-model="target">
@@ -64,7 +82,7 @@
             </el-select>
           </el-form-item>
           <p>{{device==='gpu'?quotaHint(quota)+'。使用 1 张卡，排队不计时，按实际训练时长计量。':'CPU 训练不消耗 GPU 卡时，可能需要更长时间。'}}</p>
-          <el-button type="primary" style="width:100%" :disabled="!selected" :loading="busy" @click="submit">核对并开始训练</el-button>
+          <el-button type="primary" style="width:100%" :disabled="!selected||!qualityOk" :loading="busy" @click="submit">核对并开始训练</el-button>
           <el-collapse v-model="extra"><el-collapse-item name="build" title="已有模型，跳过训练直接构建">
             <small>本项目已审核或训练导出的 ONNX 模型需要包含类别名称，构建后可以制作应用。</small>
             <el-select v-model="source" placeholder="选择 ONNX"><el-option v-for="a in imports" :key="a.id" :value="a.id" :label="a.name+' V'+a.version"/></el-select>
@@ -155,7 +173,9 @@
 import {preferredProject,rememberProject} from './projects/history.js'
 import {requestedItem,quotaHint} from './pipeline/authoring.js'
 import SampleCheck from './pipeline/SampleCheck.vue'
-import {computed, nextTick, onMounted, onUnmounted, ref} from 'vue'
+import TrainingQuality from './training/TrainingQuality.vue'
+import {recommendations} from './training/baseModels.js'
+import {computed, nextTick, onMounted, onUnmounted, ref, watch} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import request from '../../api/request'
@@ -173,6 +193,21 @@ const e=computed(()=>detail.value?.evidence||{})
 const matches=computed(()=>runs.value.filter(r=>r.id!==focus.value && e.value.comparison && r.evidence.comparison===e.value.comparison))
 const baseline=computed(()=>matches.value.find(r=>r.id===baseId.value)?.evidence)
 const selected=computed(()=>datasets.value.find(d=>d.id===dataset.value))
+const qualityOk=ref(false),catalog=ref([]),modelSearch=ref('')
+watch(()=>[pid.value,selected.value?.id].join('/'),()=>{qualityOk.value=false},{flush:'sync'})
+const recommended=computed(()=>recommendations(catalog.value,imports.value,selected.value?.classes||[],modelSearch.value))
+async function useCatalog(m){
+  const project=pid.value
+  const {data}=await request.get(path()+'/model/'+m.id,{timeout:60000})
+  if(project!==pid.value)return
+  if(data.action==='wizard')return go('publications',{model:data.release})
+  if(data.action==='build'){
+    source.value=data.release
+    extra.value=['build']
+    return buildExisting()
+  }
+  ElMessageBox.alert('请联系平台管理员，将「'+m.name+'」下发给当前项目，并同时授予使用与部署权限。','尚未获得构建授权')
+}
 const project=computed(()=>projects.value.find(p=>p.id===pid.value))
 const canAdd=computed(()=>project.value?.manage && user.hasPerm('ai:training:add'))
 const canEdit=computed(()=>project.value?.manage && user.hasPerm('ai:training:edit'))
@@ -203,6 +238,7 @@ async function load(){
   const {data}=await request.get(path())
   if(serial!==id)return
   imports.value=data.onnx||[]
+  catalog.value=data.catalog||[]
   if(!imports.value.some(x=>x.id===source.value))source.value=undefined
   gpu.value=data.gpu;weights.value=data.weights||[]
   datasets.value=data.datasets
@@ -227,7 +263,7 @@ function refreshQuota(){
   }).catch(()=>{})
 }
 function switchProject(){
-  dataset.value=parent.value=null
+  dataset.value=parent.value=null;catalog.value=[];modelSearch.value=''
   notice.value='';source.value=undefined;imports.value=[];weights.value=[];extra.value=[];device.value='cpu';gpu.value=false
   rememberProject(user,pid.value,0)
   refreshQuota()
@@ -240,7 +276,7 @@ function switchProject(){
 async function send(suffix,body){
   busy.value=true
   try{
-    await request.post(path()+suffix,body)
+    await request.post(path()+suffix,body,{timeout:suffix?10000:120000})
     ElMessage.success(suffix?'操作已提交':body.onnx?'已加入构建队列':'已加入训练队列')
     await load()
     if(!suffix){
@@ -269,12 +305,12 @@ async function buildExisting(){
 }
 async function submit(){
   const id=pid.value,data=selected.value,initial=parent.value
-  if(!data||busy.value)return
+  if(!data||!qualityOk.value||busy.value)return
   const message=['项目「'+project.value.name+'」',data.name+' V'+data.version+'（#'+data.id+'）',
     (mode.value==='recommended'?3:epochs.value)+' 轮',device.value==='gpu'?'单卡训练，按实际占用计量。'+quotaHint(quota.value):'CPU 训练，不计 GPU 卡时',
     target.value==='ONNX'?'仅导出模型':'同时构建盒子版本'].join(' · ')
   const ok=await ElMessageBox.confirm(message,'核对训练配置',{confirmButtonText:'开始训练',cancelButtonText:'返回调整'}).catch(()=>false)
-  if(!ok||busy.value)return
+  if(!ok||!qualityOk.value||busy.value)return
   if(id!==pid.value||data.id!==selected.value?.id||initial!==parent.value)return ElMessage.warning('配置已改变，请重新核对')
   return send('',{mode:mode.value,epochs:epochs.value,dataset:dataset.value,device:device.value,parent:typeof parent.value==="number"?parent.value:null,pt:typeof parent.value==="string"?Number(parent.value.slice(2)):null,
     batch:batch.value,size:size.value,augmentation:augmentation.value,optimizer:optimizer.value,lr:lr.value,confidence:confidence.value,iou:iou.value,target:target.value})
@@ -304,6 +340,9 @@ onMounted(async()=>{
 onUnmounted(()=>{serial++;clearTimeout(timer)})
 </script>
 <style scoped>
+.base-models{font-size:13px;line-height:1.7;margin:0 0 14px;overflow-wrap:anywhere}
+.base-models summary{cursor:pointer;color:var(--el-color-primary)}
+.base-models>div{margin:6px 0}
 .builds{color:var(--el-text-color-primary);max-width:1440px;margin:auto;padding:16px}
 header,.actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .actions{justify-content:flex-start;gap:8px}.actions .el-button{margin:0}

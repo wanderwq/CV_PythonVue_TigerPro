@@ -444,7 +444,18 @@ onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', warnOnLeave)
 })
 
-defineExpose({ dirty: pendingChanges, reload: loadSamples, setDatasetId: (id) => { datasetId.value = id; loadSamples() } })
+async function repair(id,stem) {
+  if(pendingChanges.value)return ElMessage.warning('请先保存当前标注')
+  datasetId.value=id
+  split.value=''
+  reviewFilter.value='all'
+  await loadSamples()
+  if(id!==datasetId.value)return
+  const idx=samples.value.findIndex(item=>item.stem===stem)
+  if(idx<0){resetImage();return ElMessage.warning('未找到该原图，请重新运行质量检测')}
+  await gotoSample(idx)
+}
+defineExpose({ repair, dirty: pendingChanges, reload: loadSamples, setDatasetId: (id) => { datasetId.value = id; loadSamples() } })
 </script>
 
 <style scoped>

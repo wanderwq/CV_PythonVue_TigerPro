@@ -95,6 +95,7 @@
                 </el-upload>
                 <el-button v-if="row.format !== 'import'" size="small" :icon="VideoCamera" @click="openExtractDialog(row)">抽帧</el-button>
                 <el-button v-if="row.format !== 'import'" size="small" type="warning" @click="openAnnotate(row)">标注</el-button>
+                <el-button v-if="['auto','yolo','yolo_flat'].includes(row.format)" size="small" @click="analyzeDraft(row)">检查标注</el-button>
                 <el-button size="small" @click="previewDs(row)">预览</el-button>
                 <el-button size="small" type="success" :loading="row._building" @click="buildDs(row)">构建</el-button>
                 <el-button v-if="row.projectId" size="small" type="primary" plain @click="openProject(row.projectId)">项目版本</el-button>
@@ -117,7 +118,7 @@
             <AnnotateToolsPanel ref="annotateRef" :initial-dataset-id="annotateDatasetId" />
           </el-tab-pane>
           <el-tab-pane label="质量检测" name="quality" lazy>
-            <QualityPanel ref="qualityRef" :initial-dataset-id="annotateDatasetId" />
+            <QualityPanel ref="qualityRef" @repair="openAnnotate" :initial-dataset-id="annotateDatasetId" />
           </el-tab-pane>
           <el-tab-pane label="格式转换" name="convert" lazy>
             <ConvertPanel ref="convertRef" :initial-dataset-id="annotateDatasetId" />
@@ -751,7 +752,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh, Edit, Delete, Upload, Document, VideoCamera, QuestionFilled } from '@element-plus/icons-vue'
@@ -1053,7 +1054,15 @@ async function submitExtract() {
   }
 }
 
-function openAnnotate(row) {
+async function analyzeDraft(row) {
+  annotateDatasetId.value=row.id
+  activeTab.value='annotate'
+  annotateSubTab.value='quality'
+  await nextTick()
+  await qualityRef.value?.analyze(row.id)
+}
+
+async function openAnnotate(row,stem) {
   if (!row.classNames?.length) {
     ElMessage.warning('请先编辑数据集并配置类别名称')
     return
@@ -1061,7 +1070,9 @@ function openAnnotate(row) {
   annotateDatasetId.value = row.id
   activeTab.value = 'annotate'
   annotateSubTab.value = 'canvas'
-  annotateRef.value?.setDatasetId?.(row.id)
+  await nextTick()
+  if(stem)await annotateRef.value?.repair(row.id,stem)
+  else annotateRef.value?.setDatasetId?.(row.id)
   qualityRef.value?.setDatasetId?.(row.id)
   convertRef.value?.setDatasetId?.(row.id)
 }
@@ -1819,7 +1830,7 @@ onMounted(async () => {
     try {
       const row = datasets.value.find(item => String(item.id) === datasetId)
         || (await trainingApi.getDataset(datasetId)).data
-      if (row && row.format !== 'import') openAnnotate(row)
+      if (row && row.format !== 'import') openAnnotate(row,route.query.stem)
       else ElMessage.warning('该数据集不支持在线标注')
     } catch {
       ElMessage.warning('数据集不存在或没有访问权限')

@@ -86,6 +86,7 @@
         </el-table-column>
         <el-table-column label="操作" width="480" fixed="right">
           <template #default="{ row }">
+            <el-button v-if="row.status==='0' && row.task==='object-detection' && account.hasPerm('ai:pipeline:edit') && account.hasPerm('ai:pipeline:query') && account.hasPerm('ai:training:list')" link type="primary" @click="startApplication(row)">制作应用</el-button>
             <el-button v-if="!row.catalogReadOnly && (row.revision || (row.task === 'object-detection' && /[.](pt|onnx)$/i.test(row.filePath)))" v-permission="'ai:training:query'" link type="primary" @click="versions.open(row.id)">{{ row.hub === 'kyeeai' && row.modelKey?.startsWith('bm-') ? '版本与训练' : '版本管理' }}</el-button>
             <el-button v-permission="'ai:model:query'" link type="primary" :icon="InfoFilled" @click="openDetail(row)">详情</el-button>
             <el-button v-permission="'ai:model:query'" link type="success" :icon="VideoPlay" :disabled="!row.filePath && !isRemoteModel(row)" @click="openTest(row)">测试</el-button>
@@ -137,6 +138,21 @@
 
     <el-dialog v-model="showParameters" title="kyeeai 模型参数统计" width="min(1200px, 96vw)" top="5vh" destroy-on-close>
       <KyeeaiParameters @version="(id, number) => versions.open(id, number)" />
+    </el-dialog>
+    <el-dialog v-model="chooser" title="用模型制作应用" width="min(490px,94vw)">
+      <p>{{ chosenModel?.modelName }} · {{ chosenModel?.version }}</p>
+      <el-select v-if="availableProjects.length" v-model="destination" placeholder="选择归属项目" :disabled="resolving" @change="requiredStep=''">
+        <el-option v-for="p in availableProjects" :key="p.id" :label="p.name" :value="p.id"/>
+      </el-select>
+      <p v-else>没有可管理的项目，请联系项目负责人。</p>
+      <p v-if="requiredStep==='grant'">请联系平台管理员，将此公共模型下发至所选项目，同时授予使用和部署权限。</p>
+      <p v-else-if="requiredStep==='review'">所选项目还没有匹配的已审核版本。请到资源中心提交相同的 PT 或 ONNX 单文件进行安全检查和独立审核。</p>
+      <p v-else-if="availableProjects.length">已完成设备构建的版本可直接进入模板。其他已审核版本将进入训练与构建。</p>
+      <template #footer>
+        <el-button @click="chooser=false">取消</el-button>
+        <el-button v-if="requiredStep&&account.hasPerm('ai:resource:list')" @click="router.push({name:'resources',query:{project:destination,kind:'model'}})">资源中心</el-button>
+        <el-button type="primary" :disabled="!destination" :loading="resolving" @click="resolveApplication">{{requiredStep?'重新检查':'继续'}}</el-button>
+      </template>
     </el-dialog>
     <ModelVersions ref="versions" @change="load" @test="openTest" />
     <!-- 权重格式转换 -->
@@ -464,6 +480,35 @@ import DetectionSummary from "../DetectionSummary.vue";
 
 const router = useRouter();
 const route = useRoute();
+import request from "../../../api/request"
+import { useUserStore } from "../../../store/user"
+import { preferredProject, rememberProject } from "../projects/history.js"
+import { modelDestination } from "../training/baseModels.js"
+const account=useUserStore(), chosenModel=ref(), destination=ref(), availableProjects=ref([])
+const resolving=ref(false), chooser=ref(false), requiredStep=ref('')
+async function startApplication(row) {
+  const {data}=await request.get('/ai/projects/publication-projects')
+  availableProjects.value=data.filter(p=>p.manage&&p.org)
+  const explicit=route.query.project
+  destination.value=(explicit!=null?availableProjects.value.find(p=>String(p.id)===explicit):preferredProject(account,availableProjects.value))?.id
+  chosenModel.value=row
+  requiredStep.value=''
+  chooser.value=true
+  if(availableProjects.value.length===1&&destination.value)await resolveApplication()
+}
+async function resolveApplication(){
+  const project=destination.value, model=chosenModel.value
+  if(!project||!model||resolving.value)return
+  resolving.value=true
+  try{
+    const {data}=await request.get('/ai/projects/'+project+'/builds/model/'+model.id,{timeout:60000})
+    if(!chooser.value||model!==chosenModel.value||project!==destination.value)return
+    rememberProject(account,project,0)
+    const target=modelDestination(project,data)
+    if(target)return router.push(target)
+    requiredStep.value=data.action
+  }finally{resolving.value=false}
+}
 const versions = ref();
 const showParameters = ref(false);
 

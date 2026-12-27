@@ -6,7 +6,9 @@ from werkzeug.exceptions import Forbidden
 
 from extensions import db
 from models.project import ImportReview, Activity, BuildRun, Grant, Release
-from security import current_user, permission_required
+from security import current_user, permission_required, has_perm
+from models.ai_model import AiModel
+from services.label_quality import inspect_release
 from services import account_preview, customer_limits, releases as rel, resource_hub
 
 
@@ -50,6 +52,13 @@ def onnx_source(pid,rid):
     if type(rid)!=int:
         raise ValueError("请选择 ONNX 版本")
     asset=rel.require(pid,rid,"use","model")
+    if asset.info.get("publicId"):
+        rel.require(pid, rid, "deploy", "model")
+        model = rel.public_model(asset)
+        if asset.info.get("filename") != "model.onnx" or model.task != "object-detection":
+            raise ValueError("仅支持公共目标检测 ONNX")
+        resource_hub.public_path(model)
+        return asset
     review=ImportReview.query.filter_by(asset=rid,status="approved",digest=asset.digest).first()
     internal=BuildRun.query.filter_by(id=asset.info.get("build"),project=pid,state="ready").first()
     if asset.project!=pid or asset.info.get("filename")!="model.onnx" or not (
@@ -140,6 +149,58 @@ def attach_builds(bp, project_for):
             raise Forbidden("请在开放训练的客户项目中操作")
         return p
 
+    @bp.get("/<int:pid>/builds/quality/<int:aid>")
+    @permission_required("ai:training:list")
+    def training_quality(pid, aid):
+        scope(pid)
+        asset = available(pid, aid)
+        report = inspect_release(asset)
+        report["canCopy"] = "copy" in rel.rights(pid, asset)
+        return resource_hub.ok(report)
+
+    @bp.get("/<int:pid>/builds/model/<int:mid>")
+    @permission_required("ai:model:list")
+    def model_entry(pid, mid):
+        p = scope(pid)
+        if not has_perm(current_user(), "ai:training:list"):
+            raise Forbidden("请申请项目训练与构建权限")
+        model = AiModel.query.filter_by(id=mid, status="0", task="object-detection").first_or_404()
+        if not model.in_catalog and model.work_org != p.org:
+            raise Forbidden("请选择当前组织的模型")
+        from services.model_paths import resolve_managed_model_path
+        path = resolve_managed_model_path(current_app.config["UPLOAD_FOLDER"], model.file_path)
+        if not path or path.suffix.lower() not in (".pt", ".onnx") or not path.is_file():
+            raise ValueError("需要可用的单文件 PT 或 ONNX 目标检测模型")
+        digest = rel.sha(path)
+        candidates = Release.query.filter_by(kind="model", digest=digest)
+        if model.in_catalog:
+            candidates = candidates.filter_by(project=0, source=mid)
+        else:
+            candidates = candidates.filter_by(project=pid)
+        fallback = None
+        for asset in candidates.order_by(Release.id.desc()):
+            if model.in_catalog and asset.info.get("publicId") != mid:
+                continue
+            try:
+                if path.suffix.lower() == ".pt":
+                    pt_source(pid, asset.id)
+                else:
+                    rel.require(pid, asset.id, "deploy", "model")
+                    if asset.info.get("publicId"):
+                        onnx_source(pid, asset.id)
+                    from services.publications import dependency
+                    try:
+                        dependency(pid, p.org, asset.id)
+                        return resource_hub.ok(dict(action="wizard", release=asset.id))
+                    except ValueError:
+                        onnx_source(pid, asset.id)
+                fallback = dict(action="build", release=asset.id)
+            except (Forbidden, ValueError, OSError):
+                continue
+        if fallback:
+            return resource_hub.ok(fallback)
+        return resource_hub.ok(dict(action="grant" if model.in_catalog else "review"))
+
     @bp.get("/<int:pid>/builds")
     @permission_required("ai:training:list")
     def builds(pid):
@@ -159,7 +220,7 @@ def attach_builds(bp, project_for):
             if asset.info.get("filename")=="model.onnx":
                 try:
                     onnx_source(pid,asset.id)
-                    onnx.append(dict(id=asset.id,name=asset.family,version=asset.version))
+                    onnx.append(dict(id=asset.id,name=asset.family,version=asset.version,publicId=asset.info.get("publicId")))
                 except (Forbidden,ValueError):
                     pass
             if asset.info.get("filename")!="model.pt":
@@ -169,7 +230,12 @@ def attach_builds(bp, project_for):
                 pts.append(dict(id=asset.id,name=asset.family,version=asset.version))
             except (Forbidden,ValueError):
                 continue
-        return jsonify(code=0,data=dict(datasets=options,onnx=onnx,weights=pts,gpu=bool(current_app.config.get("EDGE_GPU_PREVIEW")),
+        catalog = []
+        if has_perm(current_user(), "ai:model:list"):
+            for m in AiModel.query.filter(AiModel.in_catalog, AiModel.task=="object-detection",
+                                          AiModel.file_path.ilike("%.onnx")).order_by(AiModel.id):
+                catalog.append(dict(id=m.id,name=m.model_name,category=m.category,key=m.model_key))
+        return jsonify(code=0,data=dict(datasets=options,onnx=onnx,weights=pts,catalog=catalog,gpu=bool(current_app.config.get("EDGE_GPU_PREVIEW")),
                                         runs=[view(r) for r in runs]))
 
     @bp.post("/<int:pid>/builds")
@@ -179,6 +245,8 @@ def attach_builds(bp, project_for):
         plan = plan_for(p, request.get_json(silent=True))
         actor = current_user().id
         admit(p.org, actor, 100_000_000)
+        if not plan.get("onnx") and inspect_release(available(pid, plan["data"]["id"]))["errors"]:
+            raise ValueError("训练数据未通过质量检查，请修复并发布新版本")
         row = BuildRun(project=pid, org=p.org, author=actor, plan=plan)
         db.session.add(row)
         db.session.flush()

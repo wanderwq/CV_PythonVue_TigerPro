@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from math import isfinite
 from pathlib import Path
 
 import cv2
@@ -136,7 +137,7 @@ def _list_samples(img_dir: Path, lbl_dir: Path, split: str) -> list[dict]:
             try:
                 lines = [ln.strip() for ln in lbl.read_text(encoding="utf-8").splitlines() if ln.strip()]
                 box_count = len(lines)
-            except OSError:
+            except (OSError, UnicodeError):
                 box_count = 0
         samples.append({
             "stem": f"{split}:{stem}" if split else stem,
@@ -166,14 +167,16 @@ def read_yolo_labels(lbl_path: Path, class_names: list[str]) -> list[dict]:
     if not lbl_path.is_file():
         return []
     boxes = []
-    for line in lbl_path.read_text(encoding="utf-8").splitlines():
+    for line in lbl_path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
         parts = line.strip().split()
         if len(parts) < 5:
             continue
         try:
             cls_id = int(float(parts[0]))
             cx, cy, bw, bh = map(float, parts[1:5])
-        except ValueError:
+        except (ValueError, OverflowError):
+            continue
+        if not all(map(isfinite, (cx, cy, bw, bh))):
             continue
         cls_name = class_names[cls_id] if 0 <= cls_id < len(class_names) else str(cls_id)
         boxes.append({

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from collections import Counter
+from math import isfinite
+from services.label_quality import check_labels
 from pathlib import Path
 
 import cv2
@@ -61,9 +63,9 @@ def _parse_yolo_boxes(lbl_path: Path) -> list[tuple[int, float, float, float, fl
         try:
             cls_id = int(float(parts[0]))
             cx, cy, bw, bh = map(float, parts[1:5])
-        except ValueError:
+        except (ValueError, OverflowError):
             continue
-        if bw <= 0 or bh <= 0:
+        if not all(map(isfinite, (cx,cy,bw,bh))) or not 0 < bw <= 1 or not 0 < bh <= 1:
             continue
         boxes.append((cls_id, cx, cy, bw, bh))
     return boxes
@@ -116,6 +118,17 @@ def analyze_dataset_quality(
     orphan_images = image_keys - label_keys
     orphan_labels = label_keys - image_keys
 
+    files = []
+    for key in sorted(image_keys | label_keys):
+        tag, stem = key.split(":", 1)
+        image, label = all_images.get(key), all_labels.get(key)
+        if image:
+            level, reason, _ = check_labels(label, class_names)
+        else:
+            level, reason = "error", "缺少同名图片，请补传对应原图"
+        if reason:
+            files.append(dict(level=level, name=(tag + "/" if tag != "flat" else "") + (image or label).name,
+                              stem=(key if tag != "flat" else stem) if image and tag != "mixed" else None, reason=reason))
     total_boxes = 0
     empty_labels = 0
     class_counts: Counter[int] = Counter()
@@ -181,6 +194,7 @@ def analyze_dataset_quality(
     return {
         "sourceDir": str(source_dir),
         "analyzedRoot": str(root),
+        "files": files,
         "detectedFormat": detected,
         "classNames": class_names,
         "overview": {

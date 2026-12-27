@@ -15,7 +15,7 @@
 
           <div class="field-block">
             <div class="field-label">加载方式</div>
-            <el-radio-group v-model="mode" size="small">
+            <el-radio-group v-model="mode" size="small" @change="onDatasetChange">
               <el-radio-button value="raw">数据集 raw</el-radio-button>
               <el-radio-button value="yaml">YAML 配置</el-radio-button>
             </el-radio-group>
@@ -97,6 +97,19 @@
               class="issue-alert"
             />
 
+            <div v-if="report.files?.length">
+              <h4>逐文件核对 · {{report.files.length}} 项</h4>
+              <p>保存标注后再运行分析核对结果。构建数据出现问题时，请回到原始草稿修复后重新构建。</p>
+              <el-table :data="report.files.slice((page-1)*8,page*8)" size="small">
+                <el-table-column label="文件" prop="name" min-width="130"/>
+                <el-table-column label="问题和建议" prop="reason" min-width="210"/>
+                <el-table-column label="处理" width="95"><template #default="{row}">
+                  <el-button v-if="row.stem&&mode==='raw'&&selectedDataset&&selectedDataset.format!=='import'&&user.hasPerm('ai:training:edit')" link type="primary" @click="emit('repair',selectedDataset,row.stem)">定位标注</el-button>
+                  <span v-else>核对原图</span>
+                </template></el-table-column>
+              </el-table>
+              <el-pagination v-if="report.files.length>8" v-model:current-page="page" small layout="prev,pager,next" :total="report.files.length" :page-size="8"/>
+            </div>
             <div class="metric-grid">
               <div v-for="m in overviewMetrics" :key="m.key" class="metric-item" :class="m.cls">
                 <div class="metric-val">{{ m.value }}</div>
@@ -175,7 +188,8 @@ const props = defineProps({
 
 import { useUserStore } from '../../../store/user'
 const user = useUserStore()
-const HISTORY_KEY = ['training_quality_history', user.userInfo?.id, user.contextOrgId].join('/')
+const emit=defineEmits(['repair']), page=ref(1)
+const HISTORY_KEY = ['training_quality_history', user.userInfo?.id, user.contextOrgId,projectId||'all'].join('/')
 
 const datasetOptions = ref([])
 const datasetId = ref(props.initialDatasetId)
@@ -232,10 +246,11 @@ function loadHistoryFromStorage() {
 
 function saveHistory(entry) {
   history.value = [entry, ...history.value.filter((h) => h.datasetId !== entry.datasetId)].slice(0, 8)
-  localStorage.setItem(HISTORY_KEY, JSON.stringify(history.value))
+  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history.value)) } catch { /* large report or disabled storage */ }
 }
 
 function loadHistory(h) {
+  page.value=1
   datasetId.value = h.datasetId
   report.value = h.report
   lastRun.value = h.time
@@ -264,6 +279,8 @@ async function runAnalyze() {
   analyzing.value = true
   try {
     const res = await trainingApi.analyzeQuality(datasetId.value, { mode: mode.value })
+    if(res.data.dataset.id!==datasetId.value || res.data.mode!==mode.value)return
+    page.value=1
     report.value = res.data.report
     lastRun.value = res.data.analyzedAt
     saveHistory({
@@ -297,7 +314,8 @@ onMounted(() => {
   loadHistoryFromStorage()
 })
 
-defineExpose({ setDatasetId: (id) => { datasetId.value = id } })
+defineExpose({ setDatasetId: (id) => { if(id!==datasetId.value)onDatasetChange(); datasetId.value = id },
+  analyze(id){datasetId.value=id;mode.value='raw';onDatasetChange();return runAnalyze()} })
 </script>
 
 <style scoped>

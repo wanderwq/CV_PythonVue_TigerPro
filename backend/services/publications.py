@@ -2,7 +2,8 @@
 import json
 
 from flask import current_app, jsonify, request
-from werkzeug.exceptions import Forbidden
+from werkzeug.exceptions import Forbidden, Conflict
+from sqlalchemy.exc import IntegrityError
 
 from extensions import db
 from models.pipeline import AiApplicationInfo, AiPipeline, AiPipelineVersion
@@ -51,12 +52,71 @@ def validate_fields(fields):
                 raise ValueError("默认值必须在许可的整数范围内")
 
 
+PRESETS = {"detect": "目标检测", "line": "越线提醒", "crowd": "聚集提醒", "count": "目标计数"}
+
+
+def template_fields(preset):
+    if not isinstance(preset, str) or preset not in PRESETS:
+        raise ValueError("请选择有效模板")
+    fields = defaults()
+    if preset != "detect":
+        mode = {"line": 2, "crowd": 3, "count": 4}[preset]
+        advanced = dict(Mode=dict(Min=1, Max=4, Default=mode, Editable=True))
+        if preset == "line":
+            advanced["LineY"] = dict(Min=0, Max=100, Default=50, Editable=True)
+        if preset == "crowd":
+            advanced["MinObjects"] = dict(Min=1, Max=300, Default=3, Editable=True)
+        fields["Advanced"] = advanced
+    return fields
+
+
+def _draft(org, pid, vid):
+    return ControlRecord.query.filter_by(org=org, project=pid, kind="app-draft", subject=str(vid)).first()
+
+
+def _new_draft(org, pid, vid, fields):
+    validate_fields(fields)
+    db.session.add(ControlRecord(org=org, project=pid, kind="app-draft", subject=str(vid),
+                                 actor=current_user().id, data=dict(fields=fields, generation=1)))
+
+
+def _fields(v, pub, review, draft):
+    if pub:
+        return pub.manifest["fields"]
+    if review and review.data.get("state") == "pending":
+        return review.data["fields"]
+    if draft:
+        return draft.data["fields"]
+    if review:
+        return review.data["fields"]
+    conf = next((n.get("config", {}).get("conf", .5) for n in v.dag().get("nodes", [])
+                 if n.get("type") == "detect.yolo"), .5)
+    return defaults(max(1, round(conf * 100)))
+
+
+def inherit_fields(source, target, original, source_id):
+    """Copy the selected revision's task contract, never its approval or digest."""
+    pid, org = target.dag().get("projectId"), original.work_org
+    if not pid or not org or not current_app.config.get("EDGE_P5_PREVIEW"):
+        return
+    if source_id is not None:
+        if type(source_id) != int:
+            raise Forbidden("来源版本无效")
+        source = original.versions.filter_by(id=source_id).first()
+    if not source or source.pipeline_id != original.id or source.dag().get("projectId") != pid:
+        raise Forbidden("来源版本不属于当前项目应用")
+    db.session.flush()
+    pub = AppPublication.query.filter_by(org=org, project=pid, revision=source.id).first()
+    review = ControlRecord.query.filter_by(org=org, project=pid, kind="app-review", subject=str(source.id)).first()
+    _new_draft(org, pid, target.id, _fields(source, pub, review, _draft(org, pid, source.id)))
+
+
 def dependency(pid, org, rid):
     if type(rid) != int:
         raise ValueError("未绑定项目模型版本")
     asset = rel.require(pid, rid, kind="model")
     if asset.project != pid:
-        raise ValueError("共享权重缺少本项目芯片构建")
+        builds.onnx_source(pid, rid)
     run = BuildRun.query.filter_by(id=asset.info.get("build"), org=org, project=pid, state="ready").first()
     if not run or not run.evidence.get("bmodel"):
         run=next((r for r in BuildRun.query.filter_by(org=org,project=pid,state="ready").order_by(BuildRun.id)
@@ -187,13 +247,57 @@ def attach_publications(bp, project_for):
         return p
 
     def revision(p, vid):
-        v = db.session.get(AiPipelineVersion,vid) if type(vid)==int else None
+        if type(vid) != int:
+            raise Forbidden("应用版本无效")
+        query = AiPipelineVersion.query.filter_by(id=vid)
+        if request.method == "PUT" or request.endpoint.endswith((".review_release", ".publish_application")):
+            query = query.with_for_update()
+        v = query.first()
         if not v or not v.pipeline or v.pipeline.work_org != p.org or v.dag().get("projectId") != p.id:
             raise Forbidden("应用版本不属于当前项目")
         return v
 
     def review_for(p,vid):
         return ControlRecord.query.filter_by(org=p.org,project=p.id,kind="app-review",subject=str(vid)).first()
+
+    def verify_generation(p, vid, body):
+        if "generation" not in body:
+            return  # Legacy clients submit the explicit, preflighted field contract.
+        draft = _draft(p.org, p.id, vid)
+        if (type(body["generation"]) != int or body["generation"] != (draft.data["generation"] if draft else 0)
+                or draft and body.get("fields") != draft.data["fields"]):
+            raise Conflict("草稿已更改，请刷新后重新预检")
+
+    @bp.put("/<int:pid>/publications/<int:vid>/draft")
+    @permission_required("ai:pipeline:edit")
+    def save_draft(pid, vid):
+        p = scope(pid, True)
+        revision(p, vid)
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or type(body.get("generation")) != int:
+            raise ValueError("请提供草稿版本")
+        validate_fields(body.get("fields"))
+        review = review_for(p, vid)
+        if AppPublication.query.filter_by(revision=vid).first() or review and review.data["state"] == "pending":
+            raise Conflict("该版本已发布或送审，请刷新查看")
+        row = _draft(p.org, pid, vid)
+        generation = body["generation"]
+        stale = "草稿已在其他窗口更新，请刷新核对后重试"
+        if generation != (row.data["generation"] if row else 0):
+            raise Conflict(stale)
+        try:
+            if row:
+                data = dict(fields=body["fields"], generation=generation + 1)
+                if ControlRecord.query.filter_by(id=row.id, data=row.data).update(
+                        dict(data=data, actor=current_user().id), synchronize_session=False) != 1:
+                    raise Conflict(stale)
+            else:
+                _new_draft(p.org, pid, vid, body["fields"])
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            raise Conflict(stale)
+        return resource_hub.ok(dict(generation=generation + 1))
 
     @bp.post("/<int:pid>/publications/<int:vid>/review")
     @permission_required("ai:pipeline:edit")
@@ -211,6 +315,7 @@ def attach_publications(bp, project_for):
         if action=="submit":
             if row and row.data["state"]=="pending":
                 raise ValueError("此版本已送审")
+            verify_generation(p, vid, body)
             manifest,issues=inspect_version(p,v,body.get("fields"))
             if issues or rel.fingerprint(manifest)!=body.get("digest"):
                 raise ValueError("请重新预检后送审")
@@ -257,6 +362,11 @@ def attach_publications(bp, project_for):
         for run in BuildRun.query.filter_by(org=p.org,project=pid,state="ready").order_by(BuildRun.id.desc()):
             if run.evidence.get("bmodel"):
                 e = run.evidence
+                try:
+                    if run.plan.get("onnx"):
+                        builds.onnx_source(pid, e["release"])
+                except (Forbidden, ValueError):
+                    continue
                 models.append(dict(id=e["release"],build=run.id,version=e["version"],labels=run.plan["data"]["classes"]))
         for v in (AiPipelineVersion.query.join(AiPipeline).filter(AiPipeline.work_org==p.org)
                   .order_by(AiPipelineVersion.id.desc())):
@@ -264,13 +374,12 @@ def attach_publications(bp, project_for):
             if dag.get("projectId") != pid:
                 continue
             pub = AppPublication.query.filter_by(revision=v.id,project=pid,org=p.org).first()
-            conf = next((n.get("config",{}).get("conf",.5) for n in dag.get("nodes",[])
-                         if n.get("type")=="detect.yolo"),.5)
+            draft = _draft(p.org, pid, v.id)
             review=review_for(p,v.id)
             rows.append(dict(review=dict(review.data,actor=review.actor,mine=review.actor==current_user().id) if review else None,id=v.id, app=v.pipeline_id,name=pub.manifest["name"] if pub else v.pipeline.name,
                              version=v.version, active=v.pipeline.status=="0",
                              digest=pub.digest if pub else None,
-                             fields=pub.manifest["fields"] if pub else review.data["fields"] if review else defaults(max(1,round(conf*100)))))
+                             generation=draft.data["generation"] if draft else 0, fields=_fields(v,pub,review,draft)))
         return resource_hub.ok(dict(versions=rows,models=models,direct=resource_hub.platform()))
 
     @bp.post("/<int:pid>/publications/indicator")
@@ -283,13 +392,17 @@ def attach_publications(bp, project_for):
         name = resource_hub.text(body.get("name"),80)
         rid = body.get("model")
         dependency(pid,p.org,rid)
+        preset = body.get("preset", "detect")
+        fields = template_fields(preset)
         graph = indicator(pid,rid)
         validate_dag(graph,phase=3)
         app = AiPipeline(name=name,current_version=1,work_org=p.org,create_by=current_user().id)
-        app.application = AiApplicationInfo(chip="BM1684X",template_id="indicator")
-        v = AiPipelineVersion(version=1,dag_json=json.dumps(graph,ensure_ascii=False),remark="指示灯巡检")
+        app.application = AiApplicationInfo(chip="BM1684X",template_id=preset)
+        v = AiPipelineVersion(version=1,dag_json=json.dumps(graph,ensure_ascii=False),remark=PRESETS[preset])
         app.versions.append(v)
         db.session.add(app)
+        db.session.flush()
+        _new_draft(p.org, pid, v.id, fields)
         db.session.commit()
         return resource_hub.ok(v.id)
 
@@ -318,8 +431,9 @@ def attach_publications(bp, project_for):
         p = scope(pid,True)
         v = revision(p,vid)
         body = request.get_json(silent=True)
-        if not isinstance(body,dict) or body.keys()!={"fields","digest"}:
+        if not isinstance(body,dict) or body.keys()-{"generation"}!={"fields","digest"}:
             raise ValueError("请先预检应用")
+        verify_generation(p, vid, body)
         m, issues = inspect_version(p,v,body["fields"])
         if issues or rel.fingerprint(m)!=body["digest"]:
             raise ValueError("预检未通过或清单已变化，请重新预检")
