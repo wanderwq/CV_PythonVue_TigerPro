@@ -60,7 +60,10 @@ def test_delete_reuse_scope_history_and_rollback(quality, monkeypatch):
         assert v5_events.Entry.query.filter_by(uid="0").one().data["dataset"] == did
     res = client.delete(url, headers=a)
     assert res.status_code == 200, res.json
-    assert not root.exists() and client.get(url, headers=a).status_code == 404
+    assert not root.exists()
+    for response in (client.get(url, headers=a), client.delete(url, headers=a)):
+        assert response.status_code == 404 and response.is_json
+        assert response.json["code"] == 404 and response.json["message"]
     with client.application.app_context():
         assert ControlRecord.query.count() == 4
         assert Activity.query.filter_by(project=10, action="标注复核").count() == 1

@@ -200,6 +200,12 @@ def list_datasets():
                                               revisions=linked.get(r.id, [])) for r in rows], "total": total})
 
 
+@training_bp.errorhandler(404)
+def missing_training_resource(_error):
+    # Deleted and inaccessible records must look identical to API clients.
+    return jsonify(code=404, message="训练资源不存在或已无访问权限，请刷新列表"), 404
+
+
 @training_bp.get("/datasets/<int:did>")
 @permission_required("ai:training:query")
 def get_dataset(did):
