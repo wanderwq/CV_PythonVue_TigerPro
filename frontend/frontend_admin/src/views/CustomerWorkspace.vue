@@ -38,15 +38,11 @@
     <template v-else>
       <div class="heading">
         <h2>今天想做什么？</h2>
-        <el-select v-if="projects.length > 1" :model-value="pid" filterable class="picker"
-                   aria-label="当前项目" placeholder="先选择工作项目" @change="selectProject">
-          <el-option v-for="item in projects" :key="item.id" :label="item.name + ' · #' + item.id" :value="item.id" />
-        </el-select>
-        <span v-else-if="project" class="single"><el-icon><FolderOpened /></el-icon>{{ project.name }}</span>
+        <span v-if="projects.length === 1 && project" class="single"><el-icon><FolderOpened /></el-icon>{{ project.name }}</span>
       </div>
 
       <el-alert v-if="!project" type="info" :closable="false"
-                :title="projects.length ? '请选择当前项目，后续操作会自动带入选择。'
+                :title="projects.length ? '请在页面顶部选择工作项目，后续操作会自动带入选择。'
                 : workspace.unavailable === 'no-access' ? '当前账号还未加入项目，请联系项目负责人添加成员。'
                 : '客户尚未创建项目，请联系有应用下发或项目创建权限的负责人进入首页。'" />
 
@@ -106,7 +102,8 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, inject, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import request from '../api/request'
 import { useUserStore } from '../store/user'
 import { preferredProject, rememberProject } from './ai/projects/history'
@@ -114,6 +111,8 @@ import { forgetIntent, loadIntent } from './ai/projects/resume'
 import { readDraft } from './ai/edge/delivery'
 
 const store = useUserStore()
+const route = useRoute()
+const homeProjects = inject('customerHomeProjects', ref([]))
 const customer = store.contextOrgId
 const organization = store.contexts.find(c => c.orgId === customer)?.orgName || '我的工作区'
 const canTrain = store.hasPerm('ai:training:list')
@@ -142,20 +141,23 @@ const resume = computed(() => {
   const { app, version } = draft.value
   return { name:'edgeDeploy', query:{customer, project:pid.value, app, version, resume:'1'} }
 })
-function selectProject(id) {
-  if (!projects.value.some(p => p.id === id)) return
-  pid.value = id
-  rememberProject(store, id, 0)
+function selectProject() {
+  const explicit = projects.value.find(p => String(p.id) === route.query.project)
+  pid.value = (explicit || preferredProject(store, projects.value))?.id
+  if (explicit) rememberProject(store, explicit.id, 0)
 }
+watch(() => route.query.project, selectProject)
 async function refresh() {
   if (busy.value) return
   busy.value = true
   try {
     const { data } = await request.post('/ai/projects/accounts/' + customer + '/workspace')
     workspace.value = data
-    if (!project.value) pid.value = preferredProject(store, projects.value)?.id
+    homeProjects.value = data.active ? data.projects : []
+    selectProject()
   } catch {
     workspace.value = null
+    homeProjects.value = []
   } finally {
     busy.value = false
   }
@@ -181,7 +183,7 @@ a { text-decoration:none; color:var(--link); font-weight:550 }
 a:hover { text-decoration:underline }
 .actions,.single { color:var(--sub); font-size:14px }
 .single { display:flex; gap:8px; align-items:center; overflow-wrap:anywhere; min-width:0 }
-.picker { width:min(100%,260px) }
+
 .panel { border:1px solid var(--el-border-color-light); background:var(--el-bg-color); border-radius:12px; padding:24px }
 .first { padding:clamp(24px,5vw,66px); text-align:center }
 .first h2 { font-size:clamp(22px,2.3vw,30px) }

@@ -12,10 +12,31 @@ function history(store) {
   return []
 }
 
+const listeners = new Set()
+export function observeProject(store, receive) {
+  const scope = key(store)
+  const listener = (source, id) => { if (source === scope) receive(id) }
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+
 export function rememberProject(store, id, tab) {
+  if (!Number.isSafeInteger(id) || id < 1) return
   const rows = [{ id, tab: validTab(tab) }, ...history(store).filter(p => p.id !== id)]
   for (const area of ['sessionStorage', 'localStorage']) {
     try { globalThis[area].setItem(key(store), JSON.stringify(rows.slice(0, 12))) } catch {}
+  }
+  for (const listener of listeners) listener(key(store), id)
+}
+
+// Switching projects is a new entry, never a replay of another project's detail URL.
+export function switchDestination(route, customer, id, visible) {
+  if (!visible.some(project => project.id === id)) return null
+  const projectPages = ['home','aiTraining','aiBuilds','aiProjects','resources','publications','aiApplications']
+  const edge = ['edgeDeploy','edgeDevices','edgeTasks'].includes(route.name)
+  return {
+    name:edge || projectPages.includes(route.name) ? route.name : 'home',
+    query:edge ? { customer, project:id } : { project:id }
   }
 }
 

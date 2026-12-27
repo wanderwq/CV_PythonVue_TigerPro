@@ -73,6 +73,8 @@
             <el-breadcrumb-item v-if="$route.name !== 'home'">{{ pageTitle }}</el-breadcrumb-item>
           </el-breadcrumb>
         </div>
+        <ProjectSwitcher v-if="store.customerWorkspace && !switchingContext && store.contextOrgId"
+          :key="store.contextRevision" @reload="projectEpoch++" />
         <div class="header-right">
           <button type="button" class="collapse-btn" :title="themeLabel" :aria-label="themeLabel" @click="toggle">
             <el-icon><Sunny v-if="isDark"/><Moon v-else/></el-icon>
@@ -126,7 +128,7 @@
       <el-main class="main" ref="main">
         <router-view v-if="!switchingContext" v-slot="{ Component }">
           <transition name="fade" mode="out-in">
-            <component :is="Component" :key="`${$route.path}:${store.contextRevision}:${$route.name === 'aiTraining' ? $route.query.project || '' : ''}`" />
+            <component :is="Component" :key="`${$route.path}:${store.contextRevision}:${projectEpoch}:${$route.name === 'aiTraining' ? $route.query.project || '' : ''}`" />
           </transition>
         </router-view>
       </el-main>
@@ -144,7 +146,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, watch, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, watch, onBeforeUnmount, onMounted, ref, provide } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
 
@@ -154,12 +156,17 @@ import { downloadSkill, downloading, skillVersion } from '../utils/workbuddyDown
 import { resolvePortalUrl } from '../utils/portal'
 import { activeMenuKey, buildNavigation, navigationEntries, searchNavigation } from './navigation'
 import MenuItem from './MenuItem.vue'
+import ProjectSwitcher from './ProjectSwitcher.vue'
 import { platformName } from '../../../shared/platformBrand'
 
 import { useLoginTheme } from '../composables/useLoginTheme'
 const { isDark, label: themeLabel, toggle } = useLoginTheme()
 const router = useRouter()
 const store = useUserStore()
+const projectEpoch = ref(0)
+const homeProjects = ref([])
+provide('customerHomeProjects', homeProjects)
+watch(() => store.contextRevision, () => { homeProjects.value = [] })
 const narrow = ref(window.innerWidth < 830)
 const drawer = ref(false)
 const toggleButton = ref(null)
@@ -544,6 +551,10 @@ body.aside-resizing-global canvas {
  .el-breadcrumb :deep(.el-breadcrumb__item:not(:last-child)){ display:none }
  .header-right { gap:7px }
  .context-field { width:120px }
+}
+@media(max-width:920px) {
+ .header:has(.work-project) { flex-wrap:wrap; height:auto; min-height:94px; row-gap:6px; padding-block:8px }
+ .header .work-project { order:3; width:100%; margin:0 }
 }
 @media(max-width:829px), (pointer:coarse) { .side-menu { --row-height: 46px; } }
 @media(prefers-reduced-motion:reduce) { .aside { transition:none } }

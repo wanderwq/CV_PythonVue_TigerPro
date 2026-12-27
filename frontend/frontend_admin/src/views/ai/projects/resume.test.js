@@ -31,3 +31,18 @@ test('activation preserves only a named, project-scoped, non-secret destination'
   assert.equal(storage.size,0)
   delete globalThis.sessionStorage
 })
+
+test('only a complete scoped hardware order survives activation',()=>{
+  const cache=new Map()
+  globalThis.sessionStorage={setItem:(k,v)=>cache.set(k,v),getItem:k=>cache.get(k),removeItem:k=>cache.delete(k)}
+  const order='b'.repeat(32), query={order,project:'44',customer:'2'}
+  keepIntent(user,{name:'edgeDevices',query})
+  assert.equal(loadIntent(user,projects,projects[0]).target.query.order,order)
+  for(const invalid of [{...query,project:undefined},{...query,order:'bad'}, {...query,order:[order]}]){
+    keepIntent(user,{name:'edgeDevices',query:invalid})
+    assert.equal(loadIntent(user,projects,projects[0]),null)
+  }
+  keepIntent(user,{name:'aiTraining',query})
+  assert.equal(loadIntent(user,projects,projects[0]).target.query.order,undefined)
+  delete globalThis.sessionStorage
+})

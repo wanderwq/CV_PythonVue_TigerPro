@@ -20,6 +20,11 @@ function clean(store, route) {
         || (k === 'project' && !/^[1-9]\d*$/.test(value))) return null
     query[k] = value
   }
+  if (route.query?.order != null && ['edgeDevices','edgeTasks','edgeDeploy'].includes(route.name)) {
+    const order = route.query.order
+    if (!query.project || typeof order !== 'string' || !/^[a-fA-F0-9]{32}$/.test(order)) return null
+    query.order = order.toLowerCase()
+  }
   return {name:route.name,query}
 }
 

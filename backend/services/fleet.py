@@ -198,7 +198,7 @@ def resource_snapshot(node, app_id, size):
         return result
     result.update(fresh=True, sampledAt=stamp)
     for key in ("availableMiB", "memoryMiB", "activeStreams", "warmingStreams", "maxStreams",
-                "cycleMs", "budgetMs", "branchMs"):
+                "cycleMs", "budgetMs", "equivalentMs", "branchMs"):
         value = sampled.get(key)
         if key in ("memoryMiB", "availableMiB") and value is None:
             value = status.get(key)

@@ -110,7 +110,7 @@
             <p v-if="t.Issues">{{ Object.values(t.Issues).join('、') }}</p>
             <img v-if="node.online&&status.preview?.[t.ID]" :src="'data:image/jpeg;base64,'+status.preview[t.ID]" alt="任务画面">
           </div>
-          <div><span>{{taskState(t).label}}</span><p v-if="taskState(t).plan">设备时间 {{taskState(t).plan}}</p></div>
+          <div><span>{{taskState(t).label}}</span><p v-if="status.taskStatus?.[t.ID]?.sampleFPS">检测频率上限 {{status.taskStatus[t.ID].sampleFPS}} 帧/秒</p><p v-if="taskState(t).plan">设备时间 {{taskState(t).plan}}</p></div>
         </div>
         <p v-if="status.mediaConsent">现场许可 · 告警图片{{status.mediaConsent.alerts?'允许同步':'仅留本机'}} · 样本回流{{status.mediaConsent.returnSamples?'允许人工复核':'未授权'}} · 远程预览{{status.mediaConsent.preview?'允许申请':'未授权'}}</p>
         <details v-if="node.online && status.mediaConsent?.alerts && status.events?.length"><summary>近期告警 · {{status.events.length}}</summary><el-button text @click="loadHistory">查看 24 小时内最近 100 条</el-button>
@@ -255,7 +255,7 @@
                   <template v-if="row.Resources?.fresh">
                     <p>采集于 {{stamp(row.Resources.sampledAt)}} · 可用存储 {{row.Resources.availableMiB??'未知'}} MiB · 可用内存 {{row.Resources.memoryMiB??'未知'}} MiB</p>
                     <p v-if="row.Resources.maxStreams">运行 {{row.Resources.activeStreams??'未知'}} 路 · 预热 {{row.Resources.warmingStreams??'未知'}} 路 · 运行上限 {{row.Resources.maxStreams}} 路</p>
-                    <p v-if="row.Resources.cycleMs!=null">最近单轮 {{row.Resources.cycleMs}} ms · 预算 {{row.Resources.budgetMs??'未知'}} ms<span v-if="row.Resources.branchMs!=null"> · 此应用实测 {{row.Resources.branchMs}} ms</span></p>
+                    <p v-if="row.Resources.cycleMs!=null||row.Resources.equivalentMs!=null"><template v-if="row.Resources.equivalentMs!=null">按任务频率折算 {{row.Resources.equivalentMs}} ms</template><template v-else>最近单轮 {{row.Resources.cycleMs}} ms</template> · 预算 {{row.Resources.budgetMs??'未知'}} ms<span v-if="row.Resources.branchMs!=null"> · 此应用实测 {{row.Resources.branchMs}} ms</span></p>
                     <p v-if="!row.Resources.maxStreams">设备未上报完整运行负载，建议在现场核对。</p>
                   </template>
                   <p class="failed" v-for="note in resourceWarnings(row.Resources)" :key="note">{{note}}</p>

@@ -9,9 +9,10 @@
         <el-select aria-label="客户账户" :model-value="customer?.id" :disabled="busy || customers.length<2" @change="selectCustomer">
           <el-option v-for="c in customers" :key="c.id" :label="c.name" :value="c.id"/>
         </el-select>
-        <el-select v-if="mode!=='account'" aria-label="工作项目" :model-value="project?.id" @change="selectProject" placeholder="选择项目">
+        <el-select v-if="!store.customerWorkspace && mode!=='account'" aria-label="工作项目" :model-value="project?.id" @change="selectProject" placeholder="选择项目">
           <el-option v-for="p in customer?.projects" :key="p.id" :label="p.name" :value="p.id"/>
         </el-select>
+        <span v-if="store.customerWorkspace && project && mode!=='account'">{{project.name}}</span>
         <el-button @click="refresh" :disabled="!customer">刷新</el-button>
       </div>
     </header>

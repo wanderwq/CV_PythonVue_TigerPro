@@ -42,3 +42,26 @@ test('new browser sessions resume only their own authorized project', () => {
   assert.equal(preferredProject({...user, userInfo:{id:8}}, projects), null)
   delete globalThis.localStorage
 })
+
+import { observeProject, switchDestination } from './history.js'
+test('switching only permits a visible project and never carries old device, version or order details',()=>{
+  const visible=[{id:2},{id:3}]
+  const query={customer:'8',project:'2',app:'old',version:'4',order:'1'.repeat(32),dataset:'30',resume:'1',device:'old'}
+  for(const name of ['edgeDeploy','edgeDevices','edgeTasks'])
+    assert.deepEqual(switchDestination({name,query},8,3,visible),{name,query:{customer:8,project:3}})
+  for(const name of ['home','resources','aiBuilds','aiTraining','aiProjects','publications','aiApplications'])
+    assert.deepEqual(switchDestination({name,query},8,3,visible),{name,query:{project:3}})
+  assert.deepEqual(switchDestination({name:'unrelated',query},8,3,visible),{name:'home',query:{project:3}})
+  assert.equal(switchDestination({name:'home'},8,4,visible),null)
+})
+test('header selection follows scoped page changes and detaches after logout',()=>{
+  const seen=[]
+  const user={contextOrgId:1,userInfo:{id:10}}
+  const stop=observeProject(user,id=>seen.push(id))
+  rememberProject({...user,contextOrgId:2},2,0)
+  rememberProject({...user,userInfo:{id:11}},2,0)
+  rememberProject(user,3,0)
+  stop()
+  rememberProject(user,1,0)
+  assert.deepEqual(seen,[3])
+})
