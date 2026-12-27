@@ -211,7 +211,7 @@ class Preview:
         now = self.session.created_at + self.position if self.mode == "video" else time.time()
         self.session.frame_seq += 1
         detect = detect_image
-        if self.mode == "image" and self.pid and current_app.config.get("EDGE_P4_PREVIEW"):
+        if self.mode == "image" and getattr(self, "pid", None) and current_app.config.get("EDGE_P4_PREVIEW"):
             detect = _image_detector(self.pid, norm, graph.models, detect_image)
         rt._tick(self.session, raw, img, now, detect, debug=True)
         packet = graph.outputs[key]

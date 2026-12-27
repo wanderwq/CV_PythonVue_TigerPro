@@ -1,0 +1,400 @@
+"""Project-bound event, sample review, rollout and self-service operations."""
+import base64
+import hashlib
+import os
+import re
+import time
+from pathlib import Path
+from flask import Blueprint, current_app, jsonify, request, send_file
+from werkzeug.exceptions import Forbidden
+from sqlalchemy.exc import IntegrityError
+from extensions import db
+from models.project import ControlRecord, FleetNode, FleetJob, DeviceClaim, Activity
+from models.training import TrainingDataset
+from security import current_user, permission_required, has_perm
+from routes.projects import project_for
+from services import account_preview, asset_access, resource_hub, customer_limits, fleet
+from services import v5_events as ev, v5_hooks as hooks
+from services.v5_events import Entry
+
+v5_ops_bp=bp=Blueprint('v5_ops',__name__,url_prefix='/api/ai/projects/<int:pid>/operations')
+
+
+@bp.errorhandler(ValueError)
+@bp.errorhandler(IntegrityError)
+@bp.errorhandler(OSError)
+def invalid(exc):
+    db.session.rollback()
+    return jsonify(code=409,message=str(exc) if isinstance(exc,ValueError) else '文件或版本发生冲突，请核对后刷新'),409
+
+
+def scope(pid,perm='ai:edge:operate',manage=False):
+    resource_hub.enabled(request.method!='GET')
+    p=project_for(pid,manage)
+    account_preview.account_info(p.org,pid,project_for,manage)
+    if not has_perm(current_user(),perm):
+        raise Forbidden('请联系管理员申请项目操作权限')
+    return dict(org=p.org,project=pid)
+
+
+def ok(data):
+    return jsonify(code=0,data=data)
+
+
+def body():
+    d=request.get_json()
+    if not isinstance(d,dict):
+        raise ValueError('请求数据无效')
+    return d
+
+
+def get(sc,kind,i):
+    obj=ev.log(sc,kind).filter_by(id=account_preview.integer(i,1)).first()
+    if not obj:
+        raise Forbidden('记录不在当前项目')
+    return obj
+
+
+def public(item):
+    return dict(item.data,id=item.id,uid=item.uid,device=item.device,state=item.state,stamp=item.stamp)
+
+
+def can_review():
+    return has_perm(current_user(),'ai:training:edit')
+
+
+def supervisor(pid):
+    return current_user().is_admin or project_for(pid).owner==current_user().id
+
+
+@bp.get('/events')
+@permission_required('ai:edge:list')
+def events(pid):
+    sc=scope(pid)
+    hooks.start()
+    q=ev.log(sc,'event')
+    totals=dict(q.with_entities(Entry.state,db.func.count()).group_by(Entry.state).all())
+    if request.args.get('state'):
+        q=q.filter_by(state=request.args['state'])
+    if request.args.get('device'):
+        q=q.filter_by(device=request.args['device'])
+    if request.args.get('conflicts'):
+        q=q.filter(Entry.data['conflict'].as_boolean().is_(True))
+    if request.args.get('search'):
+        text=request.args['search'].strip()[:80]
+        q=q.filter(db.or_(*(Entry.data[k].as_string().contains(text,autoescape=True)
+                            for k in ('task','app','camera','label','owner'))))
+    page=max(1,request.args.get('page',1,type=int))
+    items=q.order_by(Entry.id.desc()).offset((page-1)*25).limit(25)
+    return ok(dict(rows=[public(x) for x in items],total=q.count(),totals=totals,
+                   supervisor=supervisor(pid),review=can_review()))
+
+
+@bp.get('/events/<int:i>')
+@permission_required('ai:edge:list')
+def detail(pid,i):
+    case=get(scope(pid),'event',i)
+    sc=ev.context(case)
+    history=ev.log(sc,'action').filter(Entry.data['event'].as_string()==case.uid).order_by(Entry.id)
+    node=FleetNode.query.filter_by(id=case.device,project=pid,org=case.org).first()
+    claim=db.session.get(DeviceClaim,case.device)
+    image=None
+    if node and fleet.now()-node.seen<25 and not (claim and claim.frozen):
+        archive=ControlRecord.query.filter_by(org=case.org,project=pid,kind='events',subject=node.id).first()
+        valid=fleet.approved_events(node.status,(archive.data.get('events',[]) if archive else []))
+        image=next((x.get('image') for x in valid if x.get('eventId')==case.uid),None)
+    return ok(dict(case=public(case),history=[public(x) for x in history],image=image))
+
+
+@bp.post('/events/<int:i>/actions')
+@permission_required('ai:edge:list')
+def act(pid,i):
+    sc=scope(pid)
+    d=body()
+    if not ev.HEX.fullmatch(str(d.get('id'))) or type(d.get('base'))!=int:
+        raise ValueError('缺少操作编号或版本')
+    with fleet.serial():
+        case=get(sc,'event',i)
+        d['time']=fleet.now()
+        result=ev.change(case,d,'云端 #'+str(current_user().id),supervisor(pid))
+        db.session.commit()
+        return ok(dict(result=result,case=public(case)))
+
+
+def draft_path(ds,pid):
+    asset_access.require_owner(ds)
+    base=Path(current_app.config['UPLOAD_FOLDER']).resolve()/'datasets'
+    path=base/str(ds.id)
+    if (ds.status!='draft' or (path/'raw/images').resolve()!=path/'raw/images' or
+            not (path/'.project').is_file() or (path/'.project').read_text().strip()!=str(pid)):
+        raise ValueError('仅可选择当前项目未冻结的草稿')
+    return path/'raw'
+
+
+@bp.get('/samples')
+@permission_required('ai:edge:list')
+def samples(pid):
+    sc=scope(pid,'ai:training:edit')
+    targets=[]
+    for ds in TrainingDataset.query.filter_by(status='draft',work_org=sc['org']):
+        try:
+            draft_path(ds,pid)
+        except (ValueError,Forbidden):
+            continue
+        targets.append(dict(id=ds.id,name=ds.name))
+    count,size=ev.capacity(sc['org'])
+    items=ev.log(sc,'sample').order_by(Entry.id.desc()).limit(100)
+    policies=[]
+    for p in ev.log(sc,'policy').all():
+        epoch=ev.clean(p.data.get('epoch'))
+        if epoch:
+            policies.append(dict(public(p),revoked=bool(ev.log(ev.context(p),'revoked').filter_by(uid=epoch).first())))
+    return ok(dict(rows=[public(x) for x in items],count=count,size=size,targets=targets,policies=policies))
+
+
+@bp.post('/policy/<int:i>/revoke')
+@permission_required('ai:edge:list')
+def revoke(pid,i):
+    sc=scope(pid,'ai:edge:manage',True)
+    with fleet.serial():
+        policy=get(sc,'policy',i)
+        epoch=ev.clean(policy.data.get('epoch'))
+        if not epoch or epoch!=ev.clean(body().get('epoch')):
+            raise ValueError('现场许可已经变化，请刷新')
+        binding=ev.context(policy)
+        if not ev.log(binding,'revoked').filter_by(uid=epoch).first():
+            ev.row(binding,'revoked',epoch,dict(actor=current_user().id))
+        db.session.commit()
+    return ok(True)
+
+
+@bp.get('/samples/<int:i>')
+@permission_required('ai:edge:list')
+def sample_view(pid,i):
+    sample=get(scope(pid,'ai:training:edit'),'sample',i)
+    if not sample.content or sample.stamp<=fleet.now()-ev.SAMPLE_TTL:
+        raise ValueError('此样本已清理')
+    res=ok(dict(image=base64.b64encode(sample.content).decode(),digest=sample.data['digest']))
+    res.headers['Cache-Control']='no-store'
+    return res
+
+
+@bp.post('/samples/<int:i>/review')
+@permission_required('ai:edge:list')
+def review(pid,i):
+    sc=scope(pid,'ai:training:edit')
+    d=body()
+    with fleet.serial():
+        sample=get(sc,'sample',i)
+        if d.get('digest')!=sample.data['digest']:
+            raise ValueError('请先核对脱敏预览')
+        if sample.state!='waiting':
+            return ok(public(sample))
+        if not sample.content or sample.stamp<=fleet.now()-ev.SAMPLE_TTL:
+            raise ValueError('待审样本已过期')
+        data=dict(sample.data,reviewer=current_user().id,reviewed=fleet.now(),comment=ev.clean(d.get('comment')))
+        if d.get('action')=='reject':
+            sample.state,sample.data,sample.content,sample.size='rejected',data,None,0
+            db.session.commit()
+        elif d.get('action')=='accept':
+            ds=TrainingDataset.query.filter_by(work_org=sc['org'],id=account_preview.integer(d.get('dataset'),1)).first()
+            if not ds:
+                raise Forbidden()
+            raw=draft_path(ds,pid)
+            with customer_limits.staging(sc['org'],raw) as temp:
+                name='review_'+sample.data['digest']+'.jpg'
+                new=not (raw/'images'/name).exists()
+                if new:
+                    (temp/'images').mkdir(exist_ok=True)
+                    (temp/'images'/name).write_bytes(sample.content)
+                elif hashlib.sha256((raw/'images'/name).read_bytes()).hexdigest()!=sample.data['digest']:
+                    raise ValueError('已有同名文件内容不同')
+                with customer_limits.publish(sc['org'],raw,temp):
+                    data.update(dataset=ds.id,added=sample.size if new else 0,file=name)
+                    sample.state,sample.data,sample.content,sample.size='accepted',data,None,0
+                    db.session.add(Activity(project=pid,author=current_user().id,action='脱敏样本已入库',
+                        info=dict(datasetId=ds.id,file=name,sample=i,added=data['added'])))
+                    db.session.commit()
+        else:
+            raise ValueError('请选择审核动作')
+        return ok(public(sample))
+
+
+@bp.get('/notifications')
+@permission_required('ai:edge:list')
+def messages(pid):
+    sc=scope(pid)
+    uid=str(current_user().id)
+    seen=ev.log(sc,'read').filter_by(uid=uid).first()
+    after=seen.data['last'] if seen else 0
+    cfg=ControlRecord.query.filter_by(**sc,kind='v5hook',subject='subscription').first()
+    items=ev.log(sc,'notice').order_by(Entry.id.desc()).limit(100)
+    result=dict(rows=[public(x) for x in items],last=after)
+    if supervisor(pid):
+        result.update(config={k:cfg.data[k] for k in ('enabled','url')} if cfg else {},
+            deliveries=[public(x) for x in ev.log(sc,'delivery').order_by(Entry.id.desc()).limit(30)])
+    return ok(result)
+
+
+@bp.post('/notifications')
+@permission_required('ai:edge:list')
+def configure(pid):
+    sc=scope(pid)
+    d=body()
+    uid=current_user().id
+    with fleet.serial():
+        if d.get('action')=='read':
+            mark=ev.log(sc,'read').filter_by(uid=str(uid)).first()
+            if not mark:
+                mark=ev.row(dict(sc,device='',binding=''),'read',str(uid),dict(last=0))
+            end=get(sc,'notice',d.get('last'))
+            mark.data=dict(last=max(mark.data['last'],end.id))
+        else:
+            project_for(pid,True)
+            cfg=ControlRecord.query.filter_by(**sc,kind='v5hook',subject='subscription').first()
+            if d.get('action')=='save':
+                if not cfg:
+                    cfg=ControlRecord(**sc,kind='v5hook',subject='subscription',actor=uid,data={})
+                    db.session.add(cfg)
+                if d.get('enabled') is True:
+                    hooks.target(d.get('url',''))
+                    key=d.get('key') or cfg.data.get('key')
+                    if not isinstance(key,str) or not 24<=len(key)<=200:
+                        raise ValueError('请提供至少 24 位的接收端签名密钥')
+                    cfg.data=dict(url=d['url'],enabled=True,key=key,rev=os.urandom(16).hex())
+                else:
+                    cfg.data=dict(enabled=False,url='',rev=os.urandom(16).hex())
+                cfg.actor=uid
+            elif d.get('action')=='test' and cfg and cfg.data.get('enabled'):
+                hooks.enqueue(dict(sc,device='',binding=''),os.urandom(16).hex(),dict(test=True,project=pid),cfg)
+            elif d.get('action')=='retry' and cfg and cfg.data.get('enabled'):
+                item=get(sc,'delivery',d.get('delivery'))
+                if item.state!='failed' or cfg.data['rev']!=item.data['rev']:
+                    raise ValueError('无法重试已变更的订阅')
+                item.state='queued'
+                item.data=dict(item.data,due=fleet.now(),attempt=0)
+            else:
+                raise ValueError('请先启用回调')
+        db.session.commit()
+    hooks.start()
+    return ok(True)
+def fleet_info(sc):
+    boxes=[]
+    for node in FleetNode.query.filter_by(**sc):
+        claim=db.session.get(DeviceClaim,node.id)
+        stat=node.status or {}
+        last=FleetJob.query.filter_by(device=node.id,project=node.project,state='done').filter(
+            FleetJob.op.in_(('bind','unbind'))).order_by(FleetJob.seq.desc()).first()
+        if not last or last.op!='bind':
+            continue
+        health=stat.get('v5Health') or {}
+        approval=health.get('approval') or {}
+        online=fleet.now()-node.seen<25
+        blockers=list(health.get('blockers') or [])
+        if claim and claim.frozen:
+            blockers.append('设备已冻结')
+        if not online:
+            blockers.append('未收到近期心跳')
+        if not health:
+            blockers.append('当前版本尚未提供完整健康数据')
+        if node.pending:
+            blockers.append('有订单待确认')
+        if any(stat.get('usage',{}).values()):
+            blockers.append('应用正在运行')
+        boxes.append(dict(device=node.id,name=last.detail['order'].get('Name') or node.id[-6:],
+            online=online,seen=node.seen,version=stat.get('version',''),previous=stat.get('previousSuite',''),
+            health={k:v for k,v in health.items() if k!='approval'},issues=blockers,
+            approved=approval.get('version') if approval.get('until',0)>fleet.now() else None))
+    return boxes
+
+
+def releases():
+    folder=fleet.TRUST/'suite'
+    return sorted([f.stem for f in folder.glob('7.*.tgz') if re.fullmatch(r'7\.\d+\.\d+',f.stem)
+                   and f.is_file() and not f.is_symlink()],key=lambda v:tuple(map(int,v.split('.'))),reverse=True)
+
+
+def readiness(plan,boxes):
+    orders=[]
+    state='ready'
+    for job in plan.data['jobs']:
+        current=db.session.get(FleetJob,job['order'])
+        box=next((b for b in boxes if b['device']==job['device']),None)
+        if current and current.state in ('failed','cancelled'):
+            status='failed'
+        elif not current or current.state!='done':
+            status='pending'
+        elif not box or box['version']!=plan.data['version'] or box['issues'] or not box['health'].get('ready'):
+            status='unhealthy'
+        else:
+            status='done'
+        orders.append(dict(job,state=status))
+        if status!='done':
+            state='blocked'
+    if state=='ready' and len(orders)==len(plan.data['targets']):
+        state='done'
+    return dict(public(plan),jobs=orders,gate=state)
+
+
+@bp.get('/devices')
+@permission_required('ai:edge:list')
+def devices(pid):
+    sc=scope(pid,'ai:edge:list')
+    boxes=fleet_info(sc)
+    admin=current_user().is_admin and has_perm(current_user(),'ai:edge:manage')
+    batches=ev.log(sc,'rollout').order_by(Entry.id.desc()).limit(20)
+    return ok(dict(boxes=boxes,admin=admin,versions=releases() if admin else [],
+        batches=[readiness(plan,boxes) for plan in batches] if admin else [],
+        package=(fleet.TRUST/'suite'/'install-bm1684x.tgz').is_file()))
+
+
+@bp.get('/installer')
+@permission_required('ai:edge:list')
+def installer(pid):
+    scope(pid,'ai:edge:list')
+    f=fleet.TRUST/'suite'/'install-bm1684x.tgz'
+    if not f.is_file() or f.is_symlink():
+        raise ValueError('当前没有通过预检的安装包')
+    return send_file(f,as_attachment=True,download_name=f.name,conditional=False)
+
+
+@bp.post('/rollouts')
+@permission_required('ai:edge:manage')
+def rollouts(pid):
+    if not current_user().is_admin:
+        raise Forbidden()
+    sc=scope(pid,'ai:edge:manage',True)
+    d=body()
+    with fleet.serial():
+        boxes=fleet_info(sc)
+        if d.get('action')=='plan':
+            version,targets=d.get('version'),d.get('targets')
+            if (version not in releases() or not isinstance(targets,list) or not 1<=len(targets)<=64
+                    or len(set(targets))!=len(targets) or not set(targets)<={x['device'] for x in boxes}):
+                raise ValueError('请指定有效版本和本项目设备')
+            plan=ev.row(dict(sc,device='',binding=''),'rollout',os.urandom(16).hex(),
+                dict(actor=current_user().id,targets=targets,jobs=[],version=version),'waiting')
+        else:
+            plan=get(sc,'rollout',d.get('id'))
+            if d.get('action')=='pause':
+                plan.state='paused'
+            elif d.get('action')=='resume':
+                plan.state='waiting'
+            elif d.get('action')=='next':
+                if (plan.state=='paused' or readiness(plan,boxes)['gate']!='ready' or
+                        d.get('offset')!=len(plan.data['jobs'])):
+                    raise ValueError('批次已变化或存在未通过健康检查的设备，请先核对')
+                offset=len(plan.data['jobs'])
+                # Each step is manually confirmed. Never fan out to devices outside the frozen list.
+                device=plan.data['targets'][offset]
+                box=next((x for x in boxes if x['device']==device),None)
+                if not box or box['issues'] or box['approved']!=plan.data['version']:
+                    raise ValueError('设备不满足升级条件，请先在现场批准本次版本并核对健康状态')
+                rid=hashlib.sha256((plan.uid+device).encode()).hexdigest()[:32]
+                order=fleet.submit(dict(Org=sc['org'],Project=pid,Actor=current_user().id),
+                    dict(op='upgrade',device=device,confirm=device,request=rid,batch=plan.uid),rollout=plan.data)
+                plan.data=dict(plan.data,jobs=plan.data['jobs']+[dict(device=device,order=order['id'])])
+            else:
+                raise ValueError('无效批次操作')
+        db.session.commit()
+        return ok(readiness(plan,boxes))

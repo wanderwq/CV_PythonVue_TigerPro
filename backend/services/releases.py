@@ -304,6 +304,11 @@ def snapshot_data(ds, dest, parent=None, negative=False, group_sources=False, *,
                         raise ValueError(f"样本 {stem} 有未解决的复核意见")
                     if row.get("reviewer"):
                         reviewers.add(row["reviewer"])
+        from services.v5_labels import verify_snapshot
+        decisions = verify_snapshot(ds, classes, files, seen)
+        if decisions:
+            manifest["labelReviews"] = decisions
+            reviewers.update("user:" + str(r["reviewer"]) for r in decisions)
         manifest["sourceGroups"] = groups
         manifest["reviewers"] = sorted(reviewers)
         manifest["splitBasis"] = "按拍摄来源分组" if groups else "沿用构建或派生划分"

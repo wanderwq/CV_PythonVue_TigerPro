@@ -32,6 +32,10 @@ from .squat import squat_bp
 from .radar import radar_bp
 from .offshore_fire import offshore_fire_bp
 from .moss_live import moss_live_bp
+from .v5_contracts import v5_contracts_bp
+from services import v5_queue  # register the build lease table before db.create_all()
+from .v5_ops import v5_ops_bp
+from .v5_quality import v5_quality_bp
 
 all_blueprints = [auth_bp, user_bp, role_bp, dept_bp, job_bp, menu_bp, organization_bp, organization_type_bp, ai_model_bp,
                   camera_bp, water_level_bp, training_bp, badminton_bp, face_bp, reid_bp, alert_bp,
@@ -44,6 +48,7 @@ all_blueprints.append(squat_bp)
 all_blueprints.append(radar_bp)
 all_blueprints.append(offshore_fire_bp)
 all_blueprints.append(moss_live_bp)
+all_blueprints.extend([v5_ops_bp, v5_quality_bp, v5_contracts_bp])
 
 __all__ = ["all_blueprints", "auth_bp", "user_bp", "role_bp", "dept_bp", "job_bp", "menu_bp",
            "ai_model_bp", "camera_bp", "water_level_bp", "training_bp", "badminton_bp", "face_bp",

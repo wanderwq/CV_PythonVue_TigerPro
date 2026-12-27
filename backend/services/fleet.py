@@ -327,7 +327,7 @@ def public(job):
                 app=job.detail["order"].get("App",{}).get("Name"),streams=job.detail["order"].get("App",{}).get("Streams"))
 
 
-def submit(scope, body):
+def submit(scope, body, *, rollout=None):
     if not isinstance(body, dict):
         raise ValueError("请求格式错误")
     access(text(body, "op"))
@@ -396,6 +396,13 @@ def submit(scope, body):
             if not release.is_file():
                 raise ValueError("融合版升级包尚未就绪")
             version=release.read_text().strip()
+            if rollout:
+                approval=(node.status.get('v5Health') or {}).get('approval') or {}
+                if (approval.get('version')!=rollout['version'] or not approval.get('session')
+                        or int(approval.get('until',0))<=now()):
+                    raise ValueError("请现场管理员确认本次维护版本和时间")
+                version=rollout['version']
+                extra['v5Approval']=dict(session=approval['session'],version=version)
         if data["Action"]=="restore":
             version=node.status.get("previousSuite","")
         if not re.fullmatch(r"7[.]\d+[.]\d+",version):
@@ -829,6 +836,8 @@ def attach_fleet(bp, project_for):
         device = text(body, "device")
         peer(device, pid, scope["Org"])
         node = FleetNode.query.filter_by(id=device, project=pid, org=scope["Org"]).first_or_404()
+        if node.status.get("v5Health") is not None:
+            raise ValueError("升级后的盒子请在事件中心审核现场授权的脱敏样本")
         archive=ControlRecord.query.filter_by(org=scope["Org"],project=pid,kind="events",subject=device).first()
         events=node.status.get("events",[])+(archive.data.get("events",[]) if archive else [])
         event = next((e for e in events if
@@ -903,6 +912,7 @@ def attach_fleet(bp, project_for):
         if not isinstance(status, dict) or not isinstance(status.get("mediaConsent",{}),dict):
             raise ValueError("遥测数据无效")
         reply = dict(nonce=nonce)
+        sync=status.pop('v5Sync',None)
         with serial():
             node = db.session.get(FleetNode, device)
             if node and (node.org, node.project) == (org, pid):
@@ -917,6 +927,23 @@ def attach_fleet(bp, project_for):
                 if "mediaConsent" in status and (status.get("mediaConsent") or {}).get("preview") is not True:
                     status.pop("preview", None)
                 node.status = dict(status, _local=local, _seen=[nonce]+recent[:96], _stamp=msg["time"])
+                if isinstance(sync,dict) and not (claim and claim.frozen):
+                    from services import v5_events
+                    latest = FleetJob.query.filter(FleetJob.device==device, FleetJob.project==pid,
+                        FleetJob.op.in_(('bind','unbind')), FleetJob.state=='done').order_by(FleetJob.seq.desc()).first()
+                    if latest and latest.op=='bind' and msg.get('seq')==node.seq:
+                        old = ControlRecord.query.filter_by(org=org,project=pid,kind="v5binding",subject=device).first()
+                        binding=sync.get("binding")
+                        if not old or old.data.get("order")!=latest.id or old.data.get("binding")==binding:
+                            from services import v5_hooks
+                            v5_hooks.start()
+                            ack=v5_events.accept(node,sync,now())
+                            if ack:
+                                reply['v5Sync']=ack
+                                if not old:
+                                    old=ControlRecord(org=org,project=pid,kind='v5binding',subject=device,actor=0)
+                                    db.session.add(old)
+                                old.data=dict(order=latest.id,binding=binding)
                 job = db.session.get(FleetJob, node.pending) if node.pending else None
                 if status.get("events"):
                     archive=ControlRecord.query.filter_by(org=org,project=pid,kind="events",subject=device).first()

@@ -308,6 +308,7 @@ function resetImage() {
   snapshot.value = '[]'
 }
 
+let labelRevision
 async function loadCurrentImage() {
   resetImage()
   if (!datasetId.value || !currentStem.value) return
@@ -323,6 +324,7 @@ async function loadCurrentImage() {
     image.src = imgUrl.value
     await image.decode()
     if (request !== imageRequest) return
+    labelRevision = res.data.revision
     boxes.value = res.data.boxes || []
     snapshot.value = JSON.stringify(boxes.value)
     img.value = image
@@ -337,9 +339,10 @@ async function saveLabels() {
   try {
     const submitted = JSON.stringify(boxes.value)
     const request = imageRequest
-    const res = await trainingApi.saveAnnotateLabels(datasetId.value, currentStem.value, { boxes: boxes.value })
+    const res = await trainingApi.saveAnnotateLabels(datasetId.value, currentStem.value, { boxes: boxes.value, revision: labelRevision })
     emit('saved')
     if (request !== imageRequest) return
+    labelRevision = res.data.revision
     snapshot.value = submitted
     stats.value = res.data.stats || stats.value
     const s = samples.value[currentIdx.value]

@@ -89,6 +89,10 @@ const routes = [
       { path: 'camera/wall', name: 'cameraWall', component: () => import('../views/camera/wall/index.vue'), meta: { title: '实时监控大屏' } },
       { path: 'ai/water', name: 'aiWater', component: () => import('../views/ai/water/index.vue'), meta: { title: '水位检测' } },
       { path: 'ai/badminton', name: 'aiBadminton', component: () => import('../views/ai/badminton/index.vue'), meta: { title: '羽毛球分析' } },
+      { path:'ai/events',name:'v5Events',component:()=>import('../views/ai/V5Operations.vue'),meta:{title:'事件中心'} },
+      { path:'ai/fleet-health',name:'v5Health',component:()=>import('../views/ai/V5Operations.vue'),meta:{title:'设备健康与安装'} },
+      { path:'ai/market',name:'v5Quality',component:()=>import('../views/ai/V5Quality.vue'),meta:{title:'应用商城与质量'} },
+      { path:'ai/contracts',name:'v5Contracts',component:()=>import('../views/ai/V5Contracts.vue'),meta:{title:'合同与对账'} },
       { path: 'ai/edge-deploy', name: 'edgeDeploy', component: () => import('../views/ai/Edge.vue'), meta: { title: '应用下发' } },
       { path: 'ai/edge-tasks', name: 'edgeTasks', component: () => import('../views/ai/Edge.vue'), meta: { title: '任务状态' } },
       { path: 'ai/edge-devices', name: 'edgeDevices', component: () => import('../views/ai/Edge.vue'), meta: { title: '盒子管理' } },
@@ -148,6 +152,7 @@ router.beforeEach(async (to, from) => {
     }
   }
   const permission = {
+    v5Quality:'ai:edge:list',v5Events:'ai:edge:operate',v5Health:'ai:edge:list',v5Contracts:'ai:contracts:read',
     aiBuilds:'ai:training:list', resources:'ai:resource:list', edgeDeploy:'ai:edge:list', edgeTasks:'ai:edge:list', edgeDevices:'ai:edge:list', edgeLicenses:'ai:edge:list',
     aiProjects:'ai:training:list', aiTraining:'ai:training:list',
     aiModel:'ai:model:list', aiModelConvert:'ai:model:list',

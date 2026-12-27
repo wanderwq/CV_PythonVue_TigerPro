@@ -86,6 +86,12 @@ def model_identity(item):
 
 
 def catalog(org, pid):
+    from services.v5_market import authorized
+    apps = source_catalog(org, pid)
+    return authorized(org, pid, apps) if current_app.config.get("EDGE_V4_PREVIEW") else apps
+
+
+def source_catalog(org, pid):
     if not pid or not has_perm(current_user(), "ai:edge:deliver"):
         return []
     apps = [dict(ID=key, Name=name, Version=v, Models=models, Chip="BM1684X", Sample=True)
@@ -237,6 +243,9 @@ def validated(body, scope):
                     integer(coord,0,1000)
             integer(v["Confidence"], 1, 100)
             integer(v["Interval"], 0, 86400)
+    if op in ("activate", "quote"):
+        from services.v5_contracts import guard_activation
+        guard_activation(scope["Org"], data["Code"])
     return data
 
 

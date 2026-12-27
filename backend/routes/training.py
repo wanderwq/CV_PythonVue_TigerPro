@@ -661,8 +661,13 @@ def annotate_labels_get(did, stem):
         return jsonify(code=404, message="图片不存在"), 404
     lbl_path = get_sample_label_path(raw_dir, stem)
     class_names = ds.class_list()
-    boxes = read_yolo_labels(lbl_path, class_names)
-    return jsonify(code=0, data={"stem": stem, "boxes": boxes, "classNames": class_names})
+    from services import v5_labels
+    with v5_labels.lock(raw_dir):
+        image, lbl_path = v5_labels.paths(raw_dir, stem)
+        boxes = read_yolo_labels(lbl_path, class_names)
+        revision = v5_labels.revision(image, lbl_path, class_names)
+    return jsonify(code=0, data={"stem": stem, "boxes": boxes, "classNames": class_names,
+                                 "revision": revision})
 
 
 @training_bp.put("/datasets/<int:did>/annotate/labels/<stem>")
@@ -682,7 +687,16 @@ def annotate_labels_put(did, stem):
     boxes = data.get("boxes") or []
     lbl_path = get_sample_label_path(raw_dir, stem)
     try:
-        count = write_yolo_labels(lbl_path, boxes, class_names)
+        from services import v5_labels
+        with v5_labels.lock(raw_dir):
+            image, lbl_path = v5_labels.paths(raw_dir, stem)
+            if ("revision" in data and
+                    data["revision"] != v5_labels.revision(image, lbl_path, class_names)):
+                return jsonify(code=409, message="此样本已更新，请重新载入再保存"), 409
+            if v5_labels.in_review(ds, stem):
+                return jsonify(code=409, message="此图已进入辅助标注流程，请在应用商城与质量中复核修改"), 409
+            count = write_yolo_labels(lbl_path, boxes, class_names)
+            revision = v5_labels.revision(image, lbl_path, class_names)
     except ValueError as e:
         return jsonify(code=400, message=str(e)), 400
     ds.status = "draft"
@@ -691,6 +705,7 @@ def annotate_labels_put(did, stem):
     return jsonify(code=0, message=f"已保存 {count} 个标注框", data={
         "stem": stem,
         "boxCount": count,
+        "revision": revision,
         "stats": stats,
     })
 
@@ -702,8 +717,12 @@ def annotate_labels_delete(did, stem):
     ds = TrainingDataset.query.get_or_404(did)
     raw_dir = _dataset_dir(did) / "raw"
     lbl_path = get_sample_label_path(raw_dir, stem)
-    if lbl_path.is_file():
-        lbl_path.unlink()
+    from services import v5_labels
+    with v5_labels.lock(raw_dir):
+        if v5_labels.in_review(ds, stem):
+            return jsonify(code=409, message="此图已进入辅助标注流程，不能直接删除标签"), 409
+        if lbl_path.is_file():
+            lbl_path.unlink()
     ds.status = "draft"
     db.session.commit()
     stats = annotation_stats(raw_dir)

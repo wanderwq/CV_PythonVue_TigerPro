@@ -726,6 +726,9 @@ def seed_ai_menus():
                               (2614, "导入 PT", "pt"), (2615, "导入 ONNX", "onnx"),
                               (2616, "审核模型", "review")]:
         _ensure_ai_menu(mid, 260, name, "F", "ai:resource:" + action)
+    for mid, name, action in [(2621,"合同查看","read"), (2622,"合同与收款","manage"),
+                              (2623,"合同复核","review"), (2624,"合同发码","issue"), (2625,"合同对账","reconcile")]:
+        _ensure_ai_menu(mid,260,name,"F","ai:contracts:"+action)
     _ensure_ai_menu(2604, 260, "训练删除", "F", "ai:training:remove")
     _regroup_model_menus()
     _regroup_eva_pipeline_menus()

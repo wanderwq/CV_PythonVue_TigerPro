@@ -146,7 +146,7 @@ def attach(bp, project_for):
     @bp.route("/<int:pid>/app-example/<string:app>/<int:version>", methods=["GET", "PUT", "DELETE"])
     @permission_required("ai:edge:deliver")
     def example(pid, app, version):
-        from services.account_preview import catalog as available
+        from services.account_preview import source_catalog as available
         write = request.method in ("PUT", "DELETE")
         p = scope(pid, write)
         if write:

@@ -33,7 +33,7 @@ export function activeMenuKey({ path, query }) {
   return path
 }
 
-export function buildNavigation(routers, canListModels, canManageApps = true, canListEdge = false, canListResources = false, customer = false) {
+export function buildNavigation(routers, canListModels, canManageApps = true, canListEdge = false, canListResources = false, customer = false, v5 = null) {
   const available = new Map(leaves(routers).map(m => [m.path, m]))
   // The workshop is a client route. The scenarios page also supports older menu seeds.
   available.delete('/index')
@@ -156,6 +156,20 @@ export function buildNavigation(routers, canListModels, canManageApps = true, ca
       { ...account, name:'套餐与用量', alias:'账户授权 激活套餐 续费' }
     ]})
   }
+  if (v5 && canListEdge) {
+    const first = sections[0].items
+    const market = {path:'/ai/market',name:'应用商城与质量',icon:'Shop',alias:'智能标注 评测 上架'}
+    const health = {path:'/ai/fleet-health',name:'设备健康与安装',icon:'FirstAidKit',alias:'设备自检 兼容性 升级'}
+    if (customer) {
+      first.find(s=>s?.key==='apps').children.unshift(market)
+      first.find(s=>s?.key==='devices').children.push(health)
+    } else {
+      first.splice(1,0,market)
+      sections[1].items[0].children.push(health)
+    }
+    if (v5.events) first.splice(1,0,{path:'/ai/events',name:'事件中心',icon:'Bell',alias:'告警 站内消息 样本回流'})
+  }
+  if (v5?.contracts) sections[0].items.push({path:'/ai/contracts',name:'合同与对账',icon:'Tickets'})
   return sections.map(s => ({ ...s, items: s.items.filter(Boolean) })).filter(s => s.items.length)
 }
 

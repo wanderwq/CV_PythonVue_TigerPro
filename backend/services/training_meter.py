@@ -15,7 +15,7 @@ def total_ms(session, org):
 
 class TrainingMeter:
     def __init__(self, job):
-        self.enabled = current_app.config.get("EDGE_V4_PREVIEW", False)
+        self.enabled = current_app.config.get("EDGE_V4_PREVIEW", False) or current_app.config.get("TRAINING_METER_ENABLED", False)
         self.org, self.job = job.work_org, job.id
         self.owner = job.owner_ref
         self.attempt = None
@@ -53,11 +53,14 @@ class TrainingMeter:
             return
         with Session(db.engine) as session:
             row = session.get(TrainingUsage, self.attempt)
+            if self.budget >= 0:
+                other=total_ms(session,self.org)-row.cards*row.milliseconds
+                elapsed=min(elapsed,max(0,(self.budget-other)//row.cards))
             row.milliseconds = max(row.milliseconds, elapsed)
             row.closed = final
             session.commit()
             self.last = elapsed
             if final:
                 self.attempt = None
-            elif 0 <= self.budget <= total_ms(session, self.org):
+            elif self.budget>=0 and self.budget-total_ms(session,self.org)<row.cards:
                 raise RuntimeError("客户 GPU 卡时已用尽，训练已停止")

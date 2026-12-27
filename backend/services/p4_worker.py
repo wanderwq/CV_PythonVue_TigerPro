@@ -1,4 +1,4 @@
-"""Single-consumer preview queue. Run only inside the isolated 8081 sandbox."""
+"""Project build queue, with one active run per customer on a shared host."""
 import json
 from types import SimpleNamespace
 from services.training_meter import TrainingMeter
@@ -289,41 +289,33 @@ def process(row):
 
 
 def consume():
-    BuildRun.query.filter(BuildRun.state.in_(ACTIVE)).update(
-        dict(state="failed", command="", error="工作进程中断，可从最近的有效断点重试"))
-    db.session.commit()
+    from services.v5_queue import claim
     while True:
         db.session.remove()
-        row = BuildRun.query.filter_by(state="queued").order_by(BuildRun.id).first()
-        if not row:
-            db.session.rollback()
+        with claim() as row:
+            if row is not None:
+                gpu=row.plan.get("device")=="gpu"
+                allowed=os.environ.get("CUDA_VISIBLE_DEVICES","")
+                token=rel.worker_actor.set(row.author)
+                try:
+                    with tenant_scope.worker_scope(row.org):
+                        process(row)
+                finally:
+                    rel.worker_actor.reset(token)
+        if row is None:
             time.sleep(2)
-            continue
-        claimed = BuildRun.query.filter_by(id=row.id,state="queued").update(dict(state="training"))
-        db.session.commit()
-        if claimed:
-            gpu=row.plan.get("device")=="gpu"
-            allowed=os.environ.get("CUDA_VISIBLE_DEVICES","")
-            token=rel.worker_actor.set(row.author)
-            try:
-                with tenant_scope.worker_scope(row.org):
-                    process(row)
-            finally:
-                rel.worker_actor.reset(token)
-            if gpu:
-                # Release the CUDA context and allocator between customers.
-                db.session.remove()
-                os.environ["CUDA_VISIBLE_DEVICES"]=allowed
-                os.execv("/venv/bin/python",["python","-B","-u","-m","services.p4_worker"])
+        elif gpu:
+            # Release the CUDA context between customers.
+            db.session.remove()
+            os.environ["CUDA_VISIBLE_DEVICES"]=allowed
+            os.execv("/venv/bin/python",["python","-B","-u","-m","services.p4_worker"])
 
 
 if __name__ == "__main__":
-    import fcntl
     from p01_wsgi import app
     import cv2
     cv2.setNumThreads(1)
     if not app.config.get("EDGE_P4_PREVIEW") or app.config["SQLALCHEMY_DATABASE_URI"] != "sqlite:////state/db/console.sqlite3":
         raise SystemExit("isolated preview required")
-    with app.app_context(), (Path(app.instance_path)/"worker.lock").open("a") as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with app.app_context():
         consume()
