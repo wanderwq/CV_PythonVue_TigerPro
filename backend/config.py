@@ -16,6 +16,7 @@ class Config:
     EDGE_P5_PREVIEW = os.getenv("EDGE_P5_PREVIEW") == "1"
     EDGE_P4_PREVIEW = os.getenv("EDGE_P4_PREVIEW") == "1"
     EDGE_V4_PREVIEW = os.getenv("EDGE_V4_PREVIEW") == "1"
+    SELF_REGISTRATION = os.getenv("SELF_REGISTRATION", "0" if EDGE_V4_PREVIEW else "1") == "1"
     EDGE_PREVIEW_SOCKET = os.getenv("EDGE_PREVIEW_SOCKET")
     EDGE_PREVIEW_TOKEN_FILE = os.getenv("EDGE_PREVIEW_TOKEN_FILE")
     EDGE_PREVIEW_WRITES = os.getenv("EDGE_PREVIEW_WRITES") == "1"

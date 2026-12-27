@@ -70,8 +70,15 @@ def login():
     return jsonify(code=0, message="登录成功", data={"token": token})
 
 
+@auth_bp.get("/registration")
+def registration():
+    return jsonify(code=0, data={"enabled": current_app.config.get("SELF_REGISTRATION", True)})
+
+
 @auth_bp.post("/register")
 def register():
+    if not current_app.config.get("SELF_REGISTRATION", True):
+        return jsonify(code=403, message="自助注册已关闭，请联系服务商开通云平台账号"), 403
     data = request.get_json(silent=True) or {}
     username = (data.get("username") or "").strip()
     password = data.get("password") or ""
@@ -105,6 +112,7 @@ def info():
         "contexts": context_choices(user),
         "contextOrgId": context,
         "authVersion": user.auth_version,
+        "customerWorkspace": bool(current_app.config.get("EDGE_V4_PREVIEW") and context and not user.is_admin),
     })
 
 

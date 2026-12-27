@@ -8,6 +8,7 @@ export const useUserStore = defineStore('user', {
   state: () => ({
     token: getStoredToken() || '',
     userInfo: null,
+    customerWorkspace: false,
     roles: [],
     perms: [],
     routers: [],
@@ -33,6 +34,7 @@ export const useUserStore = defineStore('user', {
       setContextOrgId(this.contextOrgId)
       const info = await getInfo()
       this.userInfo = info.data.user
+      this.customerWorkspace = Boolean(info.data.customerWorkspace && matchesPermission(info.data.permissions || [], 'ai:edge:list'))
       this.roles = info.data.roles || []
       this.perms = info.data.permissions || []
       this.contextOrgId = info.data.contextOrgId || null
@@ -60,6 +62,7 @@ export const useUserStore = defineStore('user', {
       this.contextRevision += 1
       this.token = ''
       this.userInfo = null
+      this.customerWorkspace = false
       this.roles = []
       this.perms = []
       this.routers = []

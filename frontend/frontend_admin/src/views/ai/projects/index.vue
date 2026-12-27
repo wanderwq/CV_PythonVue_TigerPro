@@ -18,7 +18,7 @@
         <el-button :disabled="!pid" @click="load">刷新</el-button>
       </div>
     </header>
-    <el-empty v-if="!pid" description="先新建项目，再选择已有数据集或上传新数据。不会自动迁移历史任务。" />
+    <el-empty v-if="!pid" :description="projects.length ? '请选择要使用的项目，数据和应用将保存在该项目中。' : '暂无可访问的项目。请联系项目负责人添加成员，或由有权限的同事创建项目。'" />
     <section v-else-if="state.project">
       <div class="steps" role="group" aria-label="项目步骤">
         <button v-for="(step,i) in steps" :key="step.name" :class="{chosen:step.tabs.includes(tab)}"
@@ -31,11 +31,11 @@
           :aria-pressed="i===tab" @click="tab=i">{{ tabs[i] }}</button>
       </nav>
       <div class="tools" v-if="tab === 3 && canDeploy">
-        <h3>应用部署</h3>
-          <el-button v-if="store.hasPerm('ai:edge:list') && state.project.org" @click="router.push({name:'edgeDeploy',query:{project:pid}})">边缘应用下发</el-button>
+        <h3>云端算力部署</h3>
+          <el-button v-if="store.hasPerm('ai:edge:list') && state.project.org" @click="router.push({name:'edgeDeploy',query:{project:pid}})">下发到盒子</el-button>
         <el-button type="primary" @click="router.push({path:'/ai/applications',query:{project:pid}})">应用管理与编排</el-button>
       </div>
-      <p v-if="tab === 4">这里管理项目之间的数据与模型版本共享。<el-button v-if="store.hasPerm('ai:resource:list')" link type="primary" @click="router.push({name:'resources',query:{project:pid}})">进入资源中心</el-button><el-button v-if="store.hasPerm('ai:edge:list') && state.project.org" link type="primary" @click="router.push({ name:'edgeLicenses', query:{project:pid} })">查看客户账户授权</el-button></p>
+      <p v-if="tab === 4">这里管理项目之间的数据与模型版本共享。<el-button v-if="store.hasPerm('ai:resource:list')" link type="primary" @click="router.push({name:'resources',query:{project:pid}})">进入资源中心</el-button><el-button v-if="store.hasPerm('ai:edge:list') && state.project.org" link type="primary" @click="router.push({ name:'edgeLicenses', query:{project:pid} })">查看套餐与用量</el-button></p>
       <template v-if="tab === 0">
         <div class="tools">
           <h3>数据集版本</h3>
@@ -179,6 +179,8 @@
                 >授权</el-button
               >
               <el-button link v-if="row.rights.includes('download')" @click="download(row)">下载</el-button>
+              <el-button v-if="tab===2 && state.project.org && state.project.manage && store.hasPerm('ai:pipeline:query') && store.hasPerm('ai:pipeline:edit') && row.rights.includes('use')"
+                link type="primary" @click="router.push({name:'publications',query:{project:pid,model:row.id}})">制作应用</el-button>
               <el-button link type="primary" v-if="usable(row)" @click="useAsset(row)">{{
                 tab === 0 ? '去训练' : '对比'
               }}</el-button>
@@ -186,6 +188,7 @@
           >
         </el-table>
       </template>
+      <p v-if="tab === 3 && canDeploy">此处只管理云端算力上的实例。盒子的摄像头和任务请在现场边缘平台配置。</p>
       <p v-if="tab === 3 && !canDeploy">当前工作身份没有应用查看权限，请联系企业管理员。</p>
       <Deployments v-if="tab === 3 && canDeploy" :key="pid" :pid="pid" />
       <template v-if="tab === 4">
@@ -385,13 +388,13 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUserStore } from '../../../store/user'
-import { rememberProject, validTab } from './history'
+import { rememberProject, validTab, preferredProject } from './history'
 import Deployments from './Deployments.vue'
 import request from '../../../api/request'
 const router = useRouter(),
   route = useRoute()
 const store = useUserStore()
-const tabs = ['数据版本', '训练任务', '模型评估', '应用部署', '共享授权', '操作记录']
+const tabs = ['数据版本', '训练任务', '模型评估', '云端算力部署', '共享授权', '操作记录']
 const titles = {
   members: '设置项目成员',
   data: '发布数据快照',
@@ -447,7 +450,7 @@ const models = computed(() => state.value.assets?.filter((a) => a.kind === 'mode
 const steps = computed(() => [
   { name:'数据', tabs:[0], summary:datasets.value.length + ' 个数据版本' },
   { name:'模型', tabs:[1,2], summary:models.value.length + ' 个模型版本' },
-  { name:'部署', tabs:[3], summary:'应用与实例' },
+  { name:'部署', tabs:[3], summary:'云端算力与实例' },
 ])
 const visibleTabs = computed(() => [
   ...(steps.value.find(step => step.tabs.includes(tab.value))?.tabs || []), 4, 5,
@@ -486,7 +489,7 @@ async function load() {
 }
 async function init(id) {
   projects.value = (await request.get('/ai/projects')).data
-  pid.value = id ? projects.value.find((p) => p.id === Number(id))?.id : projects.value[0]?.id
+  pid.value = id ? projects.value.find((p) => p.id === Number(id))?.id : preferredProject(store, projects.value)?.id
   if (id && !pid.value) ElMessage.warning('当前组织无法访问此项目，请重新选择')
   await load()
 }
@@ -561,6 +564,9 @@ async function submit(path, obj) {
 }
 function useAsset(a) {
   if (a.kind === 'data') {
+    if (state.value.project.org && store.hasPerm('ai:edge:list')) {
+      return router.push({name:'aiBuilds', query:{project:pid.value, dataset:a.id}})
+    }
     job.snapshotId = a.id
     tab.value = 1
   } else {

@@ -21,3 +21,14 @@ export function recentProjects(store, visible) {
     .filter(id => ids.has(id)).slice(0, 3)
     .map(id => ({ ...ids.get(id), lastTab: validTab(rows.find(r => r.id === id)?.tab) }))
 }
+
+// Resolve the last explicit choice against a fresh permission-filtered list.
+// Never select a random project when there are multiple possible destinations.
+export function preferredProject(store, visible) {
+  if (visible.length === 1) return visible[0]
+  const byId = new Map(visible.map(p => [p.id, p]))
+  for (const {id} of history(store)) {
+    if (byId.has(id)) return byId.get(id)
+  }
+  return null
+}

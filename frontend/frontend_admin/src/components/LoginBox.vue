@@ -1,8 +1,8 @@
 <template>
   <section class="login-box" :class="{ shake: shaking }" aria-labelledby="login-box-title">
     <header class="box-head">
-      <h2 id="login-box-title" class="box-title">登录控制台</h2>
-      <p class="box-desc">使用平台账号进入云边协同工作台</p>
+      <h2 id="login-box-title" class="box-title">登录云平台</h2>
+      <p class="box-desc">使用服务商开通的云平台账号登录，盒子使用本机账号</p>
     </header>
 
     <el-form
@@ -40,21 +40,25 @@
       </button>
     </el-form>
 
-    <div class="box-meta">
+    <div v-if="registrationOpen" class="box-meta">
       <span>没有账号？</span>
       <router-link to="/register" class="link">注册新账号</router-link>
     </div>
+    <div v-else class="box-meta">没有云平台账号？请联系服务商开通</div>
   </section>
 </template>
 
 <script setup>
-import { ref, reactive } from 'vue'
+import { ref, reactive, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { User, Lock } from '@element-plus/icons-vue'
 
-import { login } from '../api/auth'
+import { login, canRegister } from '../api/auth'
 import { useUserStore } from '../store/user'
+
+const registrationOpen = ref(false)
+onMounted(async () => { registrationOpen.value = await canRegister() })
 
 const router = useRouter()
 const route = useRoute()

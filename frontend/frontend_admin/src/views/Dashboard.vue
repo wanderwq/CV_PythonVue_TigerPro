@@ -1,5 +1,6 @@
 <template>
-  <div class="desk">
+  <CustomerWorkspace v-if="store.customerWorkspace" />
+  <div v-else class="desk">
     <section class="launch">
       <div>
         <h1>{{ organization }}</h1>
@@ -132,6 +133,7 @@
 
 <script setup>
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+import CustomerWorkspace from './CustomerWorkspace.vue'
 import { modelApi, trainingApi } from '../api/ai'
 import { menuLinks, shortcuts } from '../layout/navigation'
 import { useUserStore } from '../store/user'
@@ -221,7 +223,7 @@ async function refresh() {
     poll = setTimeout(refresh, 15000)
   }
 }
-onMounted(refresh)
+onMounted(() => { if (!store.customerWorkspace) refresh() })
 onBeforeUnmount(() => { disposed = true; clearTimeout(poll) })
 
 const scenes = computed(() => sceneCards.filter(item => {

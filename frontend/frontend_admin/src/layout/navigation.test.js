@@ -92,3 +92,17 @@ test('edge permission adds device licensing separately from asset sharing', () =
   }
   assert.ok(paths(true).includes('/ai/projects?tab=4'))
 })
+
+test('customer workspace simplifies navigation and preserves cloud-only extensions and search', () => {
+  const routers = [...tree, { path:'/ai/pipeline' }, {path:'/camera', name:'摄像头管理'}]
+  const oldEntries = navigationEntries(buildNavigation(routers, true, true, true, true))
+  const sections = buildNavigation(routers, true, true, true, true, true)
+  assert.deepEqual(sections[0].items.map(item => item.name), ['首页','应用','训练与数据','盒子','套餐与用量'])
+  const items = navigationEntries(sections)
+  assert.deepEqual(items.map(activeMenuKey).sort(), oldEntries.map(activeMenuKey).sort())
+  assert.equal(searchNavigation(items, '账户授权')[0].path, '/ai/edge-licenses')
+  assert.equal(items.find(item => item.path === '/camera').group, '云端算力与监控')
+  assert.equal(items.find(item => item.path === '/ai/edge-tasks').name, '任务状态')
+  const limited = navigationEntries(buildNavigation([], false, false, true, false, true))
+  assert.deepEqual(limited.map(i => i.path), ['/index','/ai/edge-deploy','/ai/edge-devices','/ai/edge-tasks','/ai/edge-licenses'])
+})

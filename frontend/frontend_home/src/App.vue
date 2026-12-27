@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
   ArrowRight, AudioLines, Boxes, BrainCircuit, ChevronRight, Cpu, Dumbbell, Mic,
-  ScanFace, ScanLine, ShieldCheck, Sparkles, Stethoscope, Users, Video, PenTool, ChartNoAxesCombined,
+  ScanFace, ScanLine, ShieldCheck, Sparkles, Stethoscope, Users, Video,
 } from 'lucide-vue-next'
 import { fetchHealth, fetchOpenApiHealth, fetchPortalSummary } from './api/portal'
 import { consoleEntryHref, goConsole, openApiDocsHref, isConsoleLoggedIn } from './config'
@@ -15,11 +15,6 @@ const summary = ref(null)
 const failed = ref(false)
 const openApiMeta = ref(null)
 const keyword = ref('')
-const actions = [
-  { title:'算法工坊', icon:ScanLine, path:'/ai/workshop' },
-  { title:'数据标注', icon:PenTool, path:'/ai/training', query:{tab:'annotate'} },
-  { title:'训练向导', icon:ChartNoAxesCombined, path:'/ai/training', query:{tab:'guide'} },
-]
 const stats = [
   ['已启用模型','modelTotal'], ['已有权重','readyCount'], ['训练数据集','datasetTotal'],
   ['训练任务','jobTotal'], ['任务种类','taskKinds'], ['模型分类','categoryKinds'],
@@ -127,7 +122,7 @@ onUnmounted(() => {
         <a :href="openApiDocsHref()" target="_blank" rel="noopener">OpenAPI</a>
       </nav>
       <a class="console" :href="consoleEntryHref()" @click.prevent="goConsole()">
-        {{ consoleLoggedIn ? '进入控制台' : '登录控制台' }}<ArrowRight :size="17" />
+        {{ consoleLoggedIn ? '进入工作台' : '登录云平台' }}<ArrowRight :size="17" />
       </a>
     </div>
   </header>
@@ -136,12 +131,12 @@ onUnmounted(() => {
       <canvas v-point-cloud aria-hidden="true"></canvas>
       <div class="wrap intro">
         <h1>{{ platformName }}</h1>
-        <p>测试视觉、文本和语音模型。<br />标注自己的数据，训练并评估新版本。</p>
+        <p>选用现成应用，或用自己的数据训练模型。<br />在云端下发到盒子，在现场开始检测。</p>
         <div class="actions">
-          <a v-for="item in actions" :key="item.title" :href="consoleEntryHref(item.path,item.query)"
-            @click.prevent="goConsole(item.path,item.query)">
-            <component :is="item.icon" :size="18" />{{ item.title }}
+          <a :href="consoleEntryHref()" @click.prevent="goConsole()">
+            {{ consoleLoggedIn ? '进入工作台' : '登录云平台' }} <ArrowRight :size="18" />
           </a>
+          <a href="#training">了解训练流程</a>
         </div>
       </div>
     </section>

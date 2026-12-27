@@ -4,6 +4,15 @@ export function login(data) {
   return request.post('/auth/login', data)
 }
 
+export async function canRegister() {
+  try {
+    const { data } = await request.get('/auth/registration')
+    return data?.enabled === true
+  } catch {
+    return false
+  }
+}
+
 export function register(data) {
   return request.post('/auth/register', data)
 }

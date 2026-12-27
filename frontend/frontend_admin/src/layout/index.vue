@@ -69,7 +69,7 @@
             <el-icon><Expand v-if="collapse || narrow" /><Fold v-else /></el-icon>
           </button>
           <el-breadcrumb separator="/">
-            <el-breadcrumb-item :to="{ path: '/index' }">工作台</el-breadcrumb-item>
+            <el-breadcrumb-item :to="{ path: '/index' }">{{ store.customerWorkspace ? '首页' : '工作台' }}</el-breadcrumb-item>
             <el-breadcrumb-item v-if="$route.name !== 'home'">{{ pageTitle }}</el-breadcrumb-item>
           </el-breadcrumb>
         </div>
@@ -112,7 +112,7 @@
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item v-if="store.isAdmin" disabled>超级管理员 · 全组织权限</el-dropdown-item>
-                <el-dropdown-item command="home">工作台</el-dropdown-item>
+                <el-dropdown-item command="home">{{ store.customerWorkspace ? '首页' : '工作台' }}</el-dropdown-item>
                 <el-dropdown-item command="workbuddy" :disabled="downloading">
                   {{ downloading ? '正在下载…' : '下载 WorkBuddy Skill v' + skillVersion }}
                 </el-dropdown-item>
@@ -180,13 +180,13 @@ const searchOpen = ref(false)
 const searchInput = ref()
 const keyword = ref('')
 const shortcut = /Mac/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
-const sections = computed(() => buildNavigation(store.routers, store.hasPerm('ai:model:list'), store.hasPerm('ai:pipeline:query') && store.hasPerm('ai:pipeline:list'), store.hasPerm('ai:edge:list'), store.hasPerm('ai:resource:list')))
+const sections = computed(() => buildNavigation(store.routers, store.hasPerm('ai:model:list'), store.hasPerm('ai:pipeline:query') && store.hasPerm('ai:pipeline:list'), store.hasPerm('ai:edge:list'), store.hasPerm('ai:resource:list'), store.customerWorkspace))
 const entries = computed(() => navigationEntries(sections.value))
 const currentKey = computed(() => activeMenuKey(router.currentRoute.value))
 const currentEntry = computed(() => entries.value.find(item => activeMenuKey(item) === currentKey.value))
 const pageTitle = computed(() => {
   const { path, query, meta } = router.currentRoute.value
-  if (path !== '/ai/training') return meta.title
+  if (path !== '/ai/training') return store.customerWorkspace ? currentEntry.value?.name || meta.title : meta.title
   return query.tab === 'formats' ? '格式说明' : currentEntry.value?.name || meta.title
 })
 const results = computed(() => searchNavigation(entries.value, keyword.value))

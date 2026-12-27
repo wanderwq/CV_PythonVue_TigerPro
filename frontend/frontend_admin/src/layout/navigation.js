@@ -33,7 +33,7 @@ export function activeMenuKey({ path, query }) {
   return path
 }
 
-export function buildNavigation(routers, canListModels, canManageApps = true, canListEdge = false, canListResources = false) {
+export function buildNavigation(routers, canListModels, canManageApps = true, canListEdge = false, canListResources = false, customer = false) {
   const available = new Map(leaves(routers).map(m => [m.path, m]))
   // The workshop is a client route. The scenarios page also supports older menu seeds.
   available.delete('/index')
@@ -120,6 +120,42 @@ export function buildNavigation(routers, canListModels, canManageApps = true, ca
   sections.push({name:'更多', items:[
     submenu('extensions', '扩展中心', 'Connection', [...extensions, ...available.values()]), system
   ]})
+  if (canListEdge && customer) {
+    // Reuse only role-filtered items. Cloud-only cameras remain separate from box status.
+    const workspace = sections[0].items
+    const [devices, licenses, delivery] = sections[1].items
+    const [boxes, status, ...monitoring] = devices.children
+    const [account, grants] = licenses.children
+    const [install, compute] = delivery.children
+    const apps = workspace.find(item => item?.key === 'apps')
+    const data = workspace.find(item => item?.key === 'data')
+    const models = workspace.find(item => item?.key === 'models')
+    const resources = workspace.find(item => item?.path === '/ai/resources')
+    const cloudOnly = submenu('cloud', '云端算力与监控', 'Monitor', [
+      compute && { ...compute, name:'云端算力部署', alias:compute.name },
+      ...monitoring.map(item => ({ ...item, name:'云端' + item.name }))
+    ])
+    const more = sections[2]
+    if (cloudOnly) {
+      const extras = more.items.find(item => item?.key === 'extensions')
+      if (extras) extras.children.unshift(cloudOnly)
+      else more.items.unshift(submenu('extensions', '扩展中心', 'Connection', [cloudOnly]))
+    }
+    sections.splice(0, 2, {name:'工作空间', items:[
+      { ...workspace[0], name:'首页', alias:'工作台' },
+      submenu('apps', '应用', 'Grid', [
+        { ...install, name:'下发到盒子', alias:'应用下发 现成应用' }, ...(apps?.children || [])
+      ]),
+      submenu('training', '训练与数据', 'Coin', [
+        resources, ...(data?.children || []), ...(models?.children || []), project, grants
+      ]),
+      submenu('devices', '盒子', 'Monitor', [
+        { ...boxes, name:'盒子管理', alias:'设备激活 边缘设备' },
+        { ...status, name:'任务状态', alias:'边缘任务 摄像头' }
+      ]),
+      { ...account, name:'套餐与用量', alias:'账户授权 激活套餐 续费' }
+    ]})
+  }
   return sections.map(s => ({ ...s, items: s.items.filter(Boolean) })).filter(s => s.items.length)
 }
 

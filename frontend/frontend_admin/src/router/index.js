@@ -89,11 +89,11 @@ const routes = [
       { path: 'ai/water', name: 'aiWater', component: () => import('../views/ai/water/index.vue'), meta: { title: '水位检测' } },
       { path: 'ai/badminton', name: 'aiBadminton', component: () => import('../views/ai/badminton/index.vue'), meta: { title: '羽毛球分析' } },
       { path: 'ai/edge-deploy', name: 'edgeDeploy', component: () => import('../views/ai/Edge.vue'), meta: { title: '应用下发' } },
-      { path: 'ai/edge-tasks', name: 'edgeTasks', component: () => import('../views/ai/Edge.vue'), meta: { title: '边缘任务' } },
-      { path: 'ai/edge-devices', name: 'edgeDevices', component: () => import('../views/ai/Edge.vue'), meta: { title: '边缘设备' } },
+      { path: 'ai/edge-tasks', name: 'edgeTasks', component: () => import('../views/ai/Edge.vue'), meta: { title: '任务状态' } },
+      { path: 'ai/edge-devices', name: 'edgeDevices', component: () => import('../views/ai/Edge.vue'), meta: { title: '盒子管理' } },
       { path: 'ai/builds', name: 'aiBuilds', component: () => import('../views/ai/Build.vue'), meta: { title: '模型训练与构建' } },
       { path: 'ai/resources', name: 'resources', component: () => import('../views/ai/Resources.vue'), meta: { title: '资源中心' } },
-      { path: 'ai/edge-licenses', name: 'edgeLicenses', component: () => import('../views/ai/Edge.vue'), meta: { title: '账户授权' } },
+      { path: 'ai/edge-licenses', name: 'edgeLicenses', component: () => import('../views/ai/Edge.vue'), meta: { title: '套餐与用量' } },
       { path: 'ai/projects', name: 'aiProjects', component: () => import('../views/ai/projects/index.vue'), meta: { title: '项目中心' } },
       { path: 'ai/training', name: 'aiTraining', component: () => import('../views/ai/training/index.vue'), meta: { title: '模型训练' } }
     ]
@@ -122,6 +122,10 @@ router.beforeEach(async (to) => {
     return path
   }
 
+  if (to.name === 'register' && !store.token) {
+    const { canRegister } = await import('../api/auth')
+    if (!await canRegister()) return '/login'
+  }
   if (to.meta.public) {
     if (store.token) {
       return safeRedirect(to.query.redirect) || { path: '/index' }

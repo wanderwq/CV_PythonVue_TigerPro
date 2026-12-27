@@ -23,6 +23,7 @@ from services import releases as rel, asset_access as access
 from services.organization_auth import current_context
 from services.edge_preview import attach_edge
 from services.account_preview import attach_account
+from services.customer_workspace import attach_workspace
 from services.resource_hub import attach_resources
 from services.builds import attach_builds
 from services.publications import attach_publications
@@ -60,6 +61,7 @@ def project_for(pid, owner=False):
 
 attach_edge(project_bp, project_for)
 attach_account(project_bp, project_for)
+attach_workspace(project_bp, project_for)
 attach_resources(project_bp, project_for)
 attach_builds(project_bp, project_for)
 attach_publications(project_bp, project_for)
