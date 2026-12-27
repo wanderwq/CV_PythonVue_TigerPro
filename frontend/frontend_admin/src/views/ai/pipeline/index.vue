@@ -1,7 +1,7 @@
 <template>
   <div class="eva-studio" :class="{ immersive }" ref="studio">
     <header class="eva-topbar">
-      <strong>应用配置</strong><span>/</span>
+      <strong>高级节点编排</strong><span>/</span>
       <input class="application-name" aria-label="应用名称" v-model="form.name" maxlength="128" />
       <span class="revision" :class="{ dirty }">{{
         dirty ? '未保存版本' : editId && !history.length ? '待配置' : 'v' + (history.find((h) => h.id === oldId)?.version || 1)
@@ -149,7 +149,8 @@
             需配置服务器服务别名。调试和试运行不会调用该服务。
           </p>
           <el-form v-if="selected" label-position="top" size="default">
-            <el-form-item v-if="selectedNodeType === 'source.rtsp'" label="摄像头 ID">
+            <p v-if="selectedNodeType === 'source.rtsp' && targetChip==='BM1684X'">下发到盒子后，在边缘平台创建任务并选择一台摄像头。</p>
+            <el-form-item v-else-if="selectedNodeType === 'source.rtsp'" label="云端摄像头 ID">
               <el-input-number v-model="editConfig.cameraId" :min="1" @change="applyEditConfig" />
             </el-form-item>
             <template v-else-if="metaOf(selectedNodeType).model">
@@ -488,8 +489,10 @@
       <button @click="$router.push('/ai/pipeline/metrics')">流水线指标</button>
       <div class="spacer"></div>
       <button v-if="projectId && history.length && !imageSource && (!targetChip || targetChip === 'NVIDIA GPU')" @click="goDeploy">项目部署</button>
-      <button v-if="projectId && editId && history.length" :disabled="dirty"
-        @click="router.push({name:'publications',query:{project:projectId,version:oldId}})">发布预检</button>
+      <button v-if="projectId && editId && history.length && targetChip==='BM1684X'" :disabled="busy"
+        @click="backToWizard">{{dirty?'保存并返回向导':'返回向导'}}</button>
+      <button v-if="projectId && editId && history.length" :disabled="dirty||busy"
+        @click="toPublication">发布预检</button>
       <button @click="onValidate">校验</button>
       <el-button v-permission="'ai:pipeline:edit'" type="primary" @click="testTemplate">测试应用</el-button>
       <el-button type="primary" plain v-permission="'ai:pipeline:edit'" :loading="busy" @click="onSave"
@@ -607,8 +610,10 @@ import TemplateTest from './TemplateTest.vue'
 import PipelineNode from './PipelineNode.vue'
 import PipelineEdge from './PipelineEdge.vue'
 import { defaultHandlesForMeta, applyAutoRouteHandles } from './handleGeometry'
+import { advancedReason, draftKey, readDraft, writeDraft } from './authoring.js'
 import { applyNodeConfig } from './pipelineGraphState'
 
+let graphSource = {}
 const router = useRouter()
 const route = useRoute()
 const projectId = ref(Number(route.query.project) || null)
@@ -670,16 +675,22 @@ function bindModel() {
   applyEditConfig()
 }
 async function loadVersions() {
-  versions.value = projectId.value
+  versions.value = projectId.value && useUserStore().hasPerm('ai:training:query')
     ? (await request.get('/ai/projects/' + projectId.value)).data.assets.filter(
         (a) => a.kind === 'model' && a.rights.includes('use'),
       )
     : []
 }
 function openHistory(id) {
-  oldId.value = id
   const version = history.value.find((v) => v.id === id)
-  if (version) dagToGraph({ ...version.dag, name: form.name })
+  if (!version) {
+    ElMessage.warning('该版本不可访问，请重新选择。')
+    return false
+  }
+  oldId.value = id
+  dagToGraph({ ...version.dag, name: form.name })
+  baseline.value = dagJson.value
+  return true
 }
 const liveUrl = ref()
 function clearLive() {
@@ -781,7 +792,7 @@ const form = reactive({
   cameraIdsText: '1,2',
 })
 
-const library = ref(true),
+const library = ref(window.innerWidth>1440 && route.query.from!=='wizard'),
   listOpen = ref(false),
   grid = ref(false),
   immersive = ref(true),
@@ -814,7 +825,38 @@ function toManagement(deploy = false) {
   router.push({ path: '/ai/applications', query: { project: projectId.value || undefined,
     app: deploy ? editId.value : undefined, deploy: deploy ? 1 : undefined } })
 }
-function leave() {
+function toPublication(){
+  if(!oldId.value || !projectId.value)return
+  return router.push({name:'publications',query:{project:projectId.value,version:oldId.value}})
+}
+async function backToWizard(){
+  const reason = advancedReason(graphToDag())
+  if (reason) {
+    const original = history.value.find(v=>!advancedReason(v.dag))
+    if (!original) {
+      ElMessage.warning(reason+'，请保留高级编排，并从发布预检查看适配情况。')
+      return
+    }
+    const ok=await ElMessageBox.confirm(reason+'，无法用模板完整表示。'+
+      (dirty.value?'将先保存当前高级编排为新版本，再':'将')+'复制兼容的 V'+original.version+' 为独立应用，原应用与历史版本均保留。',
+      '保留自定义编排',{confirmButtonText:'保留并复制兼容版本',cancelButtonText:'留在高级编排'}).catch(()=>false)
+    if(!ok || busy.value || dirty.value && !(await onSave()))return
+    const name=(form.name.slice(0,112)+' · 模板副本')
+    const {data}=await pipelineApi.create({name,copyFrom:editId.value,dag:{...original.dag,name,id:'draft'}})
+    return router.push({name:'publications',query:{project:projectId.value,version:data.versionId}})
+  }
+  if (dirty.value && !(await onSave())) return
+  return toPublication()
+}
+async function leave() {
+  if(route.query.from==='wizard' && oldId.value) {
+    if(dirty.value){
+      const ok=await ElMessageBox.confirm('保存为新版本后返回发布页，原版本保留。','还有未保存的节点修改',
+        {confirmButtonText:'保存并返回',cancelButtonText:'继续编辑'}).catch(()=>false)
+      if(!ok || !(await onSave()))return
+    }
+    return toPublication()
+  }
   if (route.query.from === 'apps') return toManagement()
   if (projectId.value) goDeploy()
   else router.push('/')
@@ -1031,6 +1073,7 @@ function makeFlowNode(id, type, config = {}, position = { x: 80, y: 160 }, extra
     type: 'eva',
     position,
     data: {
+      savedMeta: extra.savedMeta,
       nodeType: type,
       model: meta.model,
       remote: meta.remote,
@@ -1067,11 +1110,13 @@ function makeFlowNode(id, type, config = {}, position = { x: 80, y: 160 }, extra
 
 function graphToDag() {
   return {
+    ...graphSource,
     id: editId.value ? `pipeline_${editId.value}` : 'draft',
-    version: 1,
+    version: graphSource.version ?? 1,
     projectId: projectId.value,
     name: form.name,
     nodes: nodes.value.map((n) => ({
+      ...n.data.savedMeta,
       id: n.id,
       type: n.data.nodeType,
       config: { ...(n.data.config || {}) },
@@ -1080,8 +1125,9 @@ function graphToDag() {
     })),
     edges: edges.value.map((e) => {
       const bend = e.data?.bend
-      if (!bend && e.sourceHandle === 'source' && e.targetHandle === 'target') return [e.source, e.target]
+      if (!bend && !e.data?.savedMeta && e.sourceHandle === 'source' && e.targetHandle === 'target') return [e.source, e.target]
       return {
+        ...e.data?.savedMeta,
         source: e.source,
         target: e.target,
         sourceHandle: e.sourceHandle || 'source',
@@ -1100,16 +1146,19 @@ function portFor(s, t, out) {
   return b?.portsIn.indexOf(port) > 0 ? 'in-' + port : 'target'
 }
 function dagToGraph(dag) {
+  const {nodes: originalNodes, edges: originalEdges, ...metadata} = dag
+  graphSource = metadata
   listOpen.value = false
   nodes.value = (dag.nodes || []).map((n, i) =>
     makeFlowNode(n.id, n.type, n.config || {}, n.position || { x: 48 + i * 200, y: 180 }, {
       handles: n.handles,
+      savedMeta: n,
     }),
   )
   edges.value = (dag.edges || []).map((e, i) => {
     const pair = Array.isArray(e) ? e : [e.from || e.source, e.to || e.target]
     const [s, t] = pair
-    const edgeData = !Array.isArray(e) && e.bend ? { bend: e.bend } : {}
+    const edgeData = Array.isArray(e) ? {} : { bend: e.bend, savedMeta:e }
     return {
       id: `e_${s}_${t}_${i}`,
       type: 'eva',
@@ -1127,7 +1176,7 @@ function dagToGraph(dag) {
   if (src?.data?.config?.cameraId) form.cameraId = src.data.config.cameraId
   if (dag.name) form.name = dag.name
   // 按相对位置自动排布连接点（阶梯布局：下→左 / 右→上）
-  nextTick(() => autoRouteAllEdges())
+  if (!dag.nodes?.every(n=>n.handles)) nextTick(() => autoRouteAllEdges())
   fitGraph()
 }
 
@@ -1305,6 +1354,7 @@ function onConnect(params) {
 }
 
 function selectNode(node) {
+  if(window.innerWidth<=1440)library.value=false
   listOpen.value = false
   selectedId.value = node.id
   Object.keys(editConfig).forEach((k) => delete editConfig[k])
@@ -1456,23 +1506,35 @@ function testTemplate() {
 }
 
 async function onSave() {
+  if(busy.value)return false
+  const previous = oldId.value
   busy.value = true
   try {
     syncCameraIntoGraph()
     const dag = graphToDag()
     await pipelineApi.validate({ dag, phase: graphPhase.value })
+    let savedVersion
     if (editId.value) {
-      await pipelineApi.update(editId.value, { name: form.name, dag, phase: graphPhase.value })
+      const res=await pipelineApi.update(editId.value, { name: form.name, dag, phase: graphPhase.value })
+      savedVersion=res.data.versionId
       ElMessage.success('已保存新版本')
     } else {
       const res = await pipelineApi.create({ name: form.name, copyFrom: copyFrom.value, dag, phase: graphPhase.value })
       editId.value = res.data.id
+      savedVersion=res.data.versionId
       ElMessage.success('已创建')
     }
     history.value = (await request.get('/ai/pipeline/' + editId.value + '/versions')).data
-    oldId.value = history.value[0]?.id
+    oldId.value = savedVersion
+    if(previous && savedVersion && projectId.value && targetChip.value==='BM1684X'){
+      const key=id=>draftKey(useUserStore(),projectId.value,id)
+      const draft=readDraft(key(previous)) || (route.query.from==='wizard' && readDraft(key('advanced-'+previous)))
+      if(draft?.fields&&!writeDraft(key(savedVersion),{fields:draft.fields,fromVersion:previous}))
+        ElMessage.warning('新版本已保存，现场参数未能沿用，请在发布预检页重新核对。')
+    }
     baseline.value = dagJson.value
     await loadList()
+    return !!oldId.value
   } catch (e) {
     ElMessage.error(e?.response?.data?.message || e.message || '保存失败')
   } finally {
@@ -1564,7 +1626,14 @@ onMounted(async () => {
   templates.value = tpl.data.rows || []
   if (route.query.app) {
     await onPick({ id: +route.query.app })
-    if (route.query.version && +route.query.version !== oldId.value) openHistory(+route.query.version)
+    if (route.query.version && +route.query.version !== oldId.value && !openHistory(+route.query.version)) {
+      return router.replace({name:'publications',query:{project:route.query.project,version:route.query.version}})
+    }
+    if(route.query.from==='wizard'){
+      const detector=nodes.value.find(n=>n.data.nodeType==='detect.yolo')
+      if(detector)selectNode(detector)
+      fitGraph()
+    }
   } else {
     await loadVersions()
     if (!templates.value.some((t) => t.id === templateId.value)) templateId.value = templates.value[0]?.id
@@ -1628,6 +1697,7 @@ onBeforeUnmount(() => {
   height: 100dvh;
   z-index: 1900;
 }
+.eva-topbar{overflow:auto;white-space:nowrap}
 .eva-topbar,
 .studio-footer,
 .tools,

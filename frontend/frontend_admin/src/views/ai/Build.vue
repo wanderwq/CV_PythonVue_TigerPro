@@ -1,47 +1,49 @@
 <template>
   <main class="builds">
     <header>
-      <div><h2>模型训练与构建</h2><p>训练 YOLO11n 检测模型，在固定验证集上对比版本，再构建边缘模型。</p></div>
+      <div><h2>模型训练与构建</h2><p>选择已发布的数据 → 训练目标检测模型 → 检查效果 → 制作应用</p></div>
       <div class="actions">
-        <el-select v-model="pid" placeholder="选择客户项目" style="width:220px" @change="switchProject">
+        <el-select v-model="pid" :disabled="busy" placeholder="选择客户项目" style="width:220px" @change="switchProject">
           <el-option v-for="p in projects" :key="p.id" :label="p.name" :value="p.id"/>
         </el-select>
-        <el-button v-if="pid && user.hasPerm('ai:edge:list')" @click="go('edgeLicenses')">账户授权</el-button>
+        <el-button v-if="pid && user.hasPerm('ai:edge:list')" @click="go('edgeLicenses')">套餐与用量</el-button>
       </div>
     </header>
-    <el-empty v-if="!pid" description="暂无可访问的客户项目"/>
+    <el-empty v-if="!pid" :description="!projects.length?'暂无可访问的客户项目，请联系管理员':'请在上方选择项目，链接中的项目可能已失效或没有权限'" />
     <div v-else class="workspace">
       <section>
-        <h3>新建训练</h3>
-        <div class="hardware"><b>YOLO11n · 640 × 640</b><p>隔离队列 · 统一导出 640 检测模型 · {{gpu?'支持 GPU 训练':'仅 CPU'}}</p></div>
+        <h3>准备训练数据</h3>
+        <p>上传新数据后，先检查标注并在项目中发布版本。也可以直接选用已获授权的版本。</p>
+        <div class="actions">
+          <el-button v-if="canAdd" plain @click="go('aiTraining',{tab:'dataset'})">上传与标注</el-button>
+          <el-button plain @click="go('aiProjects',{tab:0})">已发布版本</el-button>
+          <el-button v-if="user.hasPerm('ai:resource:list')" link type="primary" @click="go('resources',{kind:'data'})">收到的数据集</el-button>
+        </div>
+        <el-alert v-if="notice" :title="notice" type="warning" :closable="false"/>
+        <div class="hardware"><b>目标检测 · YOLO11n</b><p>默认使用推荐基础模型，适合识别画面中的目标位置与类别。</p></div>
         <el-form label-position="top" :disabled="busy || !canAdd">
-          <el-collapse><el-collapse-item title="直接构建已审核 ONNX">
-            <small>本项目静态 YOLO11 检测模型，需 names 标签元数据。CPU 试运行通过后编译 BM1684X，无需训练。</small>
-            <el-select v-model="source" placeholder="选择 ONNX"><el-option v-for="a in imports" :key="a.id" :value="a.id" :label="a.name+' V'+a.version"/></el-select>
-            <el-button :disabled="!source" @click="send('',{onnx:source})">加入构建队列</el-button>
-          </el-collapse-item></el-collapse>
-          <el-form-item label="计算资源"><el-radio-group v-model="device">
-            <el-radio-button value="cpu">CPU</el-radio-button><el-radio-button v-if="gpu" value="gpu">独立 GPU · 1 卡</el-radio-button>
-          </el-radio-group></el-form-item>
           <el-form-item label="数据集版本">
-            <el-select v-model="dataset" placeholder="选择已授权训练的数据集" @change="parent=null">
+            <el-select v-model="dataset" placeholder="选择已授权训练的数据集" @change="chooseData">
               <el-option v-for="d in datasets" :key="d.id" :value="d.id" :label="d.name+' · V'+d.version+' (#'+d.id+')'"/>
             </el-select>
-            <small v-if="selected">训练 {{selected.counts.train}} 张 · 验证 {{selected.counts.val}} 张 · {{selected.classes.length}} 类</small>
+            <small v-if="selected">训练 {{selected.counts.train}} 张 · 验证 {{selected.counts.val}} 张 · {{selected.classes.length}} 类<br/>{{selected.classes.slice(0,6).join("、")}}{{selected.classes.length>6?"…":""}}</small>
           </el-form-item>
-          <el-form-item label="初始权重">
-            <el-select v-model="parent" clearable placeholder="YOLO11n 预训练权重">
+          <el-form-item label="基础模型">
+            <el-select v-model="parent" clearable placeholder="推荐 · YOLO11n">
               <el-option v-for="w in weights" :key="'pt'+w.id" :value="'pt'+w.id" :label="'已审核 PT · '+w.name+' V'+w.version"/>
               <el-option v-for="r in parents" :key="r.id" :label="'继续迭代 #'+r.id+' · V'+r.evidence.version" :value="r.id"/>
             </el-select>
           </el-form-item>
+          <el-form-item label="计算资源"><el-radio-group v-model="device">
+            <el-radio-button value="cpu">CPU</el-radio-button><el-radio-button v-if="gpu" value="gpu">独立 GPU · 1 卡</el-radio-button>
+          </el-radio-group></el-form-item>
           <el-form-item label="训练模式">
             <el-radio-group v-model="mode">
               <el-radio-button value="recommended">推荐</el-radio-button>
               <el-radio-button value="custom">自定义</el-radio-button>
               <el-radio-button value="expert">专家</el-radio-button>
             </el-radio-group>
-            <small v-if="mode==='recommended'">3 轮 · SGD · 学习率 0.01</small>
+            <small v-if="mode==='recommended'">用 3 轮快速检查检测效果，更多设置请选“专家”</small>
           </el-form-item>
           <el-form-item v-if="mode!=='recommended'" label="训练轮数">
             <el-input-number v-model="epochs" :min="1" :max="300" :precision="0"/>
@@ -55,13 +57,20 @@
             <el-form-item label="召回率统计置信度"><el-input-number v-model="confidence" :step=".05" :min=".001" :max=".99"/></el-form-item>
             <el-form-item label="NMS 重叠阈值"><el-input-number v-model="iou" :step=".05" :min=".01" :max=".99"/></el-form-item>
           </template>
-          <el-form-item label="构建目标">
+          <el-form-item label="训练完成后">
             <el-select v-model="target">
-              <el-option value="BM1684X" label="BM1684X · FP16（含 ONNX）"/>
-              <el-option value="ONNX" label="仅导出 ONNX · FP32"/>
+              <el-option value="BM1684X" label="生成盒子可用版本（BM1684X）"/>
+              <el-option value="ONNX" label="仅导出 ONNX，稍后再构建"/>
             </el-select>
           </el-form-item>
-          <el-button type="primary" style="width:100%" :disabled="!selected" :loading="busy" @click="submit">加入训练队列</el-button>
+          <p>{{device==='gpu'?quotaHint(quota)+'。使用 1 张卡，排队不计时，按实际训练时长计量。':'CPU 训练不消耗 GPU 卡时，可能需要更长时间。'}}</p>
+          <el-button type="primary" style="width:100%" :disabled="!selected" :loading="busy" @click="submit">核对并开始训练</el-button>
+          <el-collapse v-model="extra"><el-collapse-item name="build" title="已有模型，跳过训练直接构建">
+            <small>本项目已审核或训练导出的 ONNX 模型需要包含类别名称，构建后可以制作应用。</small>
+            <el-select v-model="source" placeholder="选择 ONNX"><el-option v-for="a in imports" :key="a.id" :value="a.id" :label="a.name+' V'+a.version"/></el-select>
+            <el-button :disabled="!source" @click="buildExisting">加入构建队列</el-button>
+          </el-collapse-item></el-collapse>
+
         </el-form>
         <p v-if="!canAdd">请由项目管理员提交训练。</p>
         <el-alert v-else-if="!datasets.length && !user.hasPerm('ai:resource:list')"
@@ -76,27 +85,30 @@
         <el-button v-if="user.hasPerm('ai:resource:list')" link type="primary" @click="go('resources')">资源中心</el-button>
       </section>
       <section class="runs">
-        <header><h3>训练记录 <small>最近 {{runs.length}} 条</small></h3><el-button @click="load()">刷新</el-button></header>
+        <header><h3>盒子模型训练与构建 <small>{{project.name}} · 最近 {{runs.length}} 条 · {{updated}}</small></h3><el-button @click="load()">刷新</el-button></header>
+        <p>此处记录盒子模型的训练、评测和构建。<el-button link type="primary" @click="go('aiProjects',{tab:1})">查看常规项目训练</el-button></p>
         <el-empty v-if="!runs.length" description="提交后，可在这里跟踪训练、评测和芯片构建进度"/>
         <article v-for="r in runs" :key="r.id">
           <header>
             <b>#{{r.id}}　{{r.plan.data.name}} · V{{r.plan.data.version}}</b>
             <el-tag :type="r.error?'danger':r.state==='ready'?'success':'info'">{{status(r)}}</el-tag>
           </header>
-          <p>{{new Date(r.created).toLocaleString('zh-CN',{hour12:false})}} · {{r.plan.onnx?'ONNX 直接构建':r.plan.parent?'迭代自 #'+r.plan.parent:'预训练权重'}} · {{r.plan.device?.toUpperCase()}} · {{r.plan.target}} · {{r.epoch}} / {{r.plan.epochs}} 轮</p>
+          <p>{{new Date(r.created).toLocaleString('zh-CN',{hour12:false})}} · {{r.plan.onnx?'已有模型直接构建':r.plan.parent?'迭代自 #'+r.plan.parent:'使用基础模型'}} · {{r.plan.target}} <span v-if="!r.plan.onnx"> · {{r.plan.device?.toUpperCase()}} · {{r.epoch}} / {{r.plan.epochs}} 轮</span></p>
+          <p v-if="r.evidence.release">{{r.plan.onnx?'模型已导入':'模型已导出'}}　·　{{r.evidence.bmodel?'盒子版本已就绪':r.state==='compile_failed'?'构建失败，可重试':r.plan.target==='ONNX'?'尚未构建盒子版本':'等待完成设备构建'}}</p>
           <el-progress v-if="r.state==='training'&&!r.plan.onnx" :percentage="Math.floor(r.epoch*100/r.plan.epochs)" :show-text="false"/>
           <p v-if="r.error" class="error">{{r.error}}</p>
           <div v-if="r.evidence.release" class="metrics">
             <div><small>模型版本</small><b>#{{r.evidence.family}} · V{{r.evidence.version}}</b></div>
             <div><small>验证集</small><b>{{r.evidence.images}} 张</b></div>
-            <div><small>mAP@0.5</small><b>{{percent(r.evidence.map50)}}</b></div>
+            <div><small>平均精度 AP50</small><b>{{percent(r.evidence.map50)}}</b></div>
             <div><small>类别与解码</small><b>已校验</b></div>
           </div>
           <div class="actions">
             <el-button v-if="r.evidence.bmodel && user.hasPerm('ai:pipeline:query')" link type="primary"
-              @click="router.push({name:'publications',query:{project:pid,model:r.evidence.release}})">创建应用</el-button>
-            <el-button link type="primary" @click="inspect(r)">查看详情</el-button>
-            <el-button v-if="canAdd && parents.some(p=>p.id===r.id)" link type="primary" @click="parent=r.id">设为迭代起点</el-button>
+              @click="router.push({name:'publications',query:{project:pid,model:r.evidence.release}})">用这个模型制作应用</el-button>
+            <el-button v-if="!r.evidence.bmodel&&canAdd&&imports.some(x=>x.id===r.evidence.release)&&!runs.some(x=>x.plan.onnx===r.evidence.release&&!['failed','compile_failed','cancelled'].includes(x.state))" link type="primary" @click="source=r.evidence.release;buildExisting()">构建盒子版本</el-button>
+            <el-button link type="primary" @click="inspect(r)">{{r.evidence.release?'看效果与详情':'查看详情'}}</el-button>
+            <el-button v-if="canAdd && parents.some(p=>p.id===r.id)" link type="primary" @click="parent=r.id;ElMessage.success('已选任务 #'+r.id+' 作为起点，请核对数据并开始训练')">调整后再训</el-button>
             <template v-if="canEdit && !r.command">
               <el-button v-for="a in controls(r)" :key="a" :disabled="busy" link :type="a==='cancel'?'danger':'primary'" @click="control(r,a)">{{actions[a]}}</el-button>
             </template>
@@ -107,6 +119,7 @@
     <el-drawer v-model="drawer" title="训练详情与同集评测" size="min(600px, 100vw)">
       <template v-if="detail">
         <h3>任务 #{{detail.id}} · {{status(detail)}}</h3>
+        <SampleCheck v-if="e.release&&user.hasPerm('ai:pipeline:edit')" :model="e.release" :project="pid" :confidence="Math.round((detail.plan.confidence??.5)*100)"/>
         <p v-if="!detail.plan.onnx">{{detail.plan.size}} 像素 · 每批 {{detail.plan.batch}} 张 · {{detail.plan.optimizer}} · 学习率 {{detail.plan.lr}} · 置信度 {{detail.plan.confidence}} · NMS {{detail.plan.iou}}</p>
         <p>类别顺序　{{detail.plan.data.classes.join(' / ')}}</p>
         <small>数据快照 SHA-256</small><code>{{detail.plan.data.digest}}</code>
@@ -116,6 +129,7 @@
             <el-option v-for="m in matches" :key="m.id" :value="m.id" :label="'任务 #'+m.id+' · V'+m.evidence.version"/>
           </el-select>
           <p>mAP@0.5　{{percent(e.map50)}}　{{delta(e.map50,baseline?.map50)}}</p>
+          <p>召回率低代表漏掉的目标较多，精确率低代表误检较多。</p>
           <table><thead><tr><th>类别</th><th>目标数</th><th>AP50</th><th>召回率</th><th>精确率</th><th>F1</th><th>误检 / 漏检</th><th v-if="baseline">召回变化</th></tr></thead>
             <tbody><tr v-for="(v,i) in e.perClass" :key="i"><td>{{detail.plan.data.classes[i]}}</td><td>{{v.objects}}</td><td>{{percent(v.ap)}}</td><td>{{percent(v.recall)}}</td><td>{{percent(v.precision)}}</td><td>{{percent(v.f1)}}</td><td>{{v.falsePositive??"—"}} / {{v.missed??"—"}}</td><td v-if="baseline">{{delta(v.recall,baseline.perClass[i]?.recall)||'—'}}</td></tr></tbody>
           </table>
@@ -123,7 +137,8 @@
           <p>AP 使用 101 点插值，最低分数 0.001。无标注目标的类别不参与均值。</p>
           </template><h3>导出与构建</h3>
           <p>ONNX #{{e.release}} · {{e.input.join(' × ')}} → {{e.output.join(' × ')}} · {{e.decoder}}</p>
-          <p v-if="!detail.plan.onnx">PT 与 ONNX 首图最大绝对误差 {{e.maxAbsDiff.toPrecision(3)}}。边缘端解码抽检通过。</p>
+          <SampleCheck v-if="e.release&&user.hasPerm('ai:pipeline:edit')" :model="e.release" :project="pid" :confidence="Math.round((detail.plan.confidence??.5)*100)"/>
+        <p v-if="!detail.plan.onnx">PT 与 ONNX 首图最大绝对误差 {{e.maxAbsDiff.toPrecision(3)}}。边缘端解码抽检通过。</p>
           <p v-if="e.bmodel">{{e.chip}} · {{e.precision}} · {{e.compiler}} · {{e.format}} · {{(e.bytes/1e6).toFixed(2)}} MB。待 SE7 实机精度和吞吐验收。</p>
           <p v-for="(v,k) in e.runtime" :key="k">{{k}}　{{v}}</p>
         </template>
@@ -135,6 +150,9 @@
   </main>
 </template>
 <script setup>
+import {preferredProject,rememberProject} from './projects/history.js'
+import {requestedItem,quotaHint} from './pipeline/authoring.js'
+import SampleCheck from './pipeline/SampleCheck.vue'
 import {computed, onMounted, onUnmounted, ref} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
 import {ElMessage,ElMessageBox} from 'element-plus'
@@ -143,7 +161,7 @@ import {useUserStore} from '../../store/user'
 
 const route=useRoute(),router=useRouter(),user=useUserStore()
 const device=ref('cpu'),gpu=ref(false),weights=ref([])
-const pid=ref(), projects=ref([]), datasets=ref([]), runs=ref([]), busy=ref(false)
+const quota=ref(),notice=ref(""),extra=ref([]),updated=ref(""),pid=ref(), projects=ref([]), datasets=ref([]), runs=ref([]), busy=ref(false)
 const mode=ref('recommended'), target=ref('BM1684X'), dataset=ref(), parent=ref(null)
 const source=ref(),imports=ref([]),batch=ref(2),size=ref(640),augmentation=ref("standard")
 const epochs=ref(3),optimizer=ref('SGD'),lr=ref(.01),confidence=ref(.25),iou=ref(.45)
@@ -164,7 +182,7 @@ const actions={pause:'暂停',cancel:'取消任务',resume:'继续训练',retry:
 const status=r=>r.command?actions[r.command]+'中':r.evidence.bmodel?'已构建 · 待实机验收':states[r.state]
 const percent=v=>v==null?'—':(100*v).toFixed(2)+'%'
 const delta=(v,b)=>v==null||b==null?'':(v>b?'+':'')+((v-b)*100).toFixed(2)+' 个百分点'
-const go=name=>router.push({name,query:{project:pid.value}})
+const go=(name,query={})=>router.push({name,query:{project:pid.value,...query}})
 const path=()=>'/ai/projects/'+pid.value+'/builds'
 function controls(r){
   if(r.state==='training' && !r.evidence.best)return r.epoch+1<r.plan.epochs?['pause','cancel']:['cancel']
@@ -187,12 +205,30 @@ async function load(){
   gpu.value=data.gpu;weights.value=data.weights||[]
   datasets.value=data.datasets
   runs.value=data.runs
-  if(!selected.value)dataset.value=data.datasets[0]?.id
+  updated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})+' 更新'
+  if(!selected.value){
+    if(dataset.value!=null)notice.value='所选数据版本已失效或未授权训练，请重新选择。'
+    dataset.value=dataset.value==null&&!notice.value&&data.datasets.length===1?data.datasets[0].id:undefined
+  }
   if(!parents.value.some(r=>r.id===parent.value)&&!weights.value.some(w=>"pt"+w.id===parent.value))parent.value=null
   if(data.runs.some(r=>['queued','training','evaluating','compiling'].includes(r.state)))timer=setTimeout(load,3000)
 }
+function chooseData(){
+  notice.value='';parent.value=null
+  router.replace({query:{project:pid.value,dataset:dataset.value}})
+}
+function refreshQuota(){
+  quota.value=null
+  const org=project.value?.org
+  if(org&&user.hasPerm('ai:edge:list'))request.get('/ai/projects/accounts/'+org+'/0').then(({data})=>{
+    if(org===project.value?.org)quota.value=data
+  }).catch(()=>{})
+}
 function switchProject(){
   dataset.value=parent.value=null
+  notice.value='';source.value=undefined;imports.value=[];weights.value=[];extra.value=[];device.value='cpu';gpu.value=false
+  rememberProject(user,pid.value,0)
+  refreshQuota()
   runs.value=[]
   datasets.value=[]
   drawer.value=false
@@ -203,7 +239,7 @@ async function send(suffix,body){
   busy.value=true
   try{
     await request.post(path()+suffix,body)
-    ElMessage.success(suffix?'操作已提交':'已加入训练队列')
+    ElMessage.success(suffix?'操作已提交':body.onnx?'已加入构建队列':'已加入训练队列')
     await load()
   }finally{busy.value=false}
 }
@@ -218,7 +254,21 @@ async function sample(){
     ElMessage.success('示例已下发，可在资源中心撤销')
   }finally{busy.value=false}
 }
-function submit(){
+async function buildExisting(){
+  const current=imports.value.find(x=>x.id===source.value),id=pid.value
+  if(!current)return
+  const ok=await ElMessageBox.confirm('项目「'+project.value.name+'」将为 '+current.name+' V'+current.version+' 生成 BM1684X 版本，本次无需重新训练。','核对构建',{confirmButtonText:'开始构建'}).catch(()=>false)
+  if(ok&&id===pid.value&&source.value===current.id&&!busy.value)return send('',{onnx:current.id})
+}
+async function submit(){
+  const id=pid.value,data=selected.value,initial=parent.value
+  if(!data||busy.value)return
+  const message=['项目「'+project.value.name+'」',data.name+' V'+data.version+'（#'+data.id+'）',
+    (mode.value==='recommended'?3:epochs.value)+' 轮',device.value==='gpu'?'单卡训练，按实际占用计量。'+quotaHint(quota.value):'CPU 训练，不计 GPU 卡时',
+    target.value==='ONNX'?'仅导出模型':'同时构建盒子版本'].join(' · ')
+  const ok=await ElMessageBox.confirm(message,'核对训练配置',{confirmButtonText:'开始训练',cancelButtonText:'返回调整'}).catch(()=>false)
+  if(!ok||busy.value)return
+  if(id!==pid.value||data.id!==selected.value?.id||initial!==parent.value)return ElMessage.warning('配置已改变，请重新核对')
   return send('',{mode:mode.value,epochs:epochs.value,dataset:dataset.value,device:device.value,parent:typeof parent.value==="number"?parent.value:null,pt:typeof parent.value==="string"?Number(parent.value.slice(2)):null,
     batch:batch.value,size:size.value,augmentation:augmentation.value,optimizer:optimizer.value,lr:lr.value,confidence:confidence.value,iou:iou.value,target:target.value})
 }
@@ -231,9 +281,18 @@ async function control(r,action){
 }
 onMounted(async()=>{
   projects.value=(await request.get('/ai/projects')).data.filter(p=>p.org)
-  dataset.value=Number(route.query.dataset)
-  pid.value=projects.value.find(p=>p.id===Number(route.query.project))?.id||projects.value[0]?.id
+  pid.value=(route.query.project!=null?requestedItem(projects.value,route.query.project):preferredProject(user,projects.value))?.id
+  if(!pid.value)return
+  rememberProject(user,pid.value,0)
+  if(route.query.dataset!=null)dataset.value=Number(route.query.dataset)
+  refreshQuota()
   await load()
+  if(route.query.model!=null){
+    const item=requestedItem(imports.value,route.query.model)
+    if(item){extra.value=['build'];source.value=item.id}
+    else if(requestedItem(weights.value,route.query.model))parent.value='pt'+Number(route.query.model)
+    else notice.value='所选模型不可直接构建，请确认审核状态、项目权限或已有构建记录。'
+  }
 })
 onUnmounted(()=>{serial++;clearTimeout(timer)})
 </script>

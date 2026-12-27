@@ -2,7 +2,10 @@
   <div class="training-root">
     <div v-if="route.query.project" class="toolbar">
       <el-button @click="$router.push({ path:'/ai/projects', query:{ project: route.query.project } })">返回项目 #{{ route.query.project }}</el-button>
-      <span>新建数据集将保存到当前项目。请在项目中心发布数据版本，再创建训练任务。</span>
+      <span>这里管理上传和标注草稿，已发布的数据版本可在项目中查看。</span>
+      <el-button type="primary" plain @click="openProject()">查看或发布数据版本</el-button>
+      <el-button @click="router.push({name:'aiBuilds',query:{project:route.query.project}})">盒子模型训练与构建</el-button>
+      <span v-if="activeTab==='job'">下表仅列出常规训练，盒子训练记录请在“盒子模型训练与构建”查看。</span>
     </div>
     <el-tabs v-model="activeTab" type="border-card" :before-leave="beforeLeave">
       <el-tab-pane label="训练向导" name="guide" lazy>
@@ -16,9 +19,9 @@
           @changed="loadDatasets(); loadJobs()" />
       </el-tab-pane>
       <!-- ── 数据集管理 ── -->
-      <el-tab-pane label="数据集管理" name="dataset">
+      <el-tab-pane :label="route.query.project?'上传与标注草稿':'数据集管理'" name="dataset">
         <el-alert class="workflow-alert" type="success" :closable="false"
-          title="上传与标注 → 构建数据集 → 训练与评估 → 选择应用场景 → 注册到模型管理" />
+          :title="route.query.project?'上传样本 → 检查标注 → 构建数据集 → 到项目发布数据版本 → 训练模型':'上传与标注 → 构建数据集 → 训练与评估 → 选择应用场景 → 注册到模型管理'" />
         <div class="toolbar">
           <el-input v-model="dsQuery.name" placeholder="数据集名称" clearable style="width:200px" @keyup.enter="searchDatasets" @clear="searchDatasets" />
           <el-button @click="searchDatasets">查询</el-button>

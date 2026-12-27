@@ -12,7 +12,7 @@
       <button v-for="(label,k) in kinds" :key="k" :class="{chosen:kind===k}" @click="selectKind(k)">
         <el-icon><component :is="icons[k]"/></el-icon>
         <span>{{label}}<small>有效授权</small></span>
-        <b>{{received.filter(r=>r.kind===k&&r.active).length}}</b>
+        <b>{{received.filter(r=>(!project||r.target===project)&&r.kind===k&&r.active).length}}</b>
       </button>
     </div>
     <section>
@@ -21,7 +21,7 @@
         <el-tab-pane name="reviews" :label="'模型审核 · '+reviews.filter(r=>r.status==='pending').length+' 待审'"/>
       </el-tabs>
       <div class="filters">
-        <el-select v-model="project" placeholder="全部项目" filterable clearable>
+        <el-select v-model="project" @change="remember" placeholder="全部项目" filterable clearable>
           <el-option v-for="p in projects" :key="p.id" :label="projectName(p)" :value="p.id"/>
         </el-select>
         <el-select v-if="tab==='grants'" v-model="kind" clearable placeholder="全部资源类型">
@@ -29,7 +29,9 @@
         </el-select>
         <el-input v-model.trim="search" clearable placeholder="搜索资源名称"/>
       </div>
-      <el-table v-if="tab==='grants'" :data="filtered" :empty-text="platform?'暂无下发记录，点击「定向下发」选择客户和版本。':'当前项目暂未收到授权。'">
+      <p v-if="project && !byId(project)">该项目已不可见，请重新选择有权限的项目。</p>
+      <p v-if="!filtered.length && (kind||search)">没有符合条件的资源。<el-button link type="primary" @click="kind='';search=''">清空筛选</el-button></p>
+      <el-table v-if="tab==='grants'" :data="filtered" :empty-text="platform?'暂无下发记录，点击「定向下发」选择客户和版本。':'暂无可见资源，请核对项目或联系服务商确认授权。'">
         <el-table-column label="资源 / 版本" min-width="185"><template #default="{row}"><strong>{{row.name}}</strong><small>{{kinds[row.kind]}} · V{{row.version}}</small></template></el-table-column>
         <el-table-column label="客户 / 项目" min-width="160"><template #default="{row}">{{byId(row.target)?.company}}<small>{{byId(row.target)?.name}}</small><small v-if="row.members?.length">仅账号 #{{row.members.join("、#")}}</small></template></el-table-column>
         <el-table-column label="权限" min-width="154"><template #default="{row}">{{row.rights.map(k=>rights[k]).join('、')}}</template></el-table-column>
@@ -38,7 +40,7 @@
           <small>{{date(row.expires)}}</small></template></el-table-column>
         <el-table-column label="操作" min-width="158"><template #default="{row}">
           <el-button link type="primary" @click="detail=row">详情</el-button>
-          <el-button v-if="row.active&&canUse(row)" link type="primary" @click="use(row)">{{row.kind==='app'?'去下发':'进项目'}}</el-button>
+          <el-button v-if="row.active&&canUse(row)" link type="primary" @click="use(row)">{{row.kind==='app'?'下发到盒子':'进项目'}}</el-button>
           <el-button v-if="row.kind==='data' && row.active && row.rights.includes('train') && canUse(row)" link type="primary"
             @click="router.push({name:'aiBuilds',query:{project:row.target,dataset:row.asset}})">去训练</el-button>
           <el-button v-if="row.active&&platform" link type="danger" @click="revoke(row)">撤销</el-button>
@@ -139,6 +141,8 @@
   </main>
 </template>
 <script setup>
+import {deliveredAppQuery} from './pipeline/authoring.js'
+import {preferredProject,rememberProject} from './projects/history.js'
 import {ref,computed,onMounted} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
 import {ElMessage,ElMessageBox} from 'element-plus'
@@ -150,7 +154,7 @@ const rights={view:'查看',use:'使用',train:'训练 / 微调',copy:'复制并
 const statuses={pending:'待审核',approved:'已通过',blocked:'检查拦截',rejected:'已驳回'}
 const colors={pending:'warning',approved:'success',blocked:'danger',rejected:'info'}
 const api='/ai/projects/resources'
-const busy=ref(false),tab=ref('grants'),kind=ref(''),project=ref(Number(route.query.project)||null),search=ref('')
+const busy=ref(false),tab=ref('grants'),kind=ref(Object.hasOwn(kinds,route.query.kind) ? route.query.kind : ''),project=ref(Number(route.query.project)||null),search=ref('')
 const platform=ref(false),projects=ref([]),sources=ref([]),received=ref([]),reviews=ref([])
 const dialog=ref(''),form=ref({rights:[],source:''}),sendKind=ref('data'),file=ref(),detail=ref(),note=ref('')
 const formats=computed(()=>['pt','onnx'].filter(k=>user.hasPerm('ai:resource:'+k)).map(k=>'.'+k))
@@ -171,9 +175,18 @@ const filtered=computed(()=>(tab.value==='grants'?received.value:reviews.value).
   r.name.toLowerCase().includes(search.value.toLowerCase())))
 const reviewable=r=>r.status==='pending'&&!r.self&&user.hasPerm('ai:resource:review')
 const canUse=r=>r.kind==='app'?r.rights.includes('deploy')&&user.hasPerm('ai:edge:deliver')&&user.hasPerm('ai:edge:list'):user.hasPerm('ai:training:list')
-function use(r){
-  if(r.kind==='app')router.push({name:'edgeDeploy',query:{project:r.target,customer:r.customer}})
-  else router.push({name:'aiProjects',query:{project:r.target,tab:r.kind==='data'?0:1}})
+async function use(r){
+  if(r.kind!=='app')return router.push({name:'aiProjects',query:{project:r.target,tab:r.kind==='data'?0:2}})
+  busy.value=true
+  try{
+    const {data}=await request.get('/ai/projects/accounts/'+r.customer+'/'+r.target)
+    const query=deliveredAppQuery(r,data.Apps||[])
+    if(!query)return ElMessage.warning('该授权版本暂不可安装，请联系发布方核对授权和设备构建。')
+    return router.push({name:'edgeDeploy',query})
+  }finally{busy.value=false}
+}
+function remember(){
+  if(byId(project.value))rememberProject(user,project.value,0)
 }
 function selectKind(k){tab.value='grants';kind.value=kind.value===k?'':k}
 async function load(){
@@ -227,7 +240,11 @@ function upload(){
 function decide(approve){
   return post('/imports/'+detail.value.id+'/decision',{approve,digest:detail.value.digest,note:note.value},approve?'版本已发布':'已驳回','reviews')
 }
-onMounted(load)
+onMounted(async()=>{
+  await load()
+  if(route.query.project==null)project.value=preferredProject(user,projects.value)?.id
+  remember()
+})
 </script>
 <style scoped>
 .hub{display:grid;grid-template-columns:minmax(0,1fr);gap:20px;color:var(--el-text-color-primary)}

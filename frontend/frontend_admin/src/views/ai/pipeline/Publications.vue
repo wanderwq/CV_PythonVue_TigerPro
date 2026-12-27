@@ -1,38 +1,50 @@
 <template>
   <main class="publish" v-loading="loading">
     <header>
-      <div><h2>应用发布</h2><p>选择 EVA 版本，核对模型依赖并设置现场可调参数。发布不占用授权。</p></div>
+      <div><h2>制作与发布应用</h2><p>选模板和模型 → 设置现场参数 → 测试效果 → 审核发布。发布不扣应用和模型授权。</p></div>
       <div class="actions">
         <el-select v-model="pid" aria-label="客户项目" placeholder="选择客户项目" style="width:220px" @change="changeProject">
           <el-option v-for="p in projects" :key="p.id" :value="p.id" :label="p.name"/>
         </el-select>
-        <el-button v-if="canEdit" type="primary" @click="createDialog=true">创建指示灯应用</el-button>
+        <el-button v-if="canDeliver" @click="go('edgeDeploy',{customer:project.org})">使用现成应用</el-button>
+        <el-button v-if="canEdit" type="primary" @click="openWizard()">用模板制作</el-button>
       </div>
     </header>
+    <el-alert v-if="notice" :title="notice" type="warning" :closable="false"/>
     <el-empty v-if="!project" description="请选择一个有权限的客户项目"/>
     <div v-else class="workspace">
       <aside>
         <header><h3>应用版本</h3><el-button link @click="load(vid)">刷新</el-button></header>
-        <button v-for="r in versions" :key="r.id" class="revision" :class="{chosen:r.id===vid}" @click="pick(r)">
+        <el-input v-model.trim="filter" clearable placeholder="搜索应用名称或编号"/>
+        <el-radio-group v-model="category" size="small" @change="filter=''">
+          <el-radio-button value="all">全部</el-radio-button>
+          <el-radio-button value="ready">已发布</el-radio-button>
+          <el-radio-button value="draft">草稿与审核</el-radio-button>
+        </el-radio-group>
+        <button v-for="r in visibleVersions" :key="r.id" class="revision" :class="{chosen:r.id===vid}" @click="pick(r)">
           <strong>{{r.name}}</strong>
           <span><b>V{{r.version}} · #{{r.app}}</b><el-tag size="small" :type="r.digest&&r.active?'success':'info'">{{!r.active?'已停用':r.digest?'已发布':r.review?.state==='pending'?'待审核':'待发布'}}</el-tag></span>
         </button>
-        <p v-if="!versions.length">项目内暂无已保存的 EVA 版本。</p>
-        <el-button link type="primary" @click="go('aiApplications')">进入应用管理</el-button>
+        <p v-if="!versions.length">此项目还没有自建应用版本。用模板开始制作，或在“使用现成应用”中查看已收到的应用。</p>
+        <p v-else-if="!visibleVersions.length">没有符合条件的版本。<el-button link type="primary" @click="filter='';category='all'">清空筛选</el-button></p>
+        <el-button v-if="user.hasPerm('ai:pipeline:list')" link type="primary" @click="go('aiApplications')">高级应用管理</el-button>
       </aside>
-      <div v-if="current" class="detail">
+      <section v-if="current&&!visibleVersions.includes(current)" class="intro">请从筛选结果选择版本，或清空筛选继续当前版本。</section>
+      <div v-else-if="current" class="detail">
         <section>
           <header>
             <div><h3>{{current.name}} · V{{current.version}}</h3>
-              <p>BM1684X　·　每个任务绑定一个摄像头</p>
+              <p>{{manifest?.chip||'待核对适配设备'}}　·　摄像头在盒子上选择</p>
             </div>
             <div class="actions">
-              <el-button @click="go('aiPipeline',{app:current.app,version:vid,from:'apps'})">查看编排</el-button>
-              <el-button v-if="current.digest && user.hasPerm('ai:edge:deliver')" type="primary" :disabled="!ready" @click="go('edgeDeploy',{customer:project.org,app:manifest.app,version:current.version})">前往下发</el-button>
+              <el-button v-if="user.hasPerm('ai:pipeline:list')" @click="advanced()">高级节点编排</el-button>
+              <el-button v-if="current.digest && canDeliver" type="primary" :disabled="!ready" @click="go('edgeDeploy',{customer:project.org,app:manifest.app,version:current.version})">下发到盒子</el-button>
             </div>
           </header>
           <el-alert v-for="issue in report?.issues" :key="issue" :title="issue" type="warning" :closable="false" show-icon/>
           <template v-if="manifest">
+            <p>包含 {{manifest.models.length}} 个模型，各应用共用同一模型只计一次。可以在盒端单独调整 {{editableCount}} 项参数。</p>
+            <details><summary>编排图与模型详情</summary>
             <div class="diagram">
               <svg :width="diagram.width" :height="diagram.height" role="img" aria-label="编排分支">
                 <defs><marker id="tip" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6" fill="#8ba1bc"/></marker></defs>
@@ -51,14 +63,20 @@
               <small>BMODEL　{{m.bmodel}}</small><small>ONNX　{{m.digest}}</small>
             </div>
             <p>边缘运行时　{{manifest.runtime}} · BM1684X</p>
+            </details>
           </template>
         </section>
         <section v-if="fields">
-          <h3>现场参数</h3>
+          <header><h3>现场参数</h3>
+            <small v-if="!locked">{{saveStatus}}</small>
+          </header>
           <p v-if="current.review">提交人 #{{current.review.actor}} · {{pending?'待其他管理员审核':current.review.state==='approved'?'审核通过':current.review.state==='rejected'?'已退回':'已撤回'}} {{current.review.note}}</p>
           <p>可调项由每个任务单独保存。关闭开关后，盒子只能使用云端默认值。</p>
-          <p>规则模式 1 常规检测 · 2 越过水平线 · 3 聚集 · 4 目标计数。持续时间与连续帧作用于告警节点。多边形由现场绘制，请在检测区域中加入该选项并保留常规默认值。</p>
+          <p>提高置信度可减少误报，也可能漏检。告警间隔限制同一任务重复提醒的频率。自定义区域请保留常规默认值，并允许现场绘制多边形。</p>
+          <details :open="!!fields.Advanced"><summary>更多规则</summary>
+          <p>规则模式 1 常规检测 · 2 越过水平线 · 3 聚集 · 4 目标计数。持续时间与连续帧作用于告警节点。</p>
           <el-checkbox v-for="(v,k) in extra" :key="k" :disabled="locked" :model-value="!!fields.Advanced?.[k]" @change="toggleRule(k,$event)">{{v[0]}}</el-checkbox>
+          </details>
           <div class="scroll">
             <table>
               <thead><tr><th>参数</th><th>默认值</th><th>允许范围</th><th>现场可调</th></tr></thead>
@@ -81,11 +99,18 @@
               </tbody>
             </table>
           </div>
-          <small v-if="report?.digest">清单 SHA-256　{{report.digest}}</small>
+          <p v-if="issue" class="invalid">{{issue}}</p>
+          <template v-if="manifest && user.hasPerm('ai:pipeline:edit')">
+            <div v-for="m of manifest.dependencies" :key="m.id">
+              <b>检查模型效果 · {{m.labels.join(' / ')}}</b>
+              <SampleCheck v-if="!issue" :project="pid" :model="m.id" :confidence="fields.Confidence.Default"/>
+            </div>
+          </template>
+          <details v-if="report?.digest"><summary>查看预检摘要</summary><small>SHA-256　{{report.digest}}</small></details>
           <header class="bottom">
             <el-tag :type="ready?'success':'warning'">{{ready?(current.digest?'已发布 · 依赖有效':'预检通过'):report?.issues.length?'预检未通过':'请重新预检'}}</el-tag>
             <div class="actions">
-              <el-button @click="check">重新预检</el-button>
+              <el-button :type="!ready?'primary':'default'" :disabled="!!issue||checking" :loading="checking" @click="check">重新预检</el-button>
               <template v-if="canEdit&&!current.digest">
                 <template v-if="pending">
                   <el-button v-if="current.review.mine" @click="decide('withdraw')">撤回送审</el-button>
@@ -99,37 +124,51 @@
                   <el-button v-if="direct&&!current.review" :disabled="!publishable" @click="publish">平台直接发布</el-button>
                 </template>
               </template>
-              <el-button v-if="canEdit&&current.digest" @click="go('aiPipeline',{app:current.app,from:'apps'})">编辑并保存新版本</el-button>
+              <el-button v-if="canEdit&&current.digest&&user.hasPerm('ai:pipeline:list')" @click="advanced()">编辑并保存新版本</el-button>
             </div>
           </header>
         </section>
       </div>
       <section v-else class="intro">
-        <h3>从指示灯巡检开始</h3>
-        <p>使用已构建的 YOLO11n 模型创建应用，或在应用管理中创建 BM1684X 应用并保存编排。</p>
-        <ol><li>在模型训练与构建中生成 BM1684X FP16 文件。</li><li>创建应用，核对检测、告警与画面输出分支。</li><li>设定现场可调范围，预检通过后发布到部署中心。</li></ol>
-        <el-button v-if="!models.length" type="primary" @click="go('aiBuilds')">前往模型训练与构建</el-button>
-        <el-button v-else-if="canEdit" type="primary" @click="createDialog=true">使用已构建模型</el-button>
+        <h3>{{canEdit?'从模型制作应用':'查看应用版本'}}</h3>
+        <p>已训练的模型可按目标检测、越线、聚集或计数模板制作应用。摄像头留到盒端配置。</p>
+        <el-button v-if="!models.length&&user.hasPerm('ai:training:list')" type="primary" @click="go('aiBuilds')">去训练或构建模型</el-button>
+        <el-button v-else-if="canEdit" type="primary" @click="openWizard()">选择模板与模型</el-button>
+        <p v-if="!canEdit">需要制作权限时，请联系项目管理员。</p>
       </section>
     </div>
-    <el-dialog v-model="createDialog" title="创建指示灯应用" width="min(490px,94vw)">
-      <p>将生成摄像头输入、目标检测、告警、叠加画面与事件记录分支。请选用已训练的指示灯检测模型。</p>
+    <el-dialog v-model="createDialog" title="用模板制作应用" width="min(610px,94vw)" align-center :close-on-click-modal="false">
       <el-form v-if="models.length" label-position="top">
-        <el-form-item label="应用名称"><el-input v-model="name" maxlength="80"/></el-form-item>
-        <el-form-item label="BM1684X 构建"><el-select v-model="model">
-          <el-option v-for="m in models" :key="m.id" :value="m.id" :label="'构建 #'+m.build+' · V'+m.version+' · '+m.labels.join(' / ')"/>
-        </el-select></el-form-item>
+        <el-form-item label="1　选择业务目标">
+          <div class="goals">
+            <button v-for="item in presets" :key="item.id" :aria-pressed="preset===item.id" type="button"
+              @click="choosePreset(item)"><b>{{item.title}}</b><span>{{item.hint}}</span></button>
+          </div>
+        </el-form-item>
+        <el-form-item label="2　绑定检测模型">
+          <el-select v-model="model" filterable placeholder="选择已构建的项目模型">
+            <el-option v-for="m in models" :key="m.id" :value="m.id" :label="m.labels.join(' / ')+' · V'+m.version+' · 构建 #'+m.build"/>
+          </el-select>
+        </el-form-item>
+        <el-form-item label="3　应用名称"><el-input v-model.trim="name" maxlength="80" placeholder="例如，仓库入口人员检测"/></el-form-item>
+        <p>保存为待发布版本，下一步可调整默认值、选择现场可改参数和测试图片。</p>
       </el-form>
-      <el-alert v-else title="项目暂无 BM1684X 构建，请先完成模型训练与构建。" type="info" :closable="false"/>
-      <template #footer><el-button @click="createDialog=false">取消</el-button>
-        <el-button v-if="models.length" type="primary" :loading="loading" :disabled="!model||!name.trim()" @click="create">保存编排版本</el-button>
-        <el-button v-else type="primary" @click="go('aiBuilds')">前往构建</el-button>
-      </template>
+      <el-alert v-if="notice" :title="notice" type="warning" :closable="false"/>
+      <el-alert v-else-if="!models.length" title="没有可用的盒子模型，请先训练或将已有模型构建为 BM1684X 版本。" type="info" :closable="false"/>
+      <template #footer><div class="actions">
+        <el-button @click="createDialog=false">取消</el-button>
+        <el-button v-if="(!models.length||notice)&&user.hasPerm('ai:training:list')" @click="go('aiBuilds',{model:requestedModel})">前往构建</el-button>
+        <el-button v-if="models.length&&user.hasPerm('ai:pipeline:list')" :loading="loading" :disabled="!model||!name.trim()" @click="create(true)">保存并进入高级编排</el-button>
+        <el-button v-if="models.length" type="primary" :loading="loading" :disabled="!model||!name.trim()" @click="create(false)">下一步 · 设置规则</el-button>
+      </div></template>
     </el-dialog>
   </main>
 </template>
 <script setup>
-import {ref,computed,onMounted} from 'vue'
+import {preferredProject, rememberProject} from '../projects/history.js'
+import {draftKey,readDraft,writeDraft,requestedItem,presets,presetFields} from './authoring.js'
+import SampleCheck from './SampleCheck.vue'
+import {ref,computed,onMounted,watch} from 'vue'
 import {canPublish} from './publicationAccess.js'
 import {useRoute,useRouter} from 'vue-router'
 import {ElMessage,ElMessageBox} from 'element-plus'
@@ -137,7 +176,8 @@ import request from '../../../api/request'
 import {useUserStore} from '../../../store/user'
 const user=useUserStore(),router=useRouter(),route=useRoute()
 const pid=ref(),vid=ref(),projects=ref([]),models=ref([]),versions=ref([]),loading=ref(false)
-const createDialog=ref(false),name=ref('指示灯巡检'),model=ref(),fields=ref(),report=ref(),snapshot=ref('')
+const requestedModel=ref(),saveStatus=ref(''),checking=ref(false),notice=ref(''),filter=ref(''),category=ref('all'),preset=ref('detect')
+const createDialog=ref(false),name=ref('目标检测'),model=ref(),fields=ref(),report=ref(),snapshot=ref('')
 const titles={'source.rtsp':'摄像头输入','detect.yolo':'目标检测','logic.alert':'告警判断','logic.classes':'类别过滤','track.bytetrack':'目标跟踪','sink.db':'事件记录','sink.overlay':'画面叠加'}
 const numeric={Confidence:'置信度（%）',Interval:'告警间隔（秒）'}
 const regions={full:'全画面',left:'左半区',right:'右半区',top:'上半区',bottom:'下半区',polygon:'自定义多边形'}
@@ -152,6 +192,25 @@ function toggleRule(k,on){
 const project=computed(()=>projects.value.find(p=>p.id===pid.value))
 const current=computed(()=>versions.value.find(r=>r.id===vid.value))
 const canEdit=computed(()=>project.value?.manage&&user.hasPerm('ai:pipeline:edit'))
+const visibleVersions=computed(()=>versions.value.filter(r=>{
+  if(category.value==='draft'&&r.digest||category.value==='ready'&&!r.digest)return false
+  return (r.name+' #'+r.app).toLowerCase().includes(filter.value.toLowerCase())
+}))
+const editableCount=computed(()=>Object.values({...fields.value,...fields.value?.Advanced}).filter(f=>f.Editable===true).length)
+const issue=computed(()=>{
+  const f=fields.value
+  if(!f)return ''
+  for(const [k,label] of Object.entries({...numeric,...Object.fromEntries(Object.keys(f.Advanced||{}).map(k=>[k,extra[k][0]]))})){
+    const {Min,Max,Default}=f[k]||f.Advanced[k]
+    const [,low,high]=extra[k]||[null,k==='Confidence'?1:0,k==='Confidence'?100:86400]
+    if(![Min,Max,Default].every(Number.isInteger)||Min<low||Max>high||Default<Min||Default>Max)
+      return label+'范围必须在 '+low+' 至 '+high+' 之间，默认值须在范围内。'
+  }
+  if(!f.Region.Options.includes(f.Region.Default)||f.Region.Default==='polygon'||(!f.Region.Editable&&f.Region.Options.includes('polygon')))
+    return '请选普通区域作为默认值。允许多边形时需打开现场可调。'
+  return ''
+})
+const canDeliver=computed(()=>project.value?.manage&&user.hasPerm('ai:edge:deliver')&&user.hasPerm('ai:edge:list'))
 const direct=ref(false)
 const pending=computed(()=>current.value?.review?.state==='pending')
 const locked=computed(()=>pending.value||!!current.value?.digest||!canEdit.value)
@@ -177,41 +236,102 @@ const diagram=computed(()=>{
   })
   return {width:rows.length*166-20,height,nodes:[...positions.values()],lines}
 })
+const key=id=>draftKey(user,pid.value,id)
+const fieldStamp=r=>JSON.stringify([r.fields,r.review?.state,r.review?.digest])
+watch(fields, f=>{
+  if(locked.value||!f||!current.value)return
+  const changed=JSON.stringify(current.value.fields)!==JSON.stringify(f)
+  const saved=writeDraft(key(vid.value),changed?{stamp:fieldStamp(current.value),fields:f}:null)
+  saveStatus.value=!changed?'':saved?'参数草稿已保存在此标签页':'浏览器未能保存草稿，请勿关闭页面'
+},{deep:true,flush:'sync'})
+watch([preset,name,model],()=>{
+  if(createDialog.value&&canEdit.value)writeDraft(key('new'),{preset:preset.value,name:name.value,model:model.value})
+})
+function choosePreset(item){
+  if(!name.value||presets.some(p=>p.title===name.value))name.value=item.title
+  preset.value=item.id
+}
+function openWizard(requested){
+  notice.value=''
+  const draft=readDraft(key('new'))
+  preset.value=presets.find(p=>p.id===draft?.preset)?.id||'detect'
+  name.value=typeof draft?.name==='string'?draft.name:'目标检测'
+  const expected=requested??draft?.model
+  requestedModel.value=expected
+  model.value=expected!=null?requestedItem(models.value,expected)?.id:models.value.length===1?models.value[0].id:undefined
+  if(expected!=null&&!model.value)notice.value='原模型没有可用的项目构建。请检查权限或前往构建，也可以明确选择其他模型。'
+  createDialog.value=true
+}
+let checkSeq=0,loadSeq=0
 async function check(){
-  report.value=null
-  const value=JSON.stringify(fields.value),id=vid.value
-  const {data}=await request.post(path()+'/'+id+'/check',{fields:fields.value},{timeout:40000})
-  if(id===vid.value){snapshot.value=value;report.value=data}
+  if(!vid.value||issue.value)return
+  const value=JSON.stringify(fields.value),id=vid.value,seq=++checkSeq
+  checking.value=true;report.value=null
+  try{
+    const {data}=await request.post(path()+'/'+id+'/check',{fields:JSON.parse(value)},{timeout:40000})
+    if(seq===checkSeq&&id===vid.value){snapshot.value=value;report.value=data}
+  }finally{if(seq===checkSeq)checking.value=false}
 }
 async function pick(r){
+  checkSeq++;checking.value=false;saveStatus.value='';notice.value=''
   vid.value=r?.id
-  fields.value=r?JSON.parse(JSON.stringify(r.fields)):null
+  const saved=r&&!locked.value?readDraft(key(r.id)):null
+  const f=saved?.fields
+  const origin=r&&saved?.fromVersion&&versions.value.find(other=>other.id===saved.fromVersion&&other.app===r.app)
+  const valid=f?.Confidence&&f.Interval&&Array.isArray(f.Region?.Options)&&
+    Object.keys(f.Advanced||{}).every(k=>Object.hasOwn(extra,k))&&
+    (saved.stamp===fieldStamp(r)||(origin&&!r.review))
+  fields.value=r?JSON.parse(JSON.stringify(valid?f:r.fields)):null
   report.value=null
-  if(r)await check()
+  if(r){
+    if(route.name==='publications')router.replace({name:'publications',query:{project:pid.value,version:r.id}})
+    await check()
+  }
 }
 async function load(id){
   if(!pid.value)return
   loading.value=true
+  const seq=++loadSeq
   try{
     const {data}=await request.get(path())
+    if(seq!==loadSeq)return
     versions.value=data.versions
     direct.value=data.direct
     models.value=data.models
-    if(!models.value.some(m=>m.id===model.value))model.value=models.value[0]?.id
-    await pick(versions.value.find(r=>r.id===id)||versions.value[0])
-  }finally{loading.value=false}
+    const row=id!=null?requestedItem(versions.value,id):versions.value[0]
+    await pick(row)
+    if(id!=null&&!row) notice.value='目标应用版本不属于此项目或已失效。请重新选择。'
+  }finally{if(seq===loadSeq)loading.value=false}
 }
 function changeProject(){
-  versions.value=[];models.value=[];report.value=null
+  versions.value=[];models.value=[];report.value=null;fields.value=null
+  filter.value='';category.value='all'
+  rememberProject(user,pid.value,0)
+  const creating=route.query.create==='1'
   router.replace({query:{project:pid.value}})
-  return load()
+  return load().then(()=>{if(creating&&canEdit.value)openWizard()})
 }
-async function create(){
+function advanced(){
+  if(!current.value)return
+  if(canEdit.value&&fields.value&&writeDraft(key('advanced-'+vid.value),{fields:fields.value})===false)
+    return ElMessage.warning('无法保存现场参数快照，请检查浏览器存储。')
+  return go('aiPipeline',{app:current.value.app,version:vid.value,from:'wizard'})
+}
+async function create(openAdvanced){
+  if(!requestedItem(models.value,model.value)||!canEdit.value||loading.value)return
   loading.value=true
   try{
     const {data}=await request.post(path()+'/indicator',{name:name.value,model:model.value})
-    createDialog.value=false
+    createDialog.value=false;category.value='all';filter.value=''
+    writeDraft(key('new'),null)
     await load(data)
+    if(data!==vid.value)return
+    if(preset.value!=='detect'){
+      fields.value=presetFields(fields.value,preset.value)
+      await check()
+    }
+    if(openAdvanced)await advanced()
+    else ElMessage.success('已保存待发布版本，请核对现场参数和效果')
   }finally{loading.value=false}
 }
 async function decide(action){
@@ -227,6 +347,7 @@ async function decide(action){
   loading.value=true
   try{
     await request.post(path()+'/'+id+'/review',body,{timeout:40000})
+    writeDraft(key(id),null)
     await load(id)
   }finally{loading.value=false}
 }
@@ -242,16 +363,22 @@ async function publish(){
   loading.value=true
   try{
     await request.post(path()+'/'+versionId+'/publish',{fields:fields.value,digest},{timeout:40000})
-    ElMessage.success('已发布，可在部署中心选择该版本')
+    writeDraft(key(versionId),null);category.value='all'
+    ElMessage.success('应用版本已发布，可以下发到盒子')
     await load(vid.value)
   }finally{loading.value=false}
 }
 onMounted(async()=>{
   projects.value=(await request.get('/ai/projects/publication-projects')).data.filter(p=>p.org)
-  pid.value=projects.value.find(p=>p.id===Number(route.query.project))?.id||projects.value[0]?.id
-  model.value=Number(route.query.model)
-  await load(Number(route.query.version))
-  if(route.query.model && canEdit.value && model.value===Number(route.query.model))createDialog.value=true
+  pid.value=(route.query.project!=null?requestedItem(projects.value,route.query.project):preferredProject(user,projects.value))?.id
+  if(!pid.value)return
+  rememberProject(user,pid.value,0)
+  const {model:requested,version,create}=route.query
+  await load(version)
+  if(requested!=null||create==='1'){
+    if(canEdit.value)openWizard(requested)
+    else notice.value='当前账号没有制作权限，请联系项目管理员。'
+  }
 })
 </script>
 <style scoped>
@@ -277,5 +404,14 @@ table{width:100%;min-width:590px;border-collapse:collapse;font-size:14px;text-al
 td,th{padding:10px 6px;border-bottom:1px solid var(--el-border-color-light)}
 td .el-input-number{width:80px}
 .bottom{margin-top:14px}.intro{padding:30px}.intro li{font-size:15px;margin:14px 0}
+details{margin:12px 0}summary{font-size:14px;color:var(--el-color-primary);cursor:pointer}
+aside .el-radio-group{display:flex;margin:10px 0}aside :deep(.el-radio-button__inner){padding:7px}
+.invalid{color:var(--el-color-danger)}
+.goals{display:grid;grid-template-columns:1fr 1fr;gap:10px;width:100%}
+.goals button{font:inherit;line-height:1.5;cursor:pointer;text-align:left;color:inherit;border:1px solid var(--el-border-color);padding:12px;border-radius:8px;background:transparent}
+.goals button[aria-pressed=true]{border-color:var(--el-color-primary);background:var(--el-color-primary-light-9)}
+.goals span{display:block;font-size:13px;color:var(--el-text-color-secondary)}
+.publish :deep(.el-dialog){max-height:92dvh;display:flex;flex-direction:column}
+.publish :deep(.el-dialog__body){overflow:auto}
 @media(max-width:950px){.workspace{grid-template-columns:1fr}.publish{padding:4px}.revision{max-width:240px;margin-right:8px}}
 </style>

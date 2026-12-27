@@ -16,10 +16,11 @@
         </div>
       </div>
       <div class="actions">
-        <el-button @click="router.push({name:'publications',query:{project:route.query.project}})">应用发布</el-button>
+        <el-button @click="releasePage()">制作与发布</el-button>
         <el-button :icon="DataLine"  @click="router.push('/ai/pipeline/metrics')">运行指标</el-button>
         <el-button v-if="edit" @click="smart.open()">智能创建</el-button>
-        <el-button v-if="edit" type="primary" :icon="Plus" @click="creator.open()">创建应用</el-button>
+        <el-button v-if="edit" @click="creator.open()">高级创建</el-button>
+        <el-button v-if="edit" type="primary" :icon="Plus" @click="releasePage(true)">用模板制作</el-button>
       </div>
     </header>
     <section class="catalog">
@@ -130,6 +131,8 @@
             <div class="ops">
               <el-button link type="primary" @click="details(row)">详情</el-button>
               <el-button link type="primary" @click="open(row)">{{ edit ? '编排' : '查看编排' }}</el-button>
+              <el-button v-if="row.projectId&&row.chip==='BM1684X'&&row.currentVersion" link type="primary"
+                @click="router.push({name:'publications',query:{project:row.projectId,version:row.versionId}})">发布预检</el-button>
               <template v-if="edit">
                 <el-button link type="primary" @click="testTemplate(row)">测试</el-button>
                 <el-button
@@ -144,7 +147,7 @@
                   link
                   type="primary"
                   @click="details(row, 'deploy')"
-                  >部署</el-button
+                  >云端部署</el-button
                 >
                 <el-button
                   v-else-if="!row.imageOnly && ready(row) && !row.projectId && row.status === '0'"
@@ -200,7 +203,8 @@
               <p>
                 {{ edit ? '可以从模板创建新的应用，稍后继续配置。' : '当前权限下暂无可查看的应用。' }}
               </p>
-              <el-button v-if="edit" type="primary" :icon="Plus" @click="creator.open()">创建应用</el-button>
+              <el-button v-if="edit" @click="creator.open()">高级创建</el-button>
+        <el-button v-if="edit" type="primary" :icon="Plus" @click="releasePage(true)">用模板制作</el-button>
             </template>
           </section>
         </template>
@@ -383,6 +387,9 @@ const smart = ref()
 const creator = ref(),
   chip = ref(''),
   service = ref('')
+function releasePage(create = false) {
+  router.push({name:'publications',query:{project:scope.value>0?scope.value:undefined,create:create?'1':undefined}})
+}
 const chips = computed(() => [...new Set(rows.value.map((r) => r.chip || 'NVIDIA GPU'))])
 const ready = (r) => r.currentVersion > 0 && (!r.chip || r.chip === 'NVIDIA GPU')
 const canBatch = (row) =>
@@ -423,6 +430,7 @@ function status(r) {
 function idleText(r) {
   if (r.status === '1') return '应用已停用'
   if (!r.currentVersion) return '应用待配置，请打开编排并保存第一个版本'
+  if (r.chip === 'BM1684X') return '前往发布预检，再下发到盒子。运行情况请在盒子详情查看。'
   if (!ready(r)) return r.chip + ' 设备尚未接入，仅可配置'
   if (r.imageOnly) return '图像输入应用，请在编排中上传图片调试'
   return r.projectId ? '尚无运行实例，请选择版本部署' : '暂无运行实例'

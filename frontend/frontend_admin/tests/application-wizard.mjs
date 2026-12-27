@@ -1,0 +1,95 @@
+// Serve the built UI entirely from disk. The browser cannot contact any real service.
+import assert from 'node:assert/strict'
+import path from 'node:path'
+const {chromium}=await import(process.env.PLAYWRIGHT_PATH||'playwright')
+const dist=path.resolve(process.env.ADMIN_DIST||'dist')
+const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH})
+const page=await browser.newPage({viewport:{width:1366,height:768},serviceWorkers:'block'})
+page.setDefaultTimeout(5500)
+const origin='http://wizard.test', errors=[]
+const project={org:8,id:7,name:'入口值守',manage:true,members:[]}
+const model={id:4,build:13,version:1,labels:['人员'],input:[640,640]}
+const fields={Confidence:{Min:1,Max:100,Default:50,Editable:true},Interval:{Min:0,Max:86400,Default:30,Editable:true},
+  Region:{Default:'full',Options:['full','left'],Editable:true}}
+const data={id:9,name:'入口样本',version:1,classes:['人员'],counts:{train:24,val:6}}
+const run={id:13,created:new Date().toISOString(),plan:{data,device:'cpu',epochs:3,target:'BM1684X'},
+  state:'ready',epoch:3,evidence:{release:4,version:1,family:'入口',bmodel:'checked',images:6,map50:0.64}}
+const dag={projectId:7,nodes:['source.rtsp','detect.yolo','logic.alert','sink.db','sink.overlay']
+  .map((type,index)=>({id:'n'+index,type,config:index===1?{releaseId:4,conf:.5}:index===0?{cameraId:1}:{},position:{x:index*240,y:130},custom:'intact'})),
+  edges:[['n0','n1'],['n1','n2'],['n2','n3'],['n2','n4']],custom:'retain'}
+const versions=[]
+const publication='/api/ai/projects/7/publications'
+let checked,advancedDag
+page.on('console',msg=>{if(msg.type()==='error') console.log(msg.text())})
+page.on('pageerror',e=>errors.push(e.message))
+await page.route('**/*',async route=>{
+  const req=route.request(),url=new URL(req.url()),key=url.pathname
+  if(url.origin!==origin)return route.abort()
+  if(key.startsWith('/api/')){
+    let result={
+      '/api/auth/contexts':{contexts:[{orgId:8,orgName:'示例租户'}]},
+      '/api/auth/info':{user:{id:2,nickname:'客户'},roles:['owner'],permissions:['*:*:*'],contextOrgId:8},
+      '/api/auth/routers':[],
+      '/api/ai/projects':[project],'/api/ai/projects/7':{project,assets:[]},
+      '/api/ai/projects/publication-projects':[project],
+      '/api/ai/projects/7/builds':{datasets:[data],runs:[run],weights:[],onnx:[]},
+      '/api/ai/projects/accounts/8/0':{Limits:{Hours:10},Hours:1},
+      '/api/ai/pipeline/12':{dag,name:'聚集提醒',currentVersion:1,versionId:19,chip:'BM1684X'},
+      '/api/ai/pipeline/12/versions':versions.map(v=>({...v,dag:advancedDag||dag})),
+      [publication]:{models:[model],versions,direct:false}
+    }[key]??{rows:[],total:0}
+    if(key===publication+'/indicator'){
+      const submitted=req.postDataJSON()
+      assert.equal(submitted.model,4)
+      versions.unshift({id:19,name:submitted.name,active:true,app:12,version:1,fields})
+      result=19
+    }
+    if(key==='/api/ai/pipeline/12'&&req.method()==='PUT'){
+      advancedDag=req.postDataJSON().dag
+      versions.unshift({...versions[0],id:20,version:2})
+      result={versionId:20}
+    }
+    if(key.endsWith('/check')){
+      checked=req.postDataJSON().fields
+      result={manifest:{dependencies:[model],graph:dag,models:['M'],chip:'BM1684X',app:'p5-12'},issues:[],digest:'frozen'}
+    }
+    return route.fulfill({json:{code:0,data:result}})
+  }
+  if(req.isNavigationRequest())return route.fulfill({path:path.join(dist,'index.html')})
+  if(/^\/assets\/[\w.-]+$/.test(key))return route.fulfill({path:path.join(dist,key)})
+  return route.abort()
+})
+try{
+  await page.addInitScript(()=>localStorage.setItem('token','fixture'))
+  await page.goto(origin+'/ai/builds?project=404')
+  await page.getByText(/请在上方选择项目/).waitFor()
+  await page.goto(origin+'/ai/builds?project=7&dataset=404')
+  await page.getByText(/所选数据版本已失效/).waitFor()
+  assert.equal(await page.getByRole('button',{name:'核对并开始训练'}).isDisabled(),true)
+  await page.getByText('用这个模型制作应用').click()
+  await page.locator('.goals button').filter({hasText:'聚集提醒'}).click()
+  await page.getByRole('button',{name:/下一步/}).click()
+  await page.getByText('预检通过',{exact:true}).waitFor()
+  assert.equal(checked.Advanced.Mode.Default,3)
+  assert.equal(checked.Advanced.MinObjects.Default,3)
+  await page.reload()
+  await page.getByText('预检通过',{exact:true}).waitFor()
+  assert.equal(checked.Advanced.Mode.Default,3)
+  await page.getByText('高级节点编排',{exact:true}).click()
+  await page.locator('.application-name').fill('入口聚集提醒')
+  await page.getByText('保存并返回向导',{exact:true}).click()
+  await page.getByText('预检通过',{exact:true}).waitFor()
+  assert.equal(checked.Advanced.Mode.Default,3)
+  assert.equal(advancedDag.custom,'retain')
+  assert.equal(advancedDag.nodes[1].custom,'intact')
+  assert.equal(new URL(page.url()).searchParams.get('version'),'20')
+  await page.setViewportSize({width:390,height:780})
+  await page.getByRole('button',{name:'用模板制作'}).click()
+  await page.locator('.goals').waitFor()
+  assert.equal(await page.evaluate(()=>document.body.scrollWidth<=390),true)
+  assert.deepEqual(errors,[])
+  console.log('Wizard, draft restoration, advanced round-trip, version scoping and mobile width passed')
+}catch(err){
+  console.error(page.url(),errors,(await page.locator('body').innerText()).slice(-1000))
+  throw err
+}finally{await browser.close()}
