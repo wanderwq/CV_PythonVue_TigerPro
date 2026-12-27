@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 import { useUserStore } from '../store/user'
 import Layout from '../layout/index.vue'
+import { keepIntent, projectTarget } from '../views/ai/projects/resume'
 import {
   createLegacyScenarioRedirectRecords,
   createScenarioRouteRecords,
@@ -106,7 +107,7 @@ const router = createRouter({
   routes
 })
 
-router.beforeEach(async (to) => {
+router.beforeEach(async (to, from) => {
   const store = useUserStore()
 
   const safeRedirect = (raw) => {
@@ -157,6 +158,22 @@ router.beforeEach(async (to) => {
   if (to.meta.vl && !store.hasPerm('ai:vl:list')) return '/index'
   if (to.name === 'workshop' && !store.hasPerm('ai:model:list')) return '/index'
   if (to.name === 'aiApplications' && (!store.hasPerm('ai:pipeline:list') || !store.hasPerm('ai:pipeline:query'))) return '/index'
+  const initial = !from.name || from.meta.public
+  const projectEntry = ['aiTraining','aiApplications'].includes(to.name)
+    && (to.query.project == null || to.query.project !== from.query.project)
+  if (store.customerWorkspace && !['home','edgeLicenses'].includes(to.name) && (initial || projectEntry)) {
+    const revision = store.contextRevision
+    try {
+      const {default:request} = await import('../api/request')
+      const {data} = await request.post('/ai/projects/accounts/' + store.contextOrgId + '/workspace')
+      if (revision !== store.contextRevision) return false
+      return projectTarget(store, to, data)
+    } catch {
+      if (revision !== store.contextRevision) return false
+      keepIntent(store, to)
+      return {name:'home', replace:true}
+    }
+  }
   return true
 })
 

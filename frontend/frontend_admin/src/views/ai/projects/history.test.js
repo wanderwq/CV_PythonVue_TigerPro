@@ -29,3 +29,16 @@ test('only single projects or a previously confirmed, still accessible project a
   assert.equal(preferredProject({...user,contextOrgId:4}, projects), null)
   delete globalThis.sessionStorage
 })
+
+test('new browser sessions resume only their own authorized project', () => {
+  const saved = new Map()
+  globalThis.localStorage = { getItem:k => saved.get(k), setItem:(k,v) => saved.set(k,v) }
+  const user = {userInfo:{id:7}, contextOrgId:3}
+  const projects = [{id:1},{id:2},{id:3}]
+  rememberProject(user, 3, 2)
+  assert.equal(preferredProject(user, projects), projects[2])
+  assert.equal(preferredProject(user, projects.slice(0,2)), null)
+  assert.equal(preferredProject({...user, contextOrgId:4}, projects), null)
+  assert.equal(preferredProject({...user, userInfo:{id:8}}, projects), null)
+  delete globalThis.localStorage
+})

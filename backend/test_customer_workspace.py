@@ -40,7 +40,7 @@ def customer(tmp_path, monkeypatch):
                            perms={"ai:edge:list","ai:training:list","ai:training:add"})
     for module in (routes, customer_workspace, account_preview):
         monkeypatch.setattr(module, "current_context", lambda u: u.org)
-    for module in (customer_workspace, __import__("security")):
+    for module in (customer_workspace, account_preview, __import__("security")):
         monkeypatch.setattr(module, "has_perm", lambda u, perm: perm in u.perms)
     monkeypatch.setattr(account_preview, "active_org", lambda org: org in (5, 6))
     monkeypatch.setattr(account_preview, "call", lambda scope: dict(
@@ -146,3 +146,93 @@ def test_closed_registration(customer):
     app.config["SELF_REGISTRATION"] = True
     assert client.get("/api/auth/registration").json["data"]["enabled"]
     assert client.post("/api/auth/register", json={}).status_code == 400
+
+
+def test_delivery_only_bootstrap_does_not_grant_training_or_extra_projects(customer):
+    app, user, visit = customer
+    user.perms = {"ai:edge:list", "ai:edge:deliver"}
+    user.until = 0
+    assert visit().json["data"]["projects"] == []
+    user.until = 110
+    data = visit().json["data"]
+    assert data["projects"][0]["manage"]
+    assert visit().json["data"] == data
+    assert user.perms == {"ai:edge:list", "ai:edge:deliver"}
+    with app.app_context():
+        assert Project.query.one().owner == user.id
+        token = create_access_token(identity=str(user.id))
+    assert app.test_client().post("/api/ai/projects", headers={"Authorization": "Bearer " + token},
+                                  json={"name":"Other"}).status_code == 403
+    user.id = 42
+    assert visit().json["data"]["unavailable"] == "no-access"
+    with app.app_context():
+        assert Project.query.count() == 1
+
+
+def test_customer_usage_keeps_hidden_projects_private(customer, monkeypatch, tmp_path):
+    from models.training import TrainingJob, TrainingUsage
+    from services import billing
+    app, user, _ = customer
+    app.config["UPLOAD_FOLDER"] = str(tmp_path / "bucket")
+    monkeypatch.setattr(billing, "has_perm", lambda u, p: p in u.perms)
+    with app.app_context():
+        token = create_access_token(identity="23")
+        db.session.add_all([
+            Project(id=1, name="Visible", org=5, owner=user.id),
+            Project(id=2, name="Hidden", org=5, owner=7),
+            Project(id=3, name="Outside", org=6, owner=user.id),
+            TrainingJob(id=1, job_name="Visible training", work_org=5, status="done", hyperparams='{"projectId":1}'),
+            TrainingJob(id=2, job_name="Hidden training", work_org=5, status="done", hyperparams='{"projectId":2}'),
+            TrainingUsage(org=5, job=1, cards=2, milliseconds=3600000),
+            TrainingUsage(org=5, job=2, cards=3, milliseconds=3600000)])
+        for i in (1, 2):
+            root = tmp_path / "bucket" / "training" / "weights" / str(i)
+            root.mkdir(parents=True)
+            (root / "asset").write_bytes(b"sample")
+            order = dict(Project=i, Org=5, Action="deploy", App=dict(
+                ID="alpha", Name=f"source-{i}", Version=2, Streams=3, Models=["shared","one-new","one-new"]))
+            db.session.add(FleetJob(id=f"order-{i}", device="box", project=i, author=7, op="deploy",
+                                    seq=1, created=100, due=0, state="offline",
+                                    detail=dict(order=order, private="Hidden detail")))
+        db.session.commit()
+
+    client = app.test_client()
+
+    def get(path):
+        return client.get("/api/ai/projects/accounts/" + path, headers={"Authorization":"Bearer " + token})
+
+    calls = []
+
+    def state(order):
+        calls.append(order["Project"])
+        assert order["Project"] in [0, 1]
+        installed = dict(ID="alpha", Name="A", Version=1, Streams=2, Models=["shared"])
+        box = dict(Project=1, ID="box", Name="Box 1", Group="West", Apps={"alpha":installed},
+                   Cameras={"private":"Hidden URL"}, Tasks={"private":"Hidden settings"})
+        return dict(Revision=4, Until=120, Now=99, History=[], Boxes=[box] if order["Project"] else [],
+                    Refs={"shared":2, "HiddenModel":1}, Codes=[dict(Suffix="Hidden suffix")])
+
+    monkeypatch.setattr(account_preview, "call", state)
+    response = get("5/0")
+    assert response.status_code == 200
+    account = response.json["data"]
+    assert "Hidden" not in response.get_data(as_text=True)
+    assert account["Hours"] == 5 and account["Trained"] == 2 and account["StorageBytes"] == 12
+    assert len(account["UsageRecords"]) == len(account["TrainingDetails"]) == 1
+    assert account["StorageDetails"] == [{"project":"Visible", "name":"Visible training",
+                                           "bytes":6, "kind":"Weights"}]
+    user.perms.remove("ai:training:list")
+    account = get("5/0").json["data"]
+    assert account["TrainingDetails"] == account["UsageRecords"] == account["StorageDetails"] == []
+    assert get("5/1").json["data"]["ModelRefs"] == {"shared": 2}
+    assert get("5/2").status_code == get("6/occupancy?revision=4").status_code == 403
+    assert get("5/occupancy?revision=3").status_code == 409
+    assert get("5/occupancy").status_code == 400
+    result = get("5/occupancy?revision=4")
+    assert result.status_code == 200
+    assert not any(word in result.get_data(as_text=True) for word in ["Hidden", "order-2", "source-2"])
+    rows = result.json["data"]
+    assert len(rows["orders"]) == len(rows["devices"]) == len(rows["models"]) == 1
+    assert rows["orders"][0]["streams"] == 1 and rows["orders"][0]["models"] == ["one-new"]
+    assert rows["models"][0]["total"] == 2 and len(rows["models"][0]["uses"]) == 1
+    assert set(calls) == {0, 1}

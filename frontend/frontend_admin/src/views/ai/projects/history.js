@@ -3,15 +3,20 @@ const key = store => ['projects', store.userInfo?.id, store.contextOrgId ?? 'pla
 export const validTab = value => /^[0-5]$/.test(String(value)) ? Number(value) : 0
 
 function history(store) {
-  try {
-    const rows = JSON.parse(sessionStorage.getItem(key(store)))
-    return Array.isArray(rows) ? rows.filter(r => Number.isSafeInteger(r?.id)) : []
-  } catch { return [] }
+  for (const area of ['sessionStorage', 'localStorage']) {
+    try {
+      const rows = JSON.parse(globalThis[area].getItem(key(store)))
+      if (Array.isArray(rows)) return rows.filter(r => Number.isSafeInteger(r?.id) && r.id > 0)
+    } catch { /* Storage may be blocked by the browser. */ }
+  }
+  return []
 }
 
 export function rememberProject(store, id, tab) {
   const rows = [{ id, tab: validTab(tab) }, ...history(store).filter(p => p.id !== id)]
-  try { sessionStorage.setItem(key(store), JSON.stringify(rows.slice(0, 12))) } catch {}
+  for (const area of ['sessionStorage', 'localStorage']) {
+    try { globalThis[area].setItem(key(store), JSON.stringify(rows.slice(0, 12))) } catch {}
+  }
 }
 
 export function recentProjects(store, visible) {

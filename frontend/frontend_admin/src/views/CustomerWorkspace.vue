@@ -48,8 +48,13 @@
       <el-alert v-if="!project" type="info" :closable="false"
                 :title="projects.length ? '请选择当前项目，后续操作会自动带入选择。'
                 : workspace.unavailable === 'no-access' ? '当前账号还未加入项目，请联系项目负责人添加成员。'
-                : '客户尚未创建项目，请联系有项目创建权限的管理员进入首页。'" />
+                : '客户尚未创建项目，请联系有应用下发或项目创建权限的负责人进入首页。'" />
 
+      <div v-if="intent" class="panel actions">
+        <span v-if="intent.unavailable">原链接的项目不可访问，请核对工作组织和项目权限。</span>
+        <router-link v-else :to="intent.target" @click="dismissIntent">继续前往{{ intent.label }} →</router-link>
+        <el-button text @click="dismissIntent">忽略</el-button>
+      </div>
       <section v-if="project && (draft || project.orders || project.running)" class="panel pending">
         <h3>继续办理</h3>
         <router-link v-if="draft" :to="resume">
@@ -105,6 +110,7 @@ import { computed, onMounted, ref } from 'vue'
 import request from '../api/request'
 import { useUserStore } from '../store/user'
 import { preferredProject, rememberProject } from './ai/projects/history'
+import { forgetIntent, loadIntent } from './ai/projects/resume'
 import { readDraft } from './ai/edge/delivery'
 
 const store = useUserStore()
@@ -116,6 +122,12 @@ const busy = ref(false)
 const pid = ref(null)
 const projects = computed(() => workspace.value?.projects || [])
 const project = computed(() => projects.value.find(p => p.id === pid.value))
+const dismissed = ref(false)
+const intent = computed(() => dismissed.value ? null : loadIntent(store, projects.value, project.value))
+function dismissIntent() {
+  forgetIntent(store)
+  dismissed.value = true
+}
 const expiry = computed(() => new Date(workspace.value.until * 1000).toLocaleDateString('zh-CN'))
 const draft = computed(() => project.value?.manage && store.hasPerm('ai:edge:deliver')
   ? readDraft(store, customer, pid.value) : null)

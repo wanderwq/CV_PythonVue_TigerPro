@@ -40,21 +40,22 @@
         </section>
         <div v-if="activated" class="notice">套餐已激活。下一步可以使用现成应用或自己训练模型。<router-link to="/index">返回首页</router-link></div>
         <div class="metrics">
-          <section class="panel metric" v-for="q in metrics" :key="q.key">
-            <h3><el-icon><component :is="q.icon"/></el-icon>{{ q.name }}</h3>
-            <div class="digits"><b>{{ number(q.used) }}</b><span v-if="!q.stat"> / {{ q.limit===-1?'无限制':q.limit }}</span> {{ q.unit }}</div>
-            <el-progress v-if="!q.stat && q.limit>0" :percentage="Math.min(100,(q.used+q.held)*100/q.limit)" :show-text="false" :stroke-width="6" />
+          <section class="panel metric" v-for="q in metrics" :key="q.key" role="button" tabindex="0"
+                   :aria-label="'查看'+q.name+'明细'" @click="detail=q.key"
+                   @keydown.enter.prevent="detail=q.key" @keydown.space.prevent="detail=q.key">
+            <h3><el-icon><component :is="q.icon"/></el-icon>{{ q.name }}<small>明细 ›</small></h3>
+            <div class="digits"><b>{{ quantity(q.used) }}</b><span v-if="!q.stat"> / {{ q.limit===-1?'无限制':q.limit??'—' }}</span> {{ q.unit }}</div>
+            <el-progress v-if="q.percent!=null" :percentage="Math.min(100,q.percent)" :show-text="false" :stroke-width="6" />
             <div v-else class="rule"/>
-            <p>{{ q.stat?'仅统计已完成训练，不限制迭代':q.used==null?'未采集 GPU 用量':q.limit===-1?'不限额度':q.used+q.held>q.limit?'用量超出额度 '+number(q.used+q.held-q.limit)+' '+q.unit+'，请核对明细':'可用 '+number(q.limit-q.used-q.held)+' '+q.unit }}<span v-if="q.held"> · 待确认 {{ q.held }}</span></p>
+            <p :class="{warn:q.left<0||q.invalid}">{{ q.status }}<span v-if="q.held"> · 已预留 {{ q.held }} {{q.unit}}</span></p>
           </section>
         </div>
+        <UsageDetails v-if="detail" :key="detail" :customer="customer" :state="state"
+                      :metric="metrics.find(q=>q.key===detail)" @close="detail=''" @refresh="refresh"/>
         <section class="panel">
           <h2>账户明细</h2>
-          <el-alert v-for="q in metrics.filter(q=>!q.stat&&q.limit>0&&q.used+q.held>=q.limit*.9)" :key="q.key" type="warning" :closable="false" :title="q.name+' 已达 '+Math.floor((q.used+q.held)*100/q.limit)+'%（含预留）'"/>
-          <el-collapse v-if="state.TrainingDetails?.length"><el-collapse-item title="模型训练明细 · 最近 100 条有权查看的项目训练">
-            <el-table :data="state.TrainingDetails"><el-table-column prop="id" label="构建"/><el-table-column prop="project" label="项目"/><el-table-column prop="dataset" label="训练集"/><el-table-column prop="device" label="计算资源"/><el-table-column prop="epochs" label="轮数"/></el-table>
-          </el-collapse-item></el-collapse>
-          <p>云端训练和编排不扣应用、模型授权。模型跨设备和版本去重。数据集上传按实际保存大小核对额度。卡时只统计启用计量后的训练，仅使用隔离环境已分配的计算卡。</p>
+          <el-alert v-for="q in metrics.filter(q=>q.percent>=90)" :key="q.key" type="warning" :closable="false" :title="q.name+' 已达 '+Math.floor(q.percent)+'%（含预留）'"/>
+          <p>点击上方任一项查看具体用量。云端训练和编排不扣应用与模型授权，同一模型在客户账户内跨应用、盒子和版本去重。</p>
           <el-tabs>
             <el-tab-pane v-if="platform" label="套餐授权码">
               <el-table :data="state.Codes" empty-text="尚未生成套餐授权码">
@@ -65,25 +66,6 @@
               </el-table>
             </el-tab-pane>
             <el-tab-pane label="账户流水"><History :events="state.History.filter(v=>!v.Project)"/></el-tab-pane>
-            <el-tab-pane label="存储明细">
-              <p>统计客户持有的文件。公共模型引用不计入，上传压缩包与实际保存的解压文件分别统计。</p>
-              <el-table :data="storage">
-                <el-table-column label="文件类型" prop="name"/>
-                <el-table-column label="占用空间"><template #default="{row}">{{number(row.bytes/1e9)}} GB</template></el-table-column>
-                <el-table-column label="字节数"><template #default="{row}">{{row.bytes.toLocaleString()}}</template></el-table-column>
-              </el-table>
-            </el-tab-pane>
-            <el-tab-pane v-if="state.UsageRecords" label="训练卡时">
-              <p>最近 30 次 GPU 训练记录，按实际训练用时乘以卡数累计。排队和 CPU 训练不计卡时。</p>
-              <el-table :data="state.UsageRecords" empty-text="暂无 GPU 训练记录">
-                <el-table-column label="开始时间" min-width="176"><template #default="{row}">{{new Date(row.Start).toLocaleString('zh-CN')}}</template></el-table-column>
-                <el-table-column label="任务编号" prop="Job"/>
-                <el-table-column label="卡数" prop="Cards"/>
-                <el-table-column label="运行秒数" prop="Seconds"/>
-                <el-table-column label="卡时"><template #default="{row}">{{number(row.Cards*row.Seconds/3600)}}</template></el-table-column>
-                <el-table-column label="状态"><template #default="{row}">{{row.Closed?'已结算':'未结算'}}</template></el-table-column>
-              </el-table>
-            </el-tab-pane>
             <el-tab-pane v-if="platform" label="模型引用">
               <el-table :data="Object.entries(state.Refs||{})" empty-text="暂无下发模型">
                 <el-table-column label="模型" prop="0"/><el-table-column label="应用引用次数" prop="1"/>
@@ -219,7 +201,8 @@
           <p>0 表示不新增额度。模型训练个数仅统计。生成后请保存授权码，仅完整展示一次。</p>
         </template>
         <el-form-item v-if="'Code' in form" :label="action==='activate'?'套餐授权码':'设备注册码'">
-          <el-input v-model.trim="form.Code" autocomplete="off" :placeholder="action==='activate'?'输入平台管理员提供的授权码':'输入盒子本地页面生成的注册码'"/>
+          <el-input v-if="!estimate" v-model.trim="form.Code" type="password" autocomplete="new-password" :placeholder="action==='activate'?'输入平台管理员提供的授权码':'输入盒子本地页面生成的注册码'"/>
+          <div v-else>••••••{{ form.Code.slice(-4) }}　<el-button link type="primary" @click="estimate=null">重新输入</el-button></div>
         </el-form-item>
         <p v-if="action==='activate'">{{customer.name}} · 请使用服务商提供的套餐授权码。额度累加，有效期统一顺延，同一码只能使用一次。</p>
         <div v-if="action==='activate' && estimate" class="notice">
@@ -281,7 +264,10 @@
     <el-dialog :model-value="!!result" :title="result?.title" width="min(500px,94vw)" :close-on-click-modal="false" @close="result=null">
       <template v-if="result">
         <p>{{customer?.name}} · {{result.tip}}</p>
-        <el-input v-if="result.Code" :model-value="result.Code" readonly @focus="$event.target.select()"/>
+        <el-input v-if="result.Code" :type="revealed ? 'text' : 'password'" :model-value="result.Code"
+                  readonly autocomplete="off" @focus="$event.target.select()">
+          <template #append><el-button @click="toggleCode">{{revealed?'隐藏':'查看 20 秒'}}</el-button></template>
+        </el-input>
         <div class="tools result">
           <el-button v-if="result.kind!=='issue'" @click="save(result)">下载{{result.title}}</el-button>
           <el-button v-if="result.Code" :disabled="busy" type="primary" @click="useCode">使用此码激活</el-button>
@@ -292,7 +278,9 @@
   </main>
 </template>
 <script setup>
-import {computed,ref,watch,onMounted} from 'vue'
+import {computed,ref,watch,onMounted,onBeforeUnmount} from 'vue'
+import UsageDetails from './UsageDetails.vue'
+import {describeMetric,quantity} from './accountUsage.js'
 import {useRoute,useRouter} from 'vue-router'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import request from '../../api/request'
@@ -328,13 +316,20 @@ const title=computed(()=>labels[action.value]||'')
 const isCloud=computed(()=>['activate','issue'].includes(action.value))
 const can=right=>store.hasPerm('ai:edge:'+right)&&(right==='activate'||project.value?.manage)
 const occupied=id=>tasks.value.filter(t=>t.Running&&t.Settings[id]).length
-const storage=computed(()=>Object.entries({Datasets:'数据集',Models:'已登记模型',Weights:'训练权重',Runs:'训练运行目录',Versions:'自有冻结版本',PendingModels:'待审模型'})
-  .map(([key,name])=>({name,bytes:state.value?.StorageBreakdown?.[key]||0})))
-const metrics=computed(()=>fields.map(([key,name,unit,icon])=>{
-  const s=state.value
-  return {key,name,unit,icon,stat:key==='Trained',used:s.Used[key]??s[key],limit:s.Limits[key],held:s.Reserved[key]||0}
-}))
-const number=n=>n==null?'—':n>0&&n<.001?'<0.001':Number(n.toFixed(3))
+const detail=ref(''), revealed=ref(false)
+const metrics=computed(()=>fields.map(field=>describeMetric(state.value,field)))
+let codeTimer
+function concealCode(){
+  clearTimeout(codeTimer)
+  revealed.value=false
+}
+function toggleCode(){
+  if(revealed.value)return concealCode()
+  revealed.value=true
+  codeTimer=setTimeout(concealCode,20000)
+}
+watch(result,concealCode)
+onBeforeUnmount(concealCode)
 const date=t=>new Date(t*1000).toLocaleString('zh-CN',{hour12:false})
 const describe=q=>fields.filter(([k])=>k in q).map(([k,name,unit])=>name+' '+(q[k]===-1?'无限制':q[k]+unit)).join(' · ')
 function link(it){
@@ -344,7 +339,7 @@ function selectCustomer(id){router.replace({query:{customer:id}})}
 function selectProject(id){rememberProject(store,id,0);router.replace({query:{customer:customer.value.id,project:id}})}
 function goBox(row,index){const to=link(steps[index]);to.query.device=row.ID;router.push(to)}
 let generation=0
-function path(cloud=false){
+function path(cloud=mode.value==='account'){
   return '/ai/projects/accounts/'+customer.value.id+'/'+(cloud?0:project.value?.id||0)
 }
 async function refresh(){
@@ -374,7 +369,7 @@ onMounted(async()=>{
   }catch{failure.value='无法读取客户账户';busy.value=false}
 })
 watch(()=>route.fullPath,()=>{
-  activated.value=false;simulated.value=false;state.value=null;result.value=null;form.value=null;device.value='';retry.value=null
+  detail.value='';activated.value=false;simulated.value=false;state.value=null;result.value=null;form.value=null;device.value='';retry.value=null
   if(customers.value.length)refresh()
 })
 watch(()=>[form.value?.Code,form.value?.App?.Streams,chosen.value,form.value?.Offline],()=>{estimate.value=null})
@@ -476,6 +471,11 @@ async function send(job){
     if(op==='batchEstimate'){estimate.value=data;return}
     if(op==='estimate'||op==='quote'){estimate.value=data.Delta||data;return}
     form.value=null
+    if(op==='activate'&&store.customerWorkspace){
+      ElMessage.success('套餐已生效')
+      await router.replace({name:'home'})
+      return
+    }
     if(op==='activate')activated.value=true
     if(op==='batch')ElMessage.success(data.Rows?'已下发 '+data.Count+' 台，跳过 '+(data.Rows.length-data.Count)+' 台，详情见项目操作记录':'请求已处理，请核对操作记录')
     else if(data.Code)result.value={Code:data.Code,kind:op,title:op==='issue'?'套餐授权码':'设备注册码',tip:op==='issue'?'请妥善保存，仅完整展示一次':'仅供本测试客户使用，有效期 24 小时'}
@@ -505,6 +505,10 @@ nav .active span{background:var(--el-color-primary);color:white}
 .panel,.notice{min-width:0;background:var(--el-bg-color);border:1px solid var(--el-border-color-lighter);border-radius:12px;padding:22px}
 .notice{padding:12px 16px;font-size:14px;background:var(--el-color-warning-light-9)}.notice a{color:var(--el-color-primary)}
 .metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.metric{cursor:pointer;transition:border-color .16s}
+.metric:hover,.metric:focus-visible{border-color:var(--el-color-primary)}
+.metric h3 small{margin-left:auto;color:var(--el-color-primary)}
+.metric p.warn{color:var(--el-color-danger)}
 .metric .el-icon{color:var(--el-color-primary);font-size:18px}.metric:nth-child(n+4) .el-icon{color:var(--el-color-success)}
 .digits{font-size:14px;color:var(--el-text-color-secondary);margin:16px 0}
 .digits b{font-size:29px;font-weight:600;color:var(--el-text-color-primary);font-variant-numeric:tabular-nums}

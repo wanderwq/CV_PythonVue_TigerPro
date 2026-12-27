@@ -77,8 +77,11 @@ def attach_workspace(bp, project_for):
         except (Conflict, OSError):
             return jsonify(code=503, message="套餐状态暂时不可用，请重试"), 503
         valid = state["Until"] > state["Now"]
-        if (valid and current_app.config.get("EDGE_PREVIEW_WRITES")
-                and has_perm(user, "ai:training:list") and has_perm(user, "ai:training:add")):
+        # A delivery-only customer may initialize the first workspace without
+        # obtaining training, arbitrary project creation, or membership grants.
+        if valid and current_app.config.get("EDGE_PREVIEW_WRITES") and (
+                has_perm(user, "ai:edge:deliver") or
+                (has_perm(user, "ai:training:list") and has_perm(user, "ai:training:add"))):
             ensure_default(customer, user)
 
         # Do not reveal names, activity, or counts of inaccessible projects.

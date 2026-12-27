@@ -14,6 +14,7 @@ from models.pipeline import AiPipeline, AiPipelineVersion
 from models.project import Project, Release, ControlRecord
 from models.training import TrainingDataset, TrainingJob
 from security import current_user, has_perm, permission_required
+from services import billing
 from services.asset_access import bridge_owner
 from services.edge_preview import Conflict, EdgeRequest, exchange, finish
 from services.organization_auth import active_org, current_context, org_map
@@ -234,37 +235,48 @@ def validated(body, scope):
     return data
 
 
-def usage(org):
-    """Account totals only. Global, shared or unassigned source files are never billed."""
+def usage(org, report=None):
+    """Keep the original file counter for admission, with optional scoped labels."""
     base = Path(current_app.config["UPLOAD_FOLDER"]).resolve()
     seen = set()
     breakdown = {"Datasets": 0, "Weights": 0, "Runs": 0, "Models": 0}
-    roots = [("Datasets", base / "datasets" / str(i))
-             for i, in db.session.query(TrainingDataset.id).filter_by(work_org=org)]
-    for path, in db.session.query(AiModel.file_path).filter_by(work_org=org, public_base=False):
+    roots = []
+    datasets = db.session.query(TrainingDataset.id, TrainingDataset.name, TrainingDataset.owner_ref)
+    for row in datasets.filter_by(work_org=org):
+        directory = base / "datasets" / str(row.id)
+        roots.append(("Datasets", directory, report and report.dataset(row, directory)))
+    models = db.session.query(AiModel.file_path, AiModel.model_name, AiModel.owner_ref)
+    for row in models.filter_by(work_org=org, public_base=False):
+        path = row.file_path
         if path and not Path(path).is_absolute() and ".." not in Path(path).parts:
-            roots.append(("Models", base / path))
+            label = report.label(row.model_name, owner=row.owner_ref) if report and report.models else None
+            roots.append(("Models", base / path, label))
     jobs = TrainingJob.query.filter_by(work_org=org).all()
     for job in jobs:
-        roots.append(("Weights", base / "training" / "weights" / str(job.id)))
-        roots.append(("Runs", base / "training" / "runs" / str(job.id)))
+        label = report and report.task(job)
+        roots.append(("Weights", base / "training" / "weights" / str(job.id), label))
+        roots.append(("Runs", base / "training" / "runs" / str(job.id), label))
     if current_app.config.get("EDGE_V4_PREVIEW"):
         from services.releases import root as version_dir
         from services.resource_hub import quarantine
         from models.project import ImportReview
         breakdown.update(Versions=0, PendingModels=0)
         owned = db.session.query(Project.id).filter_by(org=org)
-        roots.extend(("Versions", version_dir(v)) for v in Release.query.filter(Release.project.in_(owned)))
-        roots.extend(("PendingModels", quarantine() / r.blob) for r in
-                     ImportReview.query.filter(ImportReview.project.in_(owned), ImportReview.status=="pending"))
+        for asset in Release.query.filter(Release.project.in_(owned)):
+            label = report.label(f"{asset.family} V{asset.version}", asset.project) if report and report.training else None
+            roots.append(("Versions", version_dir(asset), label))
+        for review in ImportReview.query.filter(ImportReview.project.in_(owned), ImportReview.status=="pending"):
+            label = report.label(review.name, review.project) if report and report.resources else None
+            roots.append(("PendingModels", quarantine() / review.blob, label))
     trained = sum(j.status == "done" for j in jobs)
     if current_app.config.get("EDGE_P4_PREVIEW"):
         from models.project import BuildRun
         from services.builds import folder
         for build in BuildRun.query.filter_by(org=org):
-            roots.append(("Runs", folder(build.id)))
+            roots.append(("Runs", folder(build.id), report and report.task(build, build=True)))
             trained += int(bool(build.evidence.get("best")))
-    for kind, root in roots:
+    for kind, root, label in roots:
+        previous = breakdown[kind]
         if kind not in {"Versions","PendingModels","Runs"} and (not root.is_relative_to(base) or root == base):
             continue
         if root.is_symlink() or root.resolve() != root:
@@ -281,15 +293,17 @@ def usage(org):
                 seen.add(identity)
                 if not (kind == "Datasets" and f == root / ".project"):
                     breakdown[kind] += meta.st_size
+        if label and breakdown[kind] > previous:
+            report.storage.append(dict(**label, kind=kind, bytes=breakdown[kind] - previous))
     size = sum(breakdown.values())
     from services.training_meter import total_ms, MS_PER_HOUR
     from models.training import TrainingUsage
-    attempts = TrainingUsage.query.filter_by(org=org).order_by(TrainingUsage.id.desc()).limit(30).all()
-    records = [dict(Job=(f"构建 #{-r.job}" if r.job<0 else r.job), Cards=r.cards, Seconds=r.milliseconds / 1000, Closed=r.closed,
-                    Start=r.started.isoformat() + "Z") for r in attempts]
-    return dict(GB=size / 10**9, StorageBytes=size, StorageBreakdown=breakdown,
-                Trained=trained,
-                Hours=total_ms(db.session, org) / MS_PER_HOUR, UsageRecords=records)
+    result = dict(GB=size / 10**9, StorageBytes=size, StorageBreakdown=breakdown,
+                  Trained=trained, Hours=total_ms(db.session, org) / MS_PER_HOUR)
+    if report:
+        attempts = TrainingUsage.query.filter_by(org=org).order_by(TrainingUsage.id.desc()).yield_per(100)
+        result.update(report.details(attempts))
+    return result
 
 
 def call(data):
@@ -298,6 +312,8 @@ def call(data):
 
 def customer_state(scope):
     state = call(dict(scope, Action="state"))
+    if scope["Project"]:
+        state["ModelRefs"] = billing.model_refs(state)
     if not current_user().is_admin:
         state.pop("Codes", None)
         state.pop("Refs", None)
@@ -369,26 +385,28 @@ def attach_account(bp, project_for):
             data = customer_state(scope)
         except (OSError, Conflict):
             return jsonify(code=503, message="V4 测试授权服务未连接"), 503
-        data.update(usage(customer), Apps=catalog(customer, pid), HardwareOnly=bool(current_app.config.get("EDGE_HARDWARE_ONLY")), Fleet=current_app.config.get("EDGE_P6_PREVIEW",False))
-        if not current_user().is_admin:
-            data.pop("UsageRecords", None)
-        elif current_context(current_user()) is None:
-            data["Templates"]=[dict(name=t.subject,**t.data) for t in ControlRecord.query.filter_by(
-                kind="template",project=0,org=0).order_by(ControlRecord.id.desc())]
-        if not pid:
-            from models.project import BuildRun
-            details=[]
-            for project in Project.query.filter_by(org=customer):
-                try:
-                    project_for(project.id)
-                except Forbidden:
-                    continue
-                for row in BuildRun.query.filter_by(project=project.id,org=customer).order_by(BuildRun.id.desc()).limit(100):
-                    if row.evidence.get("best"):
-                        details.append(dict(id=row.id,project=project.name,epochs=row.epoch,
-                            dataset=row.plan["data"]["name"],device=row.plan.get("device","cpu")))
-            data["TrainingDetails"]=sorted(details,key=lambda x:-x["id"])[:100]
+        report = None if pid else billing.UsageView(billing.visible_projects(customer, project_for))
+        data.update(usage(customer, report), Apps=catalog(customer, pid),
+                    HardwareOnly=bool(current_app.config.get("EDGE_HARDWARE_ONLY")),
+                    Fleet=current_app.config.get("EDGE_P6_PREVIEW", False))
+        if current_user().is_admin and current_context(current_user()) is None:
+            data["Templates"] = [dict(name=t.subject, **t.data) for t in ControlRecord.query.filter_by(
+                kind="template", project=0, org=0).order_by(ControlRecord.id.desc())]
         return jsonify(code=0, data=data)
+
+    @bp.get("/accounts/<int:customer>/occupancy")
+    @permission_required("ai:edge:list")
+    def occupancy(customer):
+        enabled()
+        scope = account_info(customer, 0, project_for)
+        revision = integer(request.args.get("revision", type=int), 0, 2**53 - 1)
+        try:
+            detail = billing.occupancy(scope, project_for, call, revision)
+        except Conflict as exc:
+            return jsonify(code=409, message=str(exc)), 409
+        except OSError:
+            return jsonify(code=503, message="账户明细暂时不可用，请稍后重试"), 503
+        return jsonify(code=0, data=detail)
 
     @bp.post("/accounts/<int:customer>/<int:pid>")
     @permission_required("ai:edge:list")
