@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {matchRelease, readDraft, writeDraft, restoreTargets} from '../src/views/ai/edge/delivery.js'
+import {matchRelease, readDraft, writeDraft, restoreTargets, resumeDelivery, scheduleBlocked} from '../src/views/ai/edge/delivery.js'
 const app={ID:'p5-4',Version:1,Contract:{},Chip:'BM1684X'}
 test('never substitute a different app or version',()=>{
   const apps=[{...app,Version:2},app]
@@ -52,4 +52,54 @@ test('draft survives tab close, stays scoped, and clears migrated session state'
   writeDraft(user,11,1,null)
   assert.equal(readDraft(user,11,1),null)
   delete globalThis.localStorage
+})
+
+const soleBox={ID:'box',Apps:{},Chip:app.Chip,Capacity:8}
+const saved={app:app.ID,version:1,targets:['box'],allocation:{box:3}}
+test('resume only the matching delivery including its method, time and explicit empty selection',()=>{
+  const offline={...saved,offline:true,due:0}
+  assert.deepEqual(resumeDelivery([soleBox],app,offline),{
+    targets:['box'],allocation:{box:3},invalid:[],offline:true,due:0
+  })
+  assert.deepEqual(resumeDelivery([soleBox],app,{...saved,offline:false,due:240}),{
+    targets:['box'],allocation:{box:3},invalid:[],offline:false,due:240
+  })
+  const cleared={...offline,targets:[],allocation:{}}
+  assert.deepEqual(resumeDelivery([soleBox],app,cleared).targets,[])
+  for(const other of [{...app,Version:2},{...app,ID:'other'}]){
+    assert.deepEqual(resumeDelivery([soleBox],other,cleared),{
+      targets:['box'],allocation:{},invalid:[],offline:false,due:0
+    })
+  }
+  assert.deepEqual(resumeDelivery([soleBox],app,saved),{
+    targets:['box'],allocation:{box:3},invalid:[],offline:false,due:0
+  })
+  assert.deepEqual(resumeDelivery([soleBox],app,null,{box:{pending:'job'}}).targets,[])
+})
+test('expired schedules remain visible and blocked until changed or explicitly cancelled',()=>{
+  const due=resumeDelivery([soleBox],app,{...saved,due:120}).due
+  assert.equal(due,120)
+  assert.equal(scheduleBlocked(due,false,119),false)
+  assert.equal(scheduleBlocked(due,false,120),true)
+  assert.equal(scheduleBlocked(due,false,121),true)
+  assert.equal(scheduleBlocked(due,true,121),true)
+  assert.equal(scheduleBlocked(150,false,121),false)
+  assert.equal(scheduleBlocked(0,false,121),false)
+  assert.equal(scheduleBlocked(0,true,121),false)
+})
+test('only persist deployment fields, never claims or codes, and reject a damaged appointment',()=>{
+  const user={userInfo:{id:74}}
+  const cache=new Map()
+  globalThis.sessionStorage={getItem:k=>cache.get(k),setItem:(k,v)=>cache.set(k,v),removeItem:k=>cache.delete(k)}
+  for(const opts of [{offline:true,due:0},{offline:false,due:1800000000}]){
+    const draft={...saved,...opts,requests:['order-id']}
+    assert.ok(writeDraft(user,5,4,{...draft,Code:'C4-example',application:'claim-file',secret:'private',
+      targets:['box','PAIR-example'],allocation:{box:3,'PAIR-example':2},requests:['order-id','E4-example']}))
+    assert.deepEqual(readDraft(user,5,4),draft)
+    assert.deepEqual(JSON.parse([...cache.values()][0]),draft)
+  }
+  writeDraft(user,5,4,{...saved,due:'invalid'})
+  const restored=resumeDelivery([soleBox],app,readDraft(user,5,4))
+  assert.ok(scheduleBlocked(restored.due,restored.offline,123))
+  writeDraft(user,5,4,null)
 })

@@ -246,7 +246,11 @@
               </div>
             </div>
           </section>
-          <el-form-item v-if="!form.offline" label="预约下发（留空立即执行）"><el-date-picker type="datetime" v-model="due" placeholder="选择本地时间"/></el-form-item>
+          <el-alert v-if="scheduleInvalid" type="warning" :closable="false" :title="scheduleWarning"/>
+          <el-form-item v-if="!form.offline" label="预约下发（留空立即执行）">
+            <el-date-picker type="datetime" v-model="scheduledTime" :clearable="false" placeholder="选择本地时间"/>
+            <el-button v-if="scheduled" link type="primary" @click="scheduled=0">取消预约，改为立即下发</el-button>
+          </el-form-item>
         </template>
         <el-form-item v-if="maintenance" label="维护时间（留空立即执行，超过两分钟失效）"><el-date-picker type="datetime" v-model="due" placeholder="选择本地时间"/></el-form-item>
         <p v-if="form.op==='watch'">需现场开启预览许可。此次访问会记录操作人和时间。</p>
@@ -275,12 +279,12 @@
           <p>仅在线设备可维护，指令 2 分钟内有效。当前已启用任务（含等待计划）为 {{running||'无'}}。</p>
           <el-form-item :label="'再次输入设备编号确认 '+box.ID"><el-input v-model.trim="form.confirm"/></el-form-item>
         </template>
-        <el-checkbox v-else-if="!['watch','bind'].includes(form.op)" v-model="form.offline">离线交付，手动导入包并上传回执</el-checkbox>
+        <el-checkbox v-else-if="!['watch','bind'].includes(form.op)" v-model="form.offline" :disabled="form.op==='deploy'&&!!scheduled">离线交付，手动导入包并上传回执</el-checkbox>
         <p v-if="form.offline">下载离线包，在盒端「应用与授权」导入并下载回执，再回到本页上传。回执确认前保留原有占用或预留，设备暂时不能接收新操作。</p>
       </el-form>
       <template #footer>
         <el-button :disabled="busy" @click="visible=false">取消</el-button>
-        <el-button type="primary" :loading="busy" :disabled="form.op==='deploy'&&(!selected||!targets.length||quote&&!quote.Rows.some(r=>r.Accepted))" @click="submit">{{form.op==='deploy'&&!quote?'核对额度':'确认'+actionName(form.op)}}</el-button>
+        <el-button type="primary" :loading="busy" :disabled="form.op==='deploy'&&(scheduleInvalid||!selected||!targets.length||quote&&!quote.Rows.some(r=>r.Accepted))" @click="submit">{{form.op==='deploy'&&!quote?'核对额度':'确认'+actionName(form.op)}}</el-button>
       </template>
     </el-dialog>
   </section>
@@ -295,12 +299,28 @@ import {key,labels,makeRequest} from './catalog'
 import {useRoute} from 'vue-router'
 import {useUserStore} from '../../../store/user'
 import ApplicationShelf from './ApplicationShelf.vue'
-import {readDraft,writeDraft,matchRelease,restoreTargets,releaseEstimate,impactLabel,quoteChanges} from './delivery'
+import {readDraft,writeDraft,matchRelease,resumeDelivery,scheduleBlocked,releaseEstimate,impactLabel,quoteChanges} from './delivery'
 const route=useRoute(),store=useUserStore()
 const props=defineProps({customer:Number,valid:Boolean,state:Object,pid:Number,can:Function,mode:String,projects:Array})
 const emit=defineEmits(['refresh'])
 const data=ref({nodes:{},jobs:[]}),chosen=ref(''),busy=ref(false),limit=ref(8),now=ref(Date.now()/1000)
 const visible=ref(false),form=ref(null),subject=ref(''),release=ref(''),targets=ref([]),due=ref(null),streams=ref(1)
+const scheduled=ref(0)
+const scheduledTime=computed({
+  get:()=>scheduled.value>0?new Date(scheduled.value*1000):null,
+  set:value=>{
+    // The dedicated cancel button is the only way to clear an existing appointment.
+    if(value instanceof Date&&Number.isFinite(value.getTime()))scheduled.value=Math.floor(value.getTime()/1000)||-1
+  }
+})
+const scheduleWarning='预约时间已过或无效，请重新选择未来时间，或明确取消预约后再下发。'
+const scheduleInvalid=computed(()=>scheduleBlocked(scheduled.value,form.value?.offline,now.value))
+function checkSchedule(){
+  now.value=Date.now()/1000
+  if(!scheduleInvalid.value)return true
+  ElMessage.warning(scheduleWarning)
+  return false
+}
 const names={...labels,move:'迁移项目',camera:'添加摄像头',editCamera:'修改摄像头',deleteCamera:'删除摄像头',probe:'测试连接',watch:'预览任务',reboot:'整机重启',upgrade:'升级平台',restore:'回退平台'}
 const stages={cancelled:'已取消',preparing:'准备中',queued:'等待设备',offline:'等待离线回执',sent:'等待执行结果',done:'已完成',failed:'失败'}
 const metrics={cpu:'CPU',memory:'内存',disk:'数据分区',root:'系统分区',temperature:'温度'}
@@ -390,9 +410,10 @@ function saveDraft(d){
 function discard(){saveDraft(null);missing.value=false}
 function remember(){
   if(form.value?.op!=='deploy'||!selected.value||!visible.value)return
-  saveDraft({app:selected.value.ID,version:selected.value.Version,targets:[...targets.value],allocation:{...allocation.value}})
+  saveDraft({app:selected.value.ID,version:selected.value.Version,targets:[...targets.value],allocation:{...allocation.value},
+             offline:form.value.offline,due:scheduled.value})
 }
-async function begin(app){
+function begin(app){
   missing.value=false
   const d=draftSaved.value
   const same=d?.app===app.ID&&d.version===app.Version
@@ -403,18 +424,15 @@ async function begin(app){
     else ElMessage.warning('请联系项目负责人激活设备')
     return
   }
+  const restored=resumeDelivery(boxes.value,app,d,data.value.nodes)
   open('deploy')
   release.value=key(app)
-  targets.value=[]
-  await nextTick()
-  if(same && d.targets.length){
-    const restored=restoreTargets(boxes.value,app,d)
-    Object.assign(allocation.value,restored.allocation)
-    targets.value=restored.targets
-    if(restored.invalid.length)ElMessage.warning('部分设备、版本或路数已变化，请重新选择')
-  }else if(boxes.value.length===1 && boxes.value[0].Chip===app.Chip && !data.value.nodes[boxes.value[0].ID]?.pending && !data.value.nodes[boxes.value[0].ID]?.frozen){
-    targets.value=[boxes.value[0].ID]
-  }
+  Object.assign(allocation.value,restored.allocation)
+  targets.value=restored.targets
+  form.value.offline=restored.offline
+  scheduled.value=restored.due
+  now.value=Date.now()/1000
+  if(restored.invalid.length)ElMessage.warning('部分设备、版本或路数已变化，请重新选择')
   remember()
 }
 function addBox(){
@@ -427,12 +445,19 @@ const currentStreams=b=>b.Apps[selected.value?.ID]?.Streams||0
 const balance=k=>quote.value.Limits[k]===-1?'无限制':quote.value.Limits[k]-quote.value.Held[k]
 const incompatible=computed(()=>boxes.value.filter(b=>b.Chip!==selected.value?.Chip))
 const filteredBoxes=computed(()=>boxes.value.filter(b=>(!group.value||b.Group===group.value)&&(!onlineOnly.value||data.value.nodes[b.ID]?.online)&&(!selected.value||b.Chip===selected.value.Chip)))
-watch([targets,release,allocation,due,()=>form.value?.offline],()=>{quote.value=null},{deep:true})
-watch(release,()=>{
+const deliveryInputs=[targets,release,allocation,scheduled,()=>form.value?.offline]
+let inputRevision=0
+watch(deliveryInputs,()=>{quote.value=null;inputRevision++},{deep:true,flush:'sync'})
+// Finish version defaults before restoring the draft; persist only the final selection.
+watch(release,(_,previous)=>{
+  if(previous&&form.value?.op==='deploy'){
+    scheduled.value=0
+    form.value.offline=false
+  }
   targets.value=targets.value.filter(id=>boxes.value.some(b=>b.ID===id&&b.Chip===selected.value?.Chip))
   for(const b of boxes.value)allocation.value[b.ID]=Math.max(currentStreams(b),1)
-})
-watch([release,targets,allocation],remember,{deep:true,flush:'post'})
+},{flush:'sync'})
+watch(deliveryInputs,remember,{deep:true,flush:'post'})
 watch([chosen,()=>status.value.mediaConsent?.epoch,()=>node.value.online],()=>{
  history.value=[];reviewing.value=false;sample.value=null;filterTask.value='';filterApp.value=''
 })
@@ -578,6 +603,7 @@ function open(op,item={}){
   streams.value=item.Streams||1
   release.value=item.Streams?key(item):''
   due.value=null
+  scheduled.value=0
   visible.value=true
 }
 async function submit(){
@@ -594,12 +620,13 @@ async function submit(){
     const a=selected.value
     if(!a||!targets.value.length)return ElMessage.warning('请选择版本和目标设备')
     if(targets.value.some(id=>data.value.nodes[id]?.pending||data.value.nodes[id]?.frozen))return ElMessage.warning('所选设备有待确认订单或已冻结，请先核对状态')
-    if(busy.value)return
+    if(busy.value||!checkSchedule())return
+    const revision=inputRevision
     const before=quote.value
     busy.value=true
     try{
       const r=await request.post(url+'/quote',{app:a.ID,version:a.Version,targets:targets.value.map(device=>({device,streams:allocation.value[device]}))},{timeout:60000})
-      if(closed||form.value!==f||!visible.value)return
+      if(closed||form.value!==f||!visible.value||revision!==inputRevision||!checkSchedule())return
       quote.value=r.data
       changes.value=before?quoteChanges(before,r.data):[]
       if(!before||changes.value.length){
@@ -612,10 +639,10 @@ async function submit(){
     const accepted=quote.value.Rows.filter(r=>r.Accepted)
     if(!accepted.length)return ElMessage.warning('没有通过预检的目标，请调整设备和路数')
     if(accepted.length<targets.value.length&&!await ElMessageBox.confirm('仅向通过预检的 '+accepted.length+' 台设备下发？','存在未通过的设备').catch(()=>false))return
-    if(!quote.value||closed)return
+    if(!quote.value||closed||form.value!==f||!visible.value||revision!==inputRevision||!checkSchedule())return
     list=accepted.map(({Device:device,Seq,LocalRevision},i)=>({...f,device,batch:f.request,request:i?makeRequest():f.request,seq:Seq,localRevision:LocalRevision,
       quoteRevision:quote.value.Revision+i,reviewedDigest:quote.value.Digest,
-      App:{ID:a.ID,Version:a.Version,Streams:allocation.value[device]},due:!f.offline&&due.value?Math.floor(due.value.getTime()/1000):0}))
+      App:{ID:a.ID,Version:a.Version,Streams:allocation.value[device]},due:scheduled.value}))
   }
 
   if(f.op==='deploy'){

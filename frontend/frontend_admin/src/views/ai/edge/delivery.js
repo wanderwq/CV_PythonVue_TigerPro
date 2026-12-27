@@ -3,12 +3,25 @@ function draftStorage(){
   try{return globalThis.localStorage||globalThis.sessionStorage}catch{return globalThis.sessionStorage}
 }
 const storageKey=(store,customer,project)=>['delivery-v48',store.userInfo?.id,customer,project].join('/')
+// Keep a strict allowlist: the same dialog also handles registration and offline files.
+const safeID=id=>typeof id==='string'&&/^[\w.:-]{1,128}$/.test(id)&&!/^(PAIR|E4|C4)-/i.test(id)
+function draftFields(d){
+  if(!d||!safeID(d.app)||!Number.isSafeInteger(d.version)||!Array.isArray(d.targets)||!d.allocation)return null
+  const targets=[...new Set(d.targets.filter(safeID))]
+  const allocation=Object.fromEntries(targets.filter(id=>Number.isSafeInteger(d.allocation[id])).map(id=>[id,d.allocation[id]]))
+  const clean={app:d.app,version:d.version,targets,allocation}
+  if(Array.isArray(d.requests))clean.requests=d.requests.filter(safeID)
+  if('offline' in d)clean.offline=d.offline===true
+  // Unix seconds. Unknown or malformed schedules must never become immediate delivery.
+  if('due' in d)clean.due=Number.isSafeInteger(d.due)&&d.due>=0&&d.due<=8640000000000?d.due:-1
+  return clean
+}
 export function readDraft(store,customer,project){
   try{
     const k=storageKey(store,customer,project)
     const storage=draftStorage()
     const d=JSON.parse(storage.getItem(k)??sessionStorage.getItem(k))
-    return d&&typeof d.app==='string'&&Number.isSafeInteger(d.version)&&Array.isArray(d.targets)&&d.allocation ? d : null
+    return draftFields(d)
   }catch{return null}
 }
 export function writeDraft(store,customer,project,d){
@@ -16,7 +29,11 @@ export function writeDraft(store,customer,project,d){
     const k=storageKey(store,customer,project)
     const storage=draftStorage()
     if(!d)storage.removeItem(k)
-    else storage.setItem(k,JSON.stringify(d))
+    else {
+      const clean=draftFields(d)
+      if(!clean)return false
+      storage.setItem(k,JSON.stringify(clean))
+    }
     if(storage!==globalThis.sessionStorage)sessionStorage.removeItem(k)
     return true
   }catch{ return false }
@@ -38,6 +55,20 @@ export function restoreTargets(boxes,app,draft){
     allocation[id]=n
   }
   return {targets,invalid,allocation}
+}
+
+export function resumeDelivery(boxes,app,draft,nodes={}){
+  if(draft?.app===app.ID&&draft.version===app.Version){
+    const due=draft.due??0
+    return {...restoreTargets(boxes,app,draft),offline:!due&&draft.offline===true,due}
+  }
+  // Only a new selection may preselect the sole compatible box.
+  const box=boxes[0], node=nodes[box?.ID]
+  const targets=boxes.length===1&&box.Chip===app.Chip&&!node?.pending&&!node?.frozen?[box.ID]:[]
+  return {targets,invalid:[],allocation:{},offline:false,due:0}
+}
+export function scheduleBlocked(due,offline,now){
+  return due!==0&&(offline||!Number.isSafeInteger(due)||due<=now)
 }
 
 export function releaseEstimate(apps,refs){
