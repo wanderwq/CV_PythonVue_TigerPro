@@ -9,7 +9,7 @@
   <el-empty v-if="!pid" description="暂无可访问的项目，请先在首页激活套餐并选择项目"/>
   <template v-else-if="health">
     <section class="steps"><div><strong>首次安装 · BM1684X</strong><p>客户先安装系统与驱动，下载后解压并运行自检。保留报告，环境通过再安装。</p>
-      <p>① 环境自检　 ② 安装并设置管理员　 ③ 复制注册码　 ④ 云端激活并下发应用</p></div>
+      <p>① 环境自检　 ② 安装并设置管理员　 ③ 复制注册码　 ④ 云端激活并下发应用</p><details v-if="info.certificate"><summary>核对云端公钥证书指纹</summary><small style="overflow-wrap:anywhere">{{info.certificate}}</small></details></div>
       <div class="row"><el-button type="primary" :disabled="!info.package" @click="download">下载安装与自检包</el-button><el-button @click="go('edgeDevices')">去激活盒子</el-button></div>
     </section>
     <div class="cards"><section v-for="(n,i) in deviceStats" :key="i"><small>{{['绑定盒子','在线','需要处理','待传事件'][i]}}</small><b>{{n}}</b></section></div>

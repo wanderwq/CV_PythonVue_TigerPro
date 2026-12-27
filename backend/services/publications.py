@@ -196,6 +196,9 @@ def inspect_version(p, v, fields):
     if not deps:
         issues.append("至少需要一个已校验的 YOLO11 检测模型")
     validate_fields(fields)
+    if not issues:
+        from services.v5_execution import diagnose
+        issues.extend(diagnose(nodes, norm["edges"], deps.values(), fields))
     if issues:
         return None, issues
     return dict(schema=1, app=f"p5-{app.id}", name=app.name, version=v.version, project=p.id, org=p.org,

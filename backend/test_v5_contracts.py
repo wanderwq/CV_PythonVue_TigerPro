@@ -26,6 +26,7 @@ CONTRACT = dict(number="A-7", owner="杨经理", service="仓库巡检", start="
 class Ledger:
     def __init__(self):
         self.calls, self.done, self.codes = [], {}, {}
+        self.boxes, self.refs = {}, {}
         zero = dict(Streams=0, Devices=0, Models=0)
         self.balance = dict(Limits={k: 0 for k in LIMITS}, Until=0, Used=zero, Reserved=dict(zero))
         self.events = []
@@ -41,11 +42,12 @@ class Ledger:
 
     def __call__(self, c):
         self.calls.append(c)
-        assert c["Org"] == 5 and c["Project"] == 0
+        assert c["Org"] == 5 and (c["Project"] == 0 or c["Action"] == "state")
         op = c["Action"]
         rev = len(self.events)
         if op == "state":
-            return dict(self.balance, Revision=rev, Codes=list(self.codes.values()))
+            return dict(self.balance, Revision=rev, Codes=list(self.codes.values()),
+                        Boxes=self.boxes.get(c["Project"], []), Refs=self.refs)
         if op == "journal":
             start = c["Revision"]
             return dict(Opening=self.opening, Current=self.balance, Rows=self.events[start:start+2], Revision=rev)
@@ -61,7 +63,7 @@ class Ledger:
         if op == "issue":
             assert c["Limits"] == LIMITS
             code = "C4-" + rid
-            self.codes[code] = dict(Request=rid, Suffix=code[-6:], Redeemed=0)
+            self.codes[code] = dict(Request=rid, Suffix=code[-6:], Redeemed=0, **PACKAGE)
             out["Code"] = code
             changes.update(Issue=rid, Added=c["Limits"], Months=c["Months"])
         elif op == "voidCode":
@@ -91,7 +93,7 @@ class Ledger:
 
 @pytest.fixture
 def sales_api(tmp_path, monkeypatch):
-    app = Flask(__name__)
+    app = Flask(__name__, instance_path=str(tmp_path / "app"))
     app.config.update(TESTING=True, SQLALCHEMY_DATABASE_URI="sqlite:///" + str(tmp_path / "sales.db"),
                       JWT_SECRET_KEY="test-only" * 5, EDGE_PREVIEW_WRITES=True, EDGE_V4_PREVIEW=True)
     db.init_app(app)
@@ -287,3 +289,106 @@ def test_opening_omission_and_incomplete_migration(sales_api):
     if v5_statement.period(month)[0] < ledger.now:
         assert call(url)["incomplete"] is True
     call("statement?month=2000-01", 409)
+
+
+def issued(actor, call):
+    paid(call)
+    actor.id = 2
+    call("review", number="A-7", version=2, approved=True)
+    return call("issue", number="A-7", version=3)["code"]
+
+
+def test_dispute_freezes_only_matching_code_and_requires_independent_correction(sales_api):
+    app, actor, ledger, call = sales_api
+    code = issued(actor, call)
+    call("freeze", number="A-7", version=5, reason="收款凭证需复核")
+    call("void", 409, number="A-7", version=6, reason="待复核")
+    row = call()["rows"][0]
+    assert row["frozen"] and "codeHash" not in row
+    resolution = dict(number="A-7", version=6, reason="银行已复核", reference="附单-123")
+    call("correct", 403, **resolution)
+    actor.id, actor.context, actor.is_admin = 4, 5, False
+    assert "dispute" not in call()["rows"][0]
+    call("correct", 403, **resolution)
+    claim = dict(Code=code, Request="c"*32, Revision=1)
+    call("quote", 403, **claim)
+    call("activate", 403, **claim)
+    # Same suffix with different high-entropy bytes must not block another valid code.
+    with app.test_request_context():
+        sales.guard_activation(5, "C4-0000" + code[-6:])
+    assert len(ledger.events) == 1
+    actor.id, actor.context, actor.is_admin = 1, None, True
+    call("correct", **resolution)
+    audit = [x for x in call()["logs"] if x["action"] in ("争议冻结", "更正并解冻")]
+    assert len(audit) == 2 and audit[0]["dispute"] == audit[1]["dispute"] == row["dispute"]
+    assert audit[0]["reference"] == "附单-123" and audit[0]["actor"] != audit[1]["actor"]
+    actor.id, actor.context, actor.is_admin = 4, 5, False
+    call("activate", **claim)
+    assert call()["rows"][0]["status"] == "activated"
+
+
+def test_reconcile_one_daily_pass_then_manual_contract_mismatch(sales_api, monkeypatch):
+    app, actor, ledger, call = sales_api
+    code = issued(actor, call)
+    from services import organization_auth
+    monkeypatch.setattr(organization_auth, "active_org", lambda org: org == 5)
+    with app.app_context():
+        assert v5_statement.daily()
+        attempts = len(ledger.calls)
+        assert v5_statement.daily()
+        assert attempts == len(ledger.calls)
+        assert sales.records(5, "v5_reconcile").count() == 1
+    assert not call()["lastCheck"]["issues"]
+    ledger.codes[code]["Months"] += 1
+    result = call("recheck")
+    assert result["issues"] == {"合同权益与账本授权码不符": 1}
+    assert call()["rows"][0]["frozen"]
+    call("recheck")
+    assert len([x for x in call()["logs"] if x["action"] == "争议冻结"]) == 1
+    actor.id, actor.context, actor.is_admin = 4, 5, False
+    call("recheck", 403)
+    call("activate", 403, Code=code, Request="f"*32, Revision=1)
+
+
+def test_reconcile_installations_shared_models_and_receipts(sales_api):
+    app, actor, ledger, call = sales_api
+    with app.app_context():
+        db.session.add(Project(id=3, org=5, owner=1, name="local"))
+        db.session.commit()
+    ledger.boxes[3] = [dict(ID="a", Project=3, Apps=dict(
+        a=dict(Streams=1, Models=["shared"]), b=dict(Streams=2, Models=["shared"])))]
+    ledger.refs = dict(shared=2)
+    after = dict(ledger.balance, Used=dict(Streams=3, Models=1, Devices=1))
+    ledger.append("hardwareOK", "ack", after, Project=3, Device="a", Order="r7")
+    assert call("recheck")["issues"] == {"设备回执与订单状态不符": 1}
+    with app.app_context():
+        db.session.add(FleetJob(id="r7", project=3, device="a", author=1, op="deploy", seq=1,
+                                created=1, due=2, state="done", detail={}))
+        db.session.commit()
+    assert not call("recheck")["issues"]
+    ledger.refs = dict(shared=1)
+    assert call("recheck")["issues"] == {"安装引用与设备、路数或模型占用不符": 1}
+
+
+def test_daily_worker_registers_once_per_process_and_is_disabled_in_tests(sales_api, monkeypatch):
+    app, actor, ledger, call = sales_api
+    started = []
+
+    class FakeWorker:
+        def __init__(self, **kw):
+            self.kw = kw
+
+        def start(self):
+            started.append(self)
+
+        def is_alive(self):
+            return True
+
+    monkeypatch.setattr(v5_statement.threading, "Thread", FakeWorker)
+    app.config["EDGE_HARDWARE_ONLY"] = True
+    v5_statement.start_worker(app)
+    assert not started
+    app.testing = False
+    v5_statement.start_worker(app)
+    v5_statement.start_worker(app)
+    assert len(started) == 1 and started[0].kw["daemon"]

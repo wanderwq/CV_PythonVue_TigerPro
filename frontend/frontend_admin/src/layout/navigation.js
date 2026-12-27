@@ -169,6 +169,7 @@ export function buildNavigation(routers, canListModels, canManageApps = true, ca
     }
     if (v5.events) first.splice(1,0,{path:'/ai/events',name:'事件中心',icon:'Bell',alias:'告警 站内消息 样本回流'})
   }
+  if (v5?.quality && !canListEdge) sections[0].items.push({path:'/ai/market',name:'应用与质量',icon:'Shop'})
   if (v5?.contracts) sections[0].items.push({path:'/ai/contracts',name:'合同与对账',icon:'Tickets'})
   return sections.map(s => ({ ...s, items: s.items.filter(Boolean) })).filter(s => s.items.length)
 }

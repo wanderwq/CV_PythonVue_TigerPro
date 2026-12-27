@@ -89,10 +89,18 @@ def plan(app):
                  (["yolov5", "sam3", "vlm"] if engine == "mixed" else [engine])]
     elif not nodes or any(n["type"] not in publications.SUPPORTED for n in nodes):
         raise ValueError("存在无盒端实现的节点，请回到编排检查")
+    if not engine:
+        from services.v5_execution import diagnose
+        issues = diagnose(m["graph"]["nodes"], m["graph"]["edges"], m["dependencies"], m["fields"])
+        if issues:
+            raise ValueError(issues[0])
+    sizes = {c["sha256"]: c["size"] for c in m.get("components", [])}
+    for dep in m["dependencies"]:
+        sizes[dep["bmodel"]] = (publications.builds.folder(dep["build"]) / "det.bmodel").stat().st_size
     return dict(digest=digest(app), runtime=m["runtime"], graph=m.get("graphDigest"),
                 fields=m["fields"], models=sorted(set(m["models"])), nodes=nodes,
                 external=engine in ("vlm", "mixed"), chip=m["chip"],
-                bytes=sum(c["size"] for c in m.get("components", [])),
+                bytes=sum(sizes.values()),
                 versions=[{k: d[k] for k in ("model", "version", "digest", "bmodel", "precision")}
                           for d in m["dependencies"]])
 

@@ -187,7 +187,7 @@ const searchOpen = ref(false)
 const searchInput = ref()
 const keyword = ref('')
 const shortcut = /Mac/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
-const sections = computed(() => buildNavigation(store.routers, store.hasPerm('ai:model:list'), store.hasPerm('ai:pipeline:query') && store.hasPerm('ai:pipeline:list'), store.hasPerm('ai:edge:list'), store.hasPerm('ai:resource:list'), store.customerWorkspace, {events:store.hasPerm('ai:edge:operate'),contracts:store.hasPerm('ai:contracts:read')}))
+const sections = computed(() => buildNavigation(store.routers, store.hasPerm('ai:model:list'), store.hasPerm('ai:pipeline:query') && store.hasPerm('ai:pipeline:list'), store.hasPerm('ai:edge:list'), store.hasPerm('ai:resource:list'), store.customerWorkspace, {quality:['ai:edge:deliver','ai:training:query','ai:pipeline:query'].some(p=>store.hasPerm(p)),events:store.hasPerm('ai:edge:operate'),contracts:store.hasPerm('ai:contracts:read')}))
 const entries = computed(() => navigationEntries(sections.value))
 const currentKey = computed(() => activeMenuKey(router.currentRoute.value))
 const currentEntry = computed(() => entries.value.find(item => activeMenuKey(item) === currentKey.value))

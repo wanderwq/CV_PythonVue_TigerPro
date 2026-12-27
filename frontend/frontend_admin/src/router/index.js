@@ -151,8 +151,9 @@ router.beforeEach(async (to, from) => {
       return { path: '/login', query: { redirect: to.fullPath } }
     }
   }
+  if(to.name==='v5Quality' && !['ai:edge:list','ai:edge:deliver','ai:training:query','ai:pipeline:query'].some(p=>store.hasPerm(p))) return '/index'
   const permission = {
-    v5Quality:'ai:edge:list',v5Events:'ai:edge:operate',v5Health:'ai:edge:list',v5Contracts:'ai:contracts:read',
+    v5Events:'ai:edge:operate',v5Health:'ai:edge:list',v5Contracts:'ai:contracts:read',
     aiBuilds:'ai:training:list', resources:'ai:resource:list', edgeDeploy:'ai:edge:list', edgeTasks:'ai:edge:list', edgeDevices:'ai:edge:list', edgeLicenses:'ai:edge:list',
     aiProjects:'ai:training:list', aiTraining:'ai:training:list',
     aiModel:'ai:model:list', aiModelConvert:'ai:model:list',

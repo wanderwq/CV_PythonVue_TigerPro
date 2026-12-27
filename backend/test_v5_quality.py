@@ -168,3 +168,53 @@ def test_proposals_conflicts_and_negative(quality):
         ds = db.session.get(TrainingDataset, 10)
         with pytest.raises(ValueError, match="尚未通过标注复核"):
             v5_labels.verify_snapshot(ds, ds.class_list(), files, seen)
+
+def test_execution_preflight_shared_with_publication():
+    from services.v5_execution import diagnose
+    from services.publications import template_fields
+    deps = [dict(id=2, labels=["叉车", "人员"])]
+    nodes = [dict(id="input", type="source.rtsp", config={}),
+             dict(id="a", type="detect.yolo", config={"releaseId": 2}),
+             dict(id="b", type="logic.classes", config={"classes": ["人员"]}),
+             dict(id="c", type="sink.db", config={})]
+    edges = [("input", "a"), ("a", "b"), ("b", "c")]
+    fields = template_fields("line")
+    assert not diagnose(nodes, edges, deps, fields)
+    nodes[2]["config"]["classes"] = ["不存在"]
+    assert "b ·" in diagnose(nodes, edges, deps, fields)[0]
+    nodes[2]["config"]["classes"] = ["0"]
+    fields["Advanced"]["Duration"] = {"Default": 3}
+    issues = diagnose(nodes, edges, deps, fields)
+    assert "越线" in issues[0] and "告警节点" in issues[1]
+    assert "循环" in diagnose(nodes, edges+[("c", "a")], deps, fields)[0]
+
+
+def test_compat_project_scope_and_build(quality, tmp_path):
+    from services import publications
+    from models.project import BuildRun
+    client, a, b, _ = quality
+    with client.application.app_context():
+        run = BuildRun(org=10, project=10, author=10, state="ready", plan=dict(data=dict(classes=["人"])))
+        db.session.add(run)
+        db.session.flush()
+        root = publications.builds.folder(run.id)
+        root.mkdir(parents=True)
+        chip = root/"det.bmodel"
+        chip.write_bytes(b"test artifact")
+        model = tmp_path/"model.onnx"
+        model.write_bytes(b"test")
+        asset = publications.rel.publish_weight(10, 10, model, "人", None, dict(classes=["人"], build=run.id))
+        rid = asset.id
+        run.evidence = dict(release=rid, version=1, onnx=asset.digest, chip="BM1684X",
+                            bmodel=publications.rel.sha(chip), precision="FP16", decoder="yolo11-xywh",
+                            input=[1,3,640,640], output=[1,5,8400], compiler="fixture")
+        db.session.commit()
+    url = "/api/ai/projects/10/publications"
+    vid = client.post(url+"/indicator", headers=a, json=dict(name="门禁", model=rid)).json["data"]
+    check = BASE+f"compat/{vid}"
+    assert client.get(check, headers=b).status_code == 403
+    outcome = client.get(check, headers=a).json["data"]
+    assert outcome["digest"] and outcome["execution"]["models"]
+    chip.write_bytes(b"modified")
+    outcome = client.get(check, headers=a).json["data"]
+    assert outcome["digest"] is None and outcome["problems"] and outcome["execution"] is None

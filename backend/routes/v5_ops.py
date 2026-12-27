@@ -345,7 +345,8 @@ def devices(pid):
     batches=ev.log(sc,'rollout').order_by(Entry.id.desc()).limit(20)
     return ok(dict(boxes=boxes,admin=admin,versions=releases() if admin else [],
         batches=[readiness(plan,boxes) for plan in batches] if admin else [],
-        package=(fleet.TRUST/'suite'/'install-bm1684x.tgz').is_file()))
+        package=(fleet.TRUST/'suite'/'install-bm1684x.tgz').is_file(),
+        certificate=hashlib.sha256((fleet.TRUST/'cert.pem').read_bytes()).hexdigest() if (fleet.TRUST/'cert.pem').is_file() else ''))
 
 
 @bp.get('/installer')
