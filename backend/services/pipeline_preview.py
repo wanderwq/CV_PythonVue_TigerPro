@@ -7,6 +7,7 @@ import threading
 import time
 from base64 import b64encode
 from contextlib import contextmanager
+from functools import lru_cache
 
 import cv2
 import numpy as np
@@ -53,6 +54,63 @@ def _decode(raw, mode=cv2.IMREAD_COLOR):
     if img is None or img.shape[0] * img.shape[1] > 40000000:
         raise ValueError("图片无效或尺寸过大")
     return img
+
+
+@lru_cache(maxsize=2)
+def _image_session(path, digest, labels):
+    """Cache only CPU inference, never a permission decision or customer image."""
+    import onnxruntime as ort
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = options.inter_op_num_threads = 1
+    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    options.add_session_config_entry("session.inter_op.allow_spinning", "0")
+    try:
+        session = ort.InferenceSession(path, options, providers=["CPUExecutionProvider"])
+        x, = session.get_inputs()
+        y, = session.get_outputs()
+        if (x.shape != [1, 3, 640, 640] or y.shape != [1, 4 + len(labels), 8400]
+                or x.type != y.type or x.type != "tensor(float)"):
+            raise ValueError
+    except Exception as exc:
+        raise ValueError("预览模型和已验证的检测构建不一致，请检查模型版本") from exc
+    return session
+
+
+def _image_detector(pid, norm, models, fallback):
+    """Only pinned P4 detection exports have this decoder and label order.
+    Resolve in the request thread before the graph runs its nodes in parallel.
+    """
+    from models.project import BuildRun
+    from services import se5_detection
+    pins = {}
+    for key, (path, model) in models.items():
+        node = norm["nodes"][key]
+        if node["type"] != "detect.yolo" or not path.lower().endswith(".onnx") or model in se5_detection.LABELS:
+            continue
+        asset = require(pid, node["config"]["releaseId"], kind="model")
+        pins[asset.id] = (path, asset.digest)
+    if not pins:
+        return fallback
+    contracts = {}
+    for run in BuildRun.query.filter_by(project=pid, state="ready").order_by(BuildRun.id):
+        proof = run.evidence
+        pin = pins.get(proof.get("release"))
+        if pin and proof.get("onnx") == pin[1] and proof.get("decoder") == "yolo11-xywh":
+            contracts[pin[0]] = (pin[1], tuple(run.plan["data"]["classes"]))
+
+    def detect(path, data, *, conf, draw, model_key, iou):
+        if draw or path not in contracts:
+            return fallback(path, data, conf=conf, draw=draw, model_key=model_key, iou=iou)
+        digest, labels = contracts[path]
+        session = _image_session(path, digest, labels)
+        rows = se5_detection._predict(session, _decode(data), conf, .7 if iou is None else iou,
+                                      input_name=session.get_inputs()[0].name)
+        for row in rows:
+            row.update(className=labels[row["classId"]], confidence=round(row["confidence"], 4),
+                       bbox=[round(v, 1) for v in row["bbox"]])
+        return dict(detections=rows)
+
+    return detect
 
 
 class Preview:
@@ -152,7 +210,10 @@ class Preview:
         start = time.monotonic()
         now = self.session.created_at + self.position if self.mode == "video" else time.time()
         self.session.frame_seq += 1
-        rt._tick(self.session, raw, img, now, detect_image, debug=True)
+        detect = detect_image
+        if self.mode == "image" and self.pid and current_app.config.get("EDGE_P4_PREVIEW"):
+            detect = _image_detector(self.pid, norm, graph.models, detect_image)
+        rt._tick(self.session, raw, img, now, detect, debug=True)
         packet = graph.outputs[key]
         for nid, node in norm["nodes"].items():
             kind = node["type"]

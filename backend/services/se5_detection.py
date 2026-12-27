@@ -124,10 +124,10 @@ def _nms(rows, iou, limit, *, shared=False):
     return sorted(out, key=lambda d: -d["confidence"])[:limit]
 
 
-def _predict(session, img, conf, iou, allow=None, limit=300):
+def _predict(session, img, conf, iou, allow=None, limit=300, *, input_name="images"):
     _, _, height, width = session.get_inputs()[0].shape
     tensor, scales, left, top = _prepare(img, width, height)
-    pred = session.run(None, {"images": tensor})[0][0].T
+    pred = session.run(None, {input_name: tensor})[0][0].T
     if not np.isfinite(pred).all():
         raise ValueError("SE5 模型返回了非有限数值")
     # Class channels are contiguous. Skip decoding anchors below the requested threshold.
