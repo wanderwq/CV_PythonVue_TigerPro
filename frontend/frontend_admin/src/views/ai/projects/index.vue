@@ -43,7 +43,7 @@
           <el-button @click="training('annotate', data.datasetId)">检查标注</el-button>
           <el-button v-if="canEdit" type="primary" @click="panel = 'data'">发布数据快照</el-button>
         </div>
-        <p>保留训练、验证和独立测试划分。派生草稿只复制训练与验证图片，追加的图片默认用于训练。</p>
+        <p>保留训练、验证和独立测试划分。普通派生草稿复制训练与验证图片。逐文件修复草稿还保留独立测试分组，修正测试标注请另建系列。</p>
       </template>
       <template v-if="tab === 1">
         <div class="tools">
@@ -268,6 +268,7 @@
           <el-form-item label="数据系列名称"
             ><el-input v-model="data.family" placeholder="默认沿用父版本或数据集名称"
           /></el-form-item>
+          <p v-if="route.query.repair">若修改了独立测试标注，请填写全新的系列名称，保留原评测基线。</p>
           <el-checkbox v-model="data.groupSources">按拍摄来源划分训练与验证集</el-checkbox>
           <p v-if="data.groupSources">使用「来源__帧号」命名，例如 A01__0001.jpg。同一拍摄来源只进入一个集合，独立测试集保持锁定。</p>
           <el-checkbox v-model="data.negative">我已确认空标注是负样本</el-checkbox>
@@ -661,6 +662,14 @@ onMounted(async () => {
   const opening = route.query.create === '1'
   if (opening) await router.replace({path:'/ai/projects'})
   await init(route.query.project)
+  if(route.query.repair&&pid.value&&canEdit.value){
+    const parent=datasets.value.find(r=>r.id===Number(route.query.parent)&&r.rights.includes('copy'))
+    const ds=(await rows('/ai/training/datasets?projectId='+pid.value)).find(r=>r.id===Number(route.query.repair))
+    if(parent&&ds&&ds.projectId===pid.value){
+      data.datasetId=ds.id;data.parent=parent.id;data.family=parent.family
+      panel.value='data'
+    }else ElMessage.warning('找不到修复草稿或父版本，请检查项目和权限。')
+  }
   if (opening && store.hasPerm('ai:training:add') && route.name === 'aiProjects') await create()
 })
 </script>

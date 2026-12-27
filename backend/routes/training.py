@@ -629,6 +629,26 @@ def annotate_image(did, stem):
     return send_file(img_path, mimetype=f"image/{img_path.suffix.lstrip('.').lower()}")
 
 
+@training_bp.get("/datasets/<int:did>/annotate/preview/<stem>")
+@permission_required("ai:training:query")
+def preview_annotation(did, stem):
+    from services.label_quality import sample_preview
+
+    ds = TrainingDataset.query.get_or_404(did)
+    raw = _dataset_dir(did) / "raw"
+    if ds.format == "import":
+        return jsonify(code=400, message="外部目录请先导入项目"), 400
+    try:
+        image, label = get_sample_image_path(raw, stem), get_sample_label_path(raw, stem)
+        if not all(p.resolve().is_relative_to(raw.resolve()) for p in (image, label)):
+            raise ValueError("无效样本")
+        response = jsonify(code=0, data=sample_preview(image, label, ds.class_list()))
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+    except (FileNotFoundError, ValueError):
+        return jsonify(code=400, message="无法预览此样本，请检查图片和标注文件"), 400
+
+
 @training_bp.get("/datasets/<int:did>/annotate/labels/<stem>")
 @permission_required("ai:training:query")
 def annotate_labels_get(did, stem):

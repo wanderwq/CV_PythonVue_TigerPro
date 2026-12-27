@@ -82,3 +82,12 @@ export function detectionSample(projectId, releaseId, confidence) {
     {id:'output', type:'sink.overlay', config:{}}
   ], edges:[['input','model'],['model','output']]}
 }
+
+// A recovery copy is session-bound and limited to project graphs without
+// credentials, network endpoints or embedded images.
+export function canKeepCanvas(dag){
+  const safeTypes=new Set(['source.rtsp','detect.yolo','logic.alert','logic.classes','track.bytetrack','sink.overlay','sink.db'])
+  if(!Number.isSafeInteger(dag?.projectId)||!dag.nodes?.every(n=>safeTypes.has(n.type)))return false
+  const json=JSON.stringify(dag)
+  return json.length<500000&&!/(?:[a-z][a-z0-9+.-]*:\/\/|data:image|"(?:[^"]*(?:secret|password|credential|token|apikey|webhook|address|url|uri|mqtt|base64|path)[^"]*)"\s*:)/i.test(json)
+}

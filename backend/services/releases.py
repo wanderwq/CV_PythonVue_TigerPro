@@ -148,17 +148,20 @@ def spec(folder, classes):
     return dict(path=str(folder), train="images/train", val="images/val", names=classes, nc=len(classes))
 
 
-def snapshot_data(ds, dest, parent=None, negative=False, group_sources=False):
+def snapshot_data(ds, dest, parent=None, negative=False, group_sources=False, *, new_baseline=False):
     uploads = Path(current_app.config["UPLOAD_FOLDER"]).resolve()
     folder = uploads / "datasets" / str(ds.id)
     draft = folder / "raw"
     fork = folder / ".parent.json"
     splits = {}
+    grouped = repair = False
     if fork.is_file():
         base = json.loads(fork.read_text())
         if not parent or parent.id != base["release"]:
             raise ValueError("派生草稿必须选择原父版本")
         splits = base["splits"]
+        grouped = base.get("grouped", False)
+        repair = grouped and base.get("repair", False)
     elif ds.status != "ready" or not ds.yaml_path:
         raise ValueError("请先完成数据构建")
     classes = ds.class_list()
@@ -166,7 +169,7 @@ def snapshot_data(ds, dest, parent=None, negative=False, group_sources=False):
         raise ValueError("类别为空或重复")
     if parent and classes != parent.info["classes"]:
         raise ValueError("类别表与父版本不一致，请确认映射并另建系列")
-    source = draft if splits else (uploads / ds.yaml_path).resolve().parent
+    source = draft if splits or grouped else (uploads / ds.yaml_path).resolve().parent
     if not source.is_relative_to(folder.resolve()):
         raise ValueError("请先将外部数据导入平台")
     files = {}
@@ -257,6 +260,10 @@ def snapshot_data(ds, dest, parent=None, negative=False, group_sources=False):
                 (source / "labels" / split / rel).with_suffix(".txt"),
                 split or splits.get(image.name, "train"),
             )
+    if grouped:
+        for image in sorted((draft / "images").iterdir()):
+            if image.is_file() and image.suffix.lower() in IMG_EXTENSIONS:
+                add(image, draft / "labels" / (image.stem + ".txt"), "train")
     if not counts["test"] and not splits and (draft / "images/test").is_dir() and source != draft:
         source = draft
         for image in sorted((draft / "images/test").iterdir()):
@@ -271,7 +278,14 @@ def snapshot_data(ds, dest, parent=None, negative=False, group_sources=False):
     if parent and {k: v for k, v in previous.items() if "/test/" in k} != {
         k: v for k, v in files.items() if "/test/" in k
     }:
-        raise ValueError("独立测试集已锁定")
+        # A correction may only establish a separate evaluation baseline. Never
+        # permit changing the held-out images, their split, or an existing series.
+        def heldout(mapping):
+            return {k: v for k, v in mapping.items() if k.startswith("images/test/")}
+        if not repair or heldout(previous) != heldout(files):
+            raise ValueError("独立测试集图片已锁定，只可在修复草稿中修正测试标注")
+        if not new_baseline:
+            raise ValueError("测试标注已修正，请填写未使用的新数据系列名称，保留原评测基线")
     if not counts["train"] or not counts["val"]:
         raise ValueError("训练集和验证集都不能为空")
     manifest = dict(classes=classes, files=files)

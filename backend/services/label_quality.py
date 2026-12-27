@@ -65,8 +65,60 @@ def inspect_release(asset):
                 level, reason = "error", "图片损坏或尺寸异常，请更换原图"
             if reason:
                 issues.append(dict(level=level, name=split+"/"+image.name, reason=reason,
-                                   stem=image.stem if split != "test" else None))
+                                   stem=split+":"+image.stem, split=split))
     if not train_boxes:
         issues.insert(0, dict(level="error", name="训练集", reason="训练集没有有效目标框，请补充正样本"))
     return dict(images=images, boxes=boxes, errors=sum(i["level"] == "error" for i in issues),
                 total=len(issues), files=issues)
+
+
+def sample_preview(image, label, classes, *, name=None):
+    """A small re-encoded image with normalized labels, never the original file or metadata."""
+    import base64
+    import io
+    from PIL import Image
+    from services.dataset_annotation import read_yolo_labels
+
+    if image.is_symlink() or label.is_symlink() or not image.is_file():
+        raise ValueError("未找到有效样本，请重新选择")
+    try:
+        with Image.open(image) as source:
+            if source.width * source.height > 40_000_000:
+                raise ValueError("原图过大，请先缩小尺寸")
+            source.thumbnail((720, 480))
+            thumb = source.convert("RGB")
+            thumb.info.clear()
+            encoded = io.BytesIO()
+            thumb.save(encoded, format="JPEG", quality=78)
+    except (OSError, Image.DecompressionBombError, SyntaxError) as exc:
+        raise ValueError("原图已损坏，请更换后重新检查") from exc
+    boxes = read_yolo_labels(label, classes)
+    _, reason, _ = check_labels(label, classes)
+    return dict(name=name or image.name, width=thumb.width, height=thumb.height, reason=reason,
+                jpeg=base64.b64encode(encoded.getvalue()).decode("ascii"), boxes=boxes[:500], total=len(boxes))
+
+
+def release_preview(asset, split, position):
+    import json
+    from pathlib import Path
+    from services import releases as rel
+
+    if split not in {"train", "val", "test"} or position < 0:
+        raise ValueError("请选择有效分组")
+    folder = rel.root(asset)
+    manifest = json.loads((folder / "manifest.json").read_text())
+    if rel.fingerprint(manifest) != asset.digest:
+        raise ValueError("版本清单发生变化，请重新核对数据来源")
+    files = manifest["files"]
+    names = sorted(k for k in files if k.startswith("images/"+split+"/")
+                   and Path(k).suffix.lower() in rel.IMG_EXTENSIONS)
+    if position >= len(names):
+        raise ValueError("样本不存在，请重新选择")
+    key = names[position]
+    label_key = "labels/"+split+"/"+Path(key).stem+".txt"
+    for relative in (key, label_key):
+        path = folder / relative
+        if (relative not in files or path.is_symlink() or not path.is_file()
+                or not path.resolve().is_relative_to(folder.resolve()) or rel.sha(path) != files[relative]):
+            raise ValueError("图片或标注发生变化，请核对原始版本")
+    return sample_preview(folder / key, folder / label_key, manifest["classes"])

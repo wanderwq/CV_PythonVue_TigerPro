@@ -6,6 +6,7 @@
     </header>
     <template v-if="report">
       <p>{{report.images}} 张图片 · {{report.boxes}} 个框 · {{report.errors ? report.errors+' 项需修复':'无阻塞问题'}}</p>
+      <SampleLabels v-if="preview" :project="project" :asset="asset" :counts="counts"/>
       <details v-if="report.total" :open="!!report.errors">
         <summary>{{report.total}} 项需核对，含空标注和重复框</summary>
         <p>{{report.canCopy?'已发布版本不可修改。修复将在派生草稿中进行，请修复后重新发布数据版本。':'请联系提供方修复原始数据并下发新版本。'}}</p>
@@ -21,10 +22,11 @@
 </template>
 <script setup>
 import {ref, onMounted, onBeforeUnmount} from 'vue'
+import SampleLabels from './SampleLabels.vue'
 import {useRouter} from 'vue-router'
 import {ElMessageBox} from 'element-plus'
 import request from '../../../api/request'
-const props=defineProps({project:Number,asset:Number,editable:Boolean})
+const props=defineProps({project:Number,asset:Number,editable:Boolean,preview:Boolean,counts:Object})
 const emit=defineEmits(['checked'])
 const router=useRouter(),page=ref(1),checking=ref(false),copying=ref(false),report=ref()
 let active=true
@@ -43,12 +45,12 @@ async function check(){
   }finally{checking.value=false}
 }
 async function repair(file){
-  const ok=await ElMessageBox.confirm('复制训练集和验证集到一份新草稿，会额外占用存储空间。原始版本保持不变。','修复 '+file.name).catch(()=>false)
+  const ok=await ElMessageBox.confirm('按分组复制全部图片和标注，会额外占用存储空间。原始版本保留。修正独立测试标注后需发布到新数据系列。','修复 '+file.name).catch(()=>false)
   if(!ok||!active||copying.value)return
   copying.value=true
   try{
-    const {data}=await request.post(path+'/fork/'+props.asset,{}, {timeout:120000})
-    if(active)router.push({name:'aiTraining',query:{project:props.project,tab:'annotate',datasetId:data.datasetId,stem:file.stem}})
+    const {data}=await request.post(path+'/fork/'+props.asset,{repair:true}, {timeout:120000})
+    if(active)router.push({name:'aiTraining',query:{project:props.project,tab:'annotate',datasetId:data.datasetId,stem:file.stem,repairFrom:props.asset}})
   }finally{copying.value=false}
 }
 onMounted(check)

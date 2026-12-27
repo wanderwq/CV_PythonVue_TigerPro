@@ -16,3 +16,14 @@ export function modelDestination(project, result) {
   const name = {wizard:'publications', build:'aiBuilds'}[result.action]
   return name ? {name,query:{project,model:result.release}} : null
 }
+
+// Count completed compiler stages, not an estimate of elapsed time.
+export function chipProgress(run){
+  if(run.plan.target!=='BM1684X')return null
+  if(run.evidence.bmodel)return {done:4,message:'已就绪'}
+  const names=['校验模型文件','转换检测模型','生成芯片文件','核对芯片和输入输出']
+  const stage=['verify','model_transform','model_deploy','inspect'].indexOf(run.evidence.chipStage)
+  if(run.state==='queued')return {done:0,message:'等待调度'}
+  if(stage<0)return null
+  return {done:stage,message:names[stage]+(run.state==='compile_failed'||run.state==='failed'?'未完成':'中')}
+}

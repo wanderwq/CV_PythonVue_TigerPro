@@ -11,7 +11,7 @@ const origin='http://wizard.test', errors=[]
 const project={org:8,id:7,name:'入口值守',manage:true,members:[]}
 const model={id:4,build:13,version:1,labels:['人员'],input:[640,640]}
 const fields={Confidence:{Min:1,Max:100,Default:50,Editable:true},Interval:{Min:0,Max:86400,Default:30,Editable:true},
-  Region:{Default:'full',Options:['full','left'],Editable:true}}
+  Region:{Default:'full',Options:['full','left','polygon'],Editable:true}}
 const data={id:9,name:'入口样本',version:1,classes:['人员'],counts:{train:24,val:6}}
 const run={id:13,created:new Date().toISOString(),plan:{data,device:'cpu',epochs:3,target:'BM1684X'},
   state:'ready',epoch:3,evidence:{release:4,version:1,family:'入口',bmodel:'checked',images:6,map50:0.64,input:[640,640],output:[1,5,8400],maxAbsDiff:0.001,bytes:10}}
@@ -20,7 +20,7 @@ const dag={projectId:7,nodes:['source.rtsp','detect.yolo','logic.alert','sink.db
   edges:[['n0','n1'],['n1','n2'],['n2','n3'],['n2','n4']],custom:'retain'}
 const versions=[]
 const publication='/api/ai/projects/7/publications'
-let checked,advancedDag,trainingRequest
+let checked,advancedDag,trainingRequest,wizard={generation:0,value:null}
 page.on('console',msg=>{if(msg.type()==='error') errors.push(msg.text())})
 page.on('pageerror',e=>errors.push(e.message))
 await page.route('**/*',async route=>{
@@ -38,13 +38,23 @@ await page.route('**/*',async route=>{
       '/api/ai/projects/accounts/8/0':{Limits:{Hours:10},Hours:1},
       '/api/ai/pipeline/12':{dag,name:'聚集提醒',currentVersion:1,versionId:19,chip:'BM1684X'},
       '/api/ai/pipeline/12/versions':versions.map(v=>({...v,dag:advancedDag||dag})),
-      [publication]:{models:[model],versions,direct:false}
+      '/api/ai/projects/7/builds/quality/9/train/0':{name:'test.png',width:100,height:100,jpeg:'',total:1,
+        boxes:[{className:'人员',cx:.5,cy:.5,w:.5,h:.5}]},
+      [publication]:{models:[model],versions,direct:false,wizard}
     }[key]??{rows:[],total:0}
     if(key==='/api/ai/projects/7/builds'&&req.method()==='POST'){
       trainingRequest=req.postDataJSON()
       result=run
     }
+    if(key===publication+'/wizard'){
+      const body=req.postDataJSON()
+      assert.equal(body.generation,wizard.generation)
+      wizard={generation:wizard.generation+1,value:body.value}
+      result=wizard
+    }
     if(key===publication+'/indicator'){
+      assert.equal(req.postDataJSON().wizardGeneration,wizard.generation)
+      wizard={generation:wizard.generation+1,value:null}
       const submitted=req.postDataJSON()
       assert.equal(submitted.model,4)
       assert.equal(submitted.preset,'crowd')
@@ -83,7 +93,16 @@ try{
   await page.goto(origin+'/ai/builds?project=7&dataset=404')
   await page.getByText(/所选数据版本已失效/).waitFor()
   assert.equal(await page.getByRole('button',{name:'核对并开始训练'}).isDisabled(),true)
+  await page.goto(origin+'/ai/builds?project=7&run=404')
+  await page.getByText(/此训练记录已失效/).waitFor()
+  assert.equal(await page.locator('.el-drawer:visible').count(),0)
+  await page.goto(origin+'/ai/builds?project=7&run=13')
+  await page.locator('.el-drawer .sample-check').waitFor()
+  assert.equal(await page.locator('.located[data-run="13"]').count(),1)
   await page.goto(origin+'/ai/builds?project=7&dataset=9')
+  await page.getByText('预览图片和标注框').click()
+  await page.locator('.samples svg rect').waitFor()
+  await page.getByText('预览图片和标注框').click()
   await page.getByText('核对并开始训练').click()
   await page.locator('.el-message-box button.el-button--primary').click()
   await page.locator('.runs:focus').waitFor()
@@ -97,6 +116,12 @@ try{
   await page.keyboard.press('Escape')
   await page.getByText('用这个模型制作应用').click()
   await page.locator('.goals button').filter({hasText:'聚集提醒'}).click()
+  await page.getByText('向导已保存到当前项目').waitFor()
+  assert.equal(wizard.value.preset,'crowd')
+  await page.evaluate(()=>sessionStorage.clear())
+  await page.goto(origin+'/ai/publications?project=7')
+  const resume=page.getByRole('button',{name:'继续制作'})
+  await resume.click()
   await page.getByRole('button',{name:/下一步/}).click()
   await page.getByText('预检通过',{exact:true}).waitFor()
   assert.equal(checked.Advanced.Mode.Default,3)
@@ -104,7 +129,23 @@ try{
   await page.locator('.rules summary').click()
   await page.locator('.rules input[type=file]').setInputFiles([1,2].map(i=>({name:i+'.png',mimeType:'image/png',buffer:Buffer.from('mock')})))
   await page.getByText(/已检测 2 帧，1 帧触发告警/).waitFor()
+  await page.getByText('模拟现场多边形').click()
+  const canvas=page.locator('.sample svg')
+  await canvas.scrollIntoViewIfNeeded()
+  const bounds=await canvas.boundingBox()
+  for(const [x,y] of [[-.35,.15],[.35,.15],[.35,.8],[-.35,.8]]){
+    const side=Math.min(bounds.width,bounds.height)
+    await canvas.click({position:{x:bounds.width/2+side*x,y:bounds.height/2+side*(y-.5)}})
+  }
+  assert.equal(await canvas.locator('circle').count(),4)
+  await page.locator('.rules .el-table').waitFor()
+  await page.locator('.rules .el-table__expand-icon').first().click()
+  await page.getByText(/类别过滤|事件记录 · n3/).first().waitFor()
   const confidence=page.locator('table input[aria-label*="置信度"]').first()
+  await confidence.fill('101')
+  await confidence.blur()
+  await page.getByText('定位错误字段').click()
+  assert.ok(await confidence.evaluate(el=>el===document.activeElement))
   await confidence.fill('61')
   await confidence.blur()
   await page.getByText('参数已自动保存到项目').waitFor()
@@ -113,8 +154,13 @@ try{
   await page.reload()
   await page.getByText('预检通过',{exact:true}).waitFor()
   assert.equal(checked.Advanced.Mode.Default,3)
+  await page.locator('tr[data-field="Interval"] input').first().focus()
   await page.getByText('高级节点编排',{exact:true}).click()
   await page.locator('.application-name').fill('入口聚集提醒')
+  assert.equal(new URL(page.url()).searchParams.get('node'),'n2')
+  await page.setViewportSize({width:390,height:780})
+  await page.locator('.compact-advice').waitFor()
+  await page.setViewportSize({width:1366,height:768})
   await page.getByText('保存并返回向导',{exact:true}).click()
   await page.getByText('预检通过',{exact:true}).waitFor()
   assert.equal(checked.Advanced.Mode.Default,3)

@@ -200,7 +200,7 @@ def check_chip(report, evidence):
 
 def compile_chip(row, root):
     row.state = "compiling"
-    update(row)
+    update(row, chipStage="verify")
     asset = db.session.get(Release, row.evidence["release"])
     onnx = verified(rel.verify(asset),row.evidence["onnx"])
     env = dict(os.environ, PYTHONPATH="/compiler:/compiler/tpu_mlir/python", OMP_NUM_THREADS="1")
@@ -211,11 +211,13 @@ def compile_chip(row, root):
                                 "--input_shapes","[[1,3,640,640]]","--mlir","det.mlir"]),
             ("model_deploy",["--mlir","det.mlir","--quantize","F16","--chip","bm1684x","--model","det.bmodel"]),
         ):
+            update(row, chipStage=tool)
             # The wheel bundles an older libc. Use the sandbox's matching loader and libc.
             script = ('import os,tpu_mlir,runpy;'
                       'os.environ["LD_LIBRARY_PATH"]="/usr/lib/x86_64-linux-gnu:"+os.environ["LD_LIBRARY_PATH"];'
                       f'runpy.run_module("tools.{tool}",run_name="__main__")')
             subprocess.run(["/py310/bin/python3","-c",script,*args],cwd=work,env=env,timeout=600,check=True)
+        update(row, chipStage="inspect")
         artifact = Path(work)/"det.bmodel"
         if artifact.stat().st_size < 1024:
             raise ValueError("编译文件无效")
@@ -227,7 +229,7 @@ def compile_chip(row, root):
         version = check_chip(report.stdout, row.evidence)
         artifact.replace(root/"det.bmodel")
     validate(row)
-    update(row, format=version, chip="BM1684X", precision="FP16", compiler="TPU-MLIR 1.31",
+    update(row, chipStage="done", format=version, chip="BM1684X", precision="FP16", compiler="TPU-MLIR 1.31",
            bmodel=rel.sha(root/"det.bmodel"), bytes=(root/"det.bmodel").stat().st_size)
 
 

@@ -18,6 +18,9 @@
         <el-icon><Close /></el-icon>
       </button>
     </header>
+    <div class="compact-advice" role="status">
+      复杂编排建议在电脑上编辑。{{dirty?(recoverable?'本页草稿已暂存，换设备前请保存版本。':'请先保存版本再离开。'):'已保存的版本可在电脑上继续编辑。'}}
+    </div>
     <div v-if="mainTab === 'flow'" class="tools">
       <button title="添加节点" :class="{ chosen: library }" @click="library = !library">
         <el-icon><DocumentAdd /></el-icon>
@@ -392,7 +395,7 @@
             v-if="history.length"
             :model-value="oldId"
             placeholder="打开历史版本"
-            @change="openHistory"
+            @change="switchHistory"
           >
             <el-option
               v-for="v in history"
@@ -573,7 +576,7 @@
 
 <script setup>
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
-import { useRouter, useRoute } from 'vue-router'
+import { useRouter, useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import request from '../../../api/request'
 import { useUserStore } from '../../../store/user'
 import RegionEditor from '../projects/RegionEditor.vue'
@@ -610,7 +613,7 @@ import TemplateTest from './TemplateTest.vue'
 import PipelineNode from './PipelineNode.vue'
 import PipelineEdge from './PipelineEdge.vue'
 import { defaultHandlesForMeta, applyAutoRouteHandles } from './handleGeometry'
-import { advancedReason } from './authoring.js'
+import { advancedReason, canKeepCanvas, draftKey, readDraft, writeDraft } from './authoring.js'
 import { applyNodeConfig } from './pipelineGraphState'
 
 let graphSource = {}
@@ -680,6 +683,14 @@ async function loadVersions() {
         (a) => a.kind === 'model' && a.rights.includes('use'),
       )
     : []
+}
+async function switchHistory(id){
+  if(!await canLeaveCanvas())return
+  canvasReady.value=false
+  try{
+    if(openHistory(id))await restoreCanvas()
+    await nextTick()
+  }finally{canvasReady.value=true}
 }
 function openHistory(id) {
   const version = history.value.find((v) => v.id === id)
@@ -807,6 +818,53 @@ const needsReference = computed(() =>
   nodes.value.some((n) => ['detect.diff', 'detect.change', 'logic.pixels'].includes(n.data.nodeType)),
 )
 const dirty = computed(() => !editId.value || dagJson.value !== baseline.value)
+const recoverable=ref(false), canvasReady=ref(false)
+const owner=useUserStore(), initialContext=owner.contextRevision
+let initialGraph=''
+const hasEdits=()=>canvasReady.value && initialContext===owner.contextRevision &&
+  (editId.value ? dirty.value : dagJson.value!==initialGraph)
+function canvasKey(){
+  if(!projectId.value||!editId.value||!oldId.value||!owner.hasPerm('ai:pipeline:edit')||
+      initialContext!==owner.contextRevision)return null
+  return draftKey(owner,projectId.value,'graph-'+editId.value+'-'+oldId.value)
+}
+function keepCanvas(){
+  const key=canvasKey()
+  if(!key||!canvasReady.value||busy.value)return
+  if(!hasEdits()){writeDraft(key,null);recoverable.value=false;return}
+  const dag=graphToDag()
+  if(!canKeepCanvas(dag)){writeDraft(key,null);recoverable.value=false;return}
+  recoverable.value=writeDraft(key,{dag})
+}
+async function canLeaveCanvas(){
+  if(!hasEdits())return true
+  if(busy.value)return false
+  keepCanvas()
+  const action=await ElMessageBox.confirm(
+    recoverable.value?'节点或连线有修改。可保存为新版本，或只在此标签页保留草稿后离开。':'当前编排尚未保存，离开后修改会丢失。',
+    '离开前保存编排？',{confirmButtonText:'保存并离开',cancelButtonText:recoverable.value?'保留草稿离开':'放弃修改并离开',
+      distinguishCancelAndClose:true,closeOnClickModal:false}).catch(reason=>reason)
+  return action==='cancel'||(action==='confirm'&&!!(await onSave()))
+}
+function warnBeforeClose(event){
+  if(hasEdits()){
+    keepCanvas()
+    event.preventDefault()
+    event.returnValue=''
+  }
+}
+async function restoreCanvas(){
+  const key=canvasKey(), saved=key&&readDraft(key)?.dag
+  if(!saved||saved.projectId!==projectId.value||!canKeepCanvas(saved))return
+  const action=await ElMessageBox.confirm('这个版本在当前标签页有未保存的节点修改。恢复只影响当前画布。','恢复编排草稿',
+    {confirmButtonText:'恢复草稿',cancelButtonText:'放弃草稿',distinguishCancelAndClose:true}).catch(reason=>reason)
+  if(action==='confirm'){
+    dagToGraph(saved)
+    recoverable.value=true
+  }else if(action==='cancel')writeDraft(key,null)
+}
+onBeforeRouteLeave(canLeaveCanvas)
+onBeforeRouteUpdate((to,from)=>to.fullPath===from.fullPath||canLeaveCanvas())
 function chooseGroup(key) {
   category.value = key
   search.value = ''
@@ -986,6 +1044,7 @@ const selectedNodeType = computed(() => selected.value?.data?.nodeType || '')
 const selectedMetaLabel = computed(() => metaOf(selectedNodeType.value).label || selectedNodeType.value)
 
 const dagJson = computed(() => JSON.stringify(graphToDag(), null, 2))
+watch(dagJson,keepCanvas,{flush:'post'})
 watch([selectedId, dagJson], () => {
   preview.value = null
 })
@@ -1449,6 +1508,7 @@ function removeSelected() {
 }
 
 async function applyTemplate() {
+  if(!await canLeaveCanvas())return
   const params = {
     cameraId: form.cameraId,
     webhookUrl: form.webhookUrl || undefined,
@@ -1485,8 +1545,12 @@ async function loadList() {
 }
 
 async function onPick(row) {
-  editId.value = row.id
+  if(!await canLeaveCanvas())return
   const res = await pipelineApi.get(row.id)
+  const switching=canvasReady.value
+  canvasReady.value=false
+  try{
+  editId.value = row.id
   copyFrom.value = undefined
   targetChip.value = res.data.chip
   form.name = res.data.name
@@ -1500,6 +1564,8 @@ async function onPick(row) {
   await nextTick()
   baseline.value = dagJson.value
   mainTab.value = 'flow'
+  if(switching)await restoreCanvas()
+  }finally{canvasReady.value=switching}
 }
 
 const tester = ref()
@@ -1511,6 +1577,7 @@ function testTemplate() {
 async function onSave() {
   if(busy.value)return false
   const previous = oldId.value
+  const previousKey=canvasKey()
   busy.value = true
   try {
     syncCameraIntoGraph()
@@ -1530,6 +1597,8 @@ async function onSave() {
     history.value = (await request.get('/ai/pipeline/' + editId.value + '/versions')).data
     oldId.value = savedVersion
     baseline.value = dagJson.value
+    if(previousKey)writeDraft(previousKey,null)
+    recoverable.value=false
     await loadList()
     return !!oldId.value
   } catch (e) {
@@ -1626,9 +1695,12 @@ onMounted(async () => {
     if (route.query.version && +route.query.version !== oldId.value && !openHistory(+route.query.version)) {
       return router.replace({name:'publications',query:{project:route.query.project,version:route.query.version}})
     }
+    await restoreCanvas()
     if(route.query.from==='wizard'){
-      const detector=nodes.value.find(n=>n.data.nodeType==='detect.yolo')
-      if(detector)selectNode(detector)
+      const requested=route.query.node
+      const node=nodes.value.find(n=>requested?n.id===requested:n.data.nodeType==='detect.yolo')
+      if(node){node.selected=true;selectNode(node)}
+      else if(requested)ElMessage.warning('原节点已移除，请核对应用版本和画布。')
       fitGraph()
     }
   } else {
@@ -1650,6 +1722,10 @@ onMounted(async () => {
         ].includes(m.task),
       )
     })
+  await nextTick()
+  initialGraph=dagJson.value
+  canvasReady.value=true
+  window.addEventListener('beforeunload',warnBeforeClose)
   await loadList()
   pollTimer = setInterval(refreshLive, 2000)
   window.addEventListener('keydown', onCtxKeydown)
@@ -1659,6 +1735,7 @@ onBeforeUnmount(() => {
   if (sampleUrl.value) URL.revokeObjectURL(sampleUrl.value)
   if (pollTimer) clearInterval(pollTimer)
   window.removeEventListener('keydown', onCtxKeydown)
+  window.removeEventListener('beforeunload',warnBeforeClose)
 })
 </script>
 
@@ -1949,7 +2026,12 @@ summary {
   border-color: #145ed8;
   color: #145ed8;
 }
+.compact-advice{display:none}
 @media (max-width: 850px) {
+  .compact-advice{display:block;background:#fff5dc;color:#714700;font-size:13px;padding:7px 12px;line-height:1.5}
+  .eva-topbar,.studio-footer{overflow-x:auto;min-width:0;flex-shrink:0}
+  .eva-topbar>*{flex-shrink:0}
+  .eva-topbar .application-name{width:150px}
   .eva-rail {
     width: 212px;
   }

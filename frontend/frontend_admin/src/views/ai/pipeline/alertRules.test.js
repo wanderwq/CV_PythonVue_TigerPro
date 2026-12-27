@@ -38,3 +38,47 @@ test('catalog ranks grants and name matches and only routes with a resolved rele
   assert.deepEqual(modelDestination(3,{action:'wizard',release:8}),{name:'publications',query:{project:3,model:8}})
   assert.equal(modelDestination(3,{action:'build',release:9}).name,'aiBuilds')
 })
+
+import {validPolygon,detectors,checkGraphSequence} from './alertRules.js'
+import {chipProgress} from '../training/baseModels.js'
+import {canKeepCanvas} from './authoring.js'
+test('per-node ROI, cascades, independent alert branches, labels and event sink',()=>{
+  const graph={projectId:7,nodes:[
+    {id:'input',type:'source.rtsp',config:{cameraId:1}},
+    {id:'person',type:'detect.yolo',config:{releaseId:8}},
+    {id:'badge',type:'detect.yolo',config:{releaseId:9}},
+    {id:'badge2',type:'detect.yolo',config:{releaseId:9,nms:.45}},
+    {id:'colors',type:'logic.classes',config:{classes:['red']}},
+    {id:'alarm',type:'logic.alert',config:{region:[[0,0],[0,.5],[.5,.5],[.5,0]]}},
+    {id:'event',type:'sink.db'},
+    {id:'overlay',type:'sink.overlay'}
+  ],edges:[['input','person'],['person','badge'],['input','badge2'],['badge','colors'],['colors','alarm'],
+    ['alarm','event'],['badge2','overlay']]}
+  assert.equal(detectors(graph).length,2)
+  assert.deepEqual(detectors(graph)[1].nodes,['badge','badge2'])
+  const item=(x,label)=>({...detection(x,.3),label})
+  const badge=[item(.8,'red'),item(.3,'red'),item(.3,'blue')]
+  const frames=[{name:'1',predictions:{person:[detection()],badge,badge2:badge}}]
+  const [result]=checkGraphSequence(frames,fields(),5,graph)
+  assert.equal(result.eventCount,1)
+  assert.equal(result.overlayCount,3)
+  assert.deepEqual(result.steps.map(r=>r.passed),[1,2,3,1,1,1,3])
+  assert.equal(checkGraphSequence(frames,fields(),5,graph,[[.5,.5],[1,.5],[1,1]])[0].eventCount,0)
+  assert.ok(canKeepCanvas(graph))
+  assert.ok(!canKeepCanvas({...graph,source:'rtsp://camera.invalid'}))
+  assert.ok(!canKeepCanvas({...graph,other:{token:'fake'}}))
+})
+test('regions are finite, bounded polygons without crossing edges',()=>{
+  assert.ok(validPolygon([[0,0],[1,0],[1,1],[0,1]]))
+  assert.ok(!validPolygon([[0,0],[1,1],[1,0],[0,.5]]))
+  assert.ok(!validPolygon([[0,0],[0,.5],[0,1]]))
+  assert.ok(!validPolygon([[0,0],[3,0],[0,1]]))
+})
+test('chip stages count completed steps independent of training epochs',()=>{
+  const run={state:'compiling',plan:{target:'BM1684X'},evidence:{chipStage:'model_deploy'}}
+  assert.equal(chipProgress(run).done,2)
+  assert.equal(chipProgress({...run,state:'queued'}).done,0)
+  assert.equal(chipProgress({...run,state:'compile_failed'}).done,2)
+  assert.equal(chipProgress({...run,state:'ready',evidence:{bmodel:'done'}}).done,4)
+  assert.equal(chipProgress({...run,plan:{target:'ONNX'}}),null)
+})

@@ -238,6 +238,35 @@ def catalog(org, pid):
     return apps
 
 
+def preflight_actions(p, v, issues):
+    """Return links only to resources within the selected project's current grants."""
+    if not issues:
+        return []
+    items = []
+    for n in v.dag().get("nodes", []):
+        node = n.get("id")
+        if not node or not any(issue.startswith(str(node)+" · ") for issue in issues):
+            continue
+        rid = n.get("config", {}).get("releaseId")
+        if n.get("type") == "detect.yolo" and type(rid) == int:
+            try:
+                asset = rel.require(p.id, rid, "use", "model")
+                if asset.project != p.id:
+                    rel.require(p.id, rid, "deploy", "model")
+            except Forbidden:
+                items.append(dict(kind="grant", node=node))
+            else:
+                try:
+                    builds.onnx_source(p.id, rid)
+                    items.append(dict(kind="build", node=node, model=rid))
+                except (Forbidden, ValueError, OSError):
+                    pass
+        items.append(dict(kind="edit", node=node))
+    if not items:
+        items.append(dict(kind="edit"))
+    return items
+
+
 def attach_publications(bp, project_for):
     def scope(pid, write=False):
         resource_hub.enabled(write)
@@ -259,6 +288,61 @@ def attach_publications(bp, project_for):
 
     def review_for(p,vid):
         return ControlRecord.query.filter_by(org=p.org,project=p.id,kind="app-review",subject=str(vid)).first()
+
+    def wizard_for(p):
+        uid = current_user().id
+        return ControlRecord.query.filter_by(org=p.org, project=p.id, kind="wizard-draft",
+                                              actor=uid, subject=str(uid)).first()
+
+    def write_wizard(p, generation, value):
+        row = wizard_for(p)
+        stale = "此向导已在其他窗口更新，请重新加载草稿"
+        if type(generation) != int or generation != (row.data["generation"] if row else 0):
+            raise Conflict(stale)
+        data = dict(generation=generation+1, value=value)
+        if row:
+            if ControlRecord.query.filter_by(id=row.id, data=row.data).update(
+                    dict(data=data), synchronize_session=False) != 1:
+                raise Conflict(stale)
+        else:
+            uid = current_user().id
+            db.session.add(ControlRecord(org=p.org, project=p.id, kind="wizard-draft",
+                                         actor=uid, subject=str(uid), data=data))
+            try:
+                db.session.flush()
+            except IntegrityError as exc:
+                db.session.rollback()
+                raise Conflict(stale) from exc
+        return data
+
+    @bp.put("/<int:pid>/publications/wizard")
+    @permission_required("ai:pipeline:edit")
+    def save_wizard(pid):
+        p = scope(pid, True)
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or set(body) != {"generation", "value"}:
+            raise ValueError("无效的向导草稿")
+        value = body["value"]
+        if value is not None:
+            if not isinstance(value, dict) or set(value) != {"model", "name", "preset"}:
+                raise ValueError("向导草稿信息不完整")
+            template_fields(value["preset"])
+            if not isinstance(value["name"], str) or len(value["name"]) > 80 or not value["name"].isprintable():
+                raise ValueError("请输入 80 字以内的应用名称")
+            model = value["model"]
+            if model is not None:
+                if type(model) != int:
+                    raise ValueError("模型版本无效")
+                rel.require(pid, model, "use", "model")
+                runs = BuildRun.query.filter_by(org=p.org, project=pid, state="ready")
+                run = next((r for r in runs if r.evidence.get("release")==model and r.evidence.get("bmodel")), None)
+                if not run:
+                    raise ValueError("请选择已构建的本项目模型")
+                if run.plan.get("onnx"):
+                    builds.onnx_source(pid, model)
+        data = write_wizard(p, body["generation"], value)
+        db.session.commit()
+        return resource_hub.ok(data)
 
     def verify_generation(p, vid, body):
         if "generation" not in body:
@@ -380,7 +464,9 @@ def attach_publications(bp, project_for):
                              version=v.version, active=v.pipeline.status=="0",
                              digest=pub.digest if pub else None,
                              generation=draft.data["generation"] if draft else 0, fields=_fields(v,pub,review,draft)))
-        return resource_hub.ok(dict(versions=rows,models=models,direct=resource_hub.platform()))
+        own = wizard_for(p) if has_perm(current_user(), "ai:pipeline:edit") else None
+        return resource_hub.ok(dict(versions=rows, models=models, direct=resource_hub.platform(),
+                                    wizard=own.data if own else dict(generation=0, value=None)))
 
     @bp.post("/<int:pid>/publications/indicator")
     @permission_required("ai:pipeline:edit")
@@ -389,6 +475,8 @@ def attach_publications(bp, project_for):
         body = request.get_json(silent=True)
         if not isinstance(body,dict):
             raise ValueError("请提供应用信息")
+        if "wizardGeneration" in body:
+            write_wizard(p, body["wizardGeneration"], None)
         name = resource_hub.text(body.get("name"),80)
         rid = body.get("model")
         dependency(pid,p.org,rid)
@@ -421,9 +509,20 @@ def attach_publications(bp, project_for):
                 issues = []
             except (ValueError,OSError,Forbidden):
                 m, issues = pub.manifest, ["已发布版本停用或依赖校验失败，暂停新下发"]
+                # Diagnose individual dependencies against current grants, without
+                # updating or accepting the frozen manifest on failure.
+                for node in v.dag().get("nodes", []):
+                    if node.get("type") != "detect.yolo":
+                        continue
+                    try:
+                        dependency(p.id, p.org, node.get("config", {}).get("releaseId"))
+                    except (ValueError, OSError, Forbidden) as exc:
+                        detail = str(exc) if isinstance(exc, ValueError) else "模型不可访问或授权无效"
+                        issues.append(f"{node.get('id')} · {detail}")
         else:
             m, issues = inspect_version(p,v,body.get("fields") if isinstance(body,dict) else None)
-        return resource_hub.ok(dict(issues=issues,manifest=m,digest=rel.fingerprint(m) if m else None))
+        return resource_hub.ok(dict(issues=issues,manifest=m,digest=rel.fingerprint(m) if m else None,
+                                    actions=preflight_actions(p,v,issues)))
 
     @bp.post("/<int:pid>/publications/<int:vid>/publish")
     @permission_required("ai:pipeline:edit")
@@ -502,6 +601,9 @@ def native_catalog():
 
 
 def native_checked(app):
+    if app["ID"].startswith("p5-native-mix-"):
+        from . import composition
+        return composition.checked(app)
     for m in product_versions():
         if (m["app"] == app["ID"] and m["version"] == app["Version"]
                 and rel.fingerprint(m) == app["Contract"]["Digest"]):

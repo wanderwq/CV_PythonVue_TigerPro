@@ -158,6 +158,15 @@ def attach_builds(bp, project_for):
         report["canCopy"] = "copy" in rel.rights(pid, asset)
         return resource_hub.ok(report)
 
+    @bp.get("/<int:pid>/builds/quality/<int:aid>/<split>/<int:position>")
+    @permission_required("ai:training:query")
+    def training_sample(pid, aid, split, position):
+        from services.label_quality import release_preview
+        scope(pid)
+        response = resource_hub.ok(release_preview(available(pid, aid), split, position))
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
     @bp.get("/<int:pid>/builds/model/<int:mid>")
     @permission_required("ai:model:list")
     def model_entry(pid, mid):
@@ -214,7 +223,13 @@ def attach_builds(bp, project_for):
                 options.append(version(available(pid, a.id)))
             except (Forbidden, ValueError):
                 continue
-        runs = BuildRun.query.filter_by(project=pid, org=p.org).order_by(BuildRun.id.desc()).limit(100)
+        scoped = BuildRun.query.filter_by(project=pid, org=p.org)
+        runs = scoped.order_by(BuildRun.id.desc()).limit(100).all()
+        run_id = request.args.get("run", type=int)
+        if run_id and 0 < run_id < 2**63 and all(r.id != run_id for r in runs):
+            older = scoped.filter_by(id=run_id).first()
+            if older:
+                runs.append(older)
         pts,onnx=[],[]
         for asset in Release.query.filter(Release.kind=="model",(Release.project==pid)|Release.id.in_(grants)):
             if asset.info.get("filename")=="model.onnx":

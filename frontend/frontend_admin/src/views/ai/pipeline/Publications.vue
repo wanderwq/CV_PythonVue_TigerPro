@@ -11,6 +11,11 @@
       </div>
     </header>
     <el-alert v-if="notice" :title="notice" type="warning" :closable="false"/>
+    <div class="actions" v-if="!createDialog&&canEdit&&(unfinished||wizardFailed)">
+      <span>{{wizardStatus}}</span>
+      <el-button link type="primary" @click="openWizard()">继续制作</el-button>
+      <el-button v-if="wizardFailed" link @click="reloadWizard">重新加载草稿</el-button>
+    </div>
     <el-empty v-if="!project" description="请选择一个有权限的客户项目"/>
     <div v-else class="workspace">
       <aside>
@@ -37,11 +42,24 @@
               <p>{{manifest?.chip||'待核对适配设备'}}　·　摄像头在盒子上选择</p>
             </div>
             <div class="actions">
+              <el-select v-if="manifest?.graph?.nodes?.length&&user.hasPerm('ai:pipeline:list')" v-model="focusNode" aria-label="要定位的编排节点" placeholder="定位到节点" style="width:186px">
+                <el-option v-for="n in manifest.graph.nodes" :key="n.id" :value="n.id" :label="titles[n.type]+' · '+n.id"/>
+              </el-select>
               <el-button v-if="user.hasPerm('ai:pipeline:list')" @click="advanced()">高级节点编排</el-button>
               <el-button v-if="current.digest && canDeliver" type="primary" :disabled="!ready" @click="go('edgeDeploy',{customer:project.org,app:manifest.app,version:current.version})">下发到盒子</el-button>
             </div>
           </header>
           <el-alert v-for="issue in report?.issues" :key="issue" :title="issue" type="warning" :closable="false" show-icon/>
+          <div v-if="report?.issues.length" class="actions">
+            <template v-for="(action,i) in report.actions" :key="i">
+              <el-button v-if="action.kind==='build'&&user.hasPerm('ai:training:list')" link type="primary"
+                 @click="go('aiBuilds',{model:action.model})">核对并补构建 · 模型 #{{action.model}}</el-button>
+              <el-button v-if="action.kind==='grant'&&user.hasPerm('ai:resource:list')" link type="primary"
+                 @click="go('resources',{kind:'model'})">核对模型授权 · {{action.node}}</el-button>
+              <el-button v-if="action.kind==='edit'&&user.hasPerm('ai:pipeline:list')" link type="primary"
+                 @click="advanced(action.node)">{{action.node?'检查节点 '+action.node:'检查编排与适配'}}</el-button>
+            </template>
+          </div>
           <template v-if="manifest">
             <p>包含 {{manifest.models.length}} 个模型，各应用共用同一模型只计一次。可以在盒端单独调整 {{editableCount}} 项参数。</p>
             <details><summary>编排图与模型详情</summary>
@@ -83,21 +101,21 @@
           </details>
           <el-checkbox v-for="(v,k) in extra" :key="k" :disabled="locked" :model-value="!!fields.Advanced?.[k]" @change="toggleRule(k,$event)">{{v[0]}}</el-checkbox>
           </details>
-          <div class="scroll">
+          <div ref="fieldTable" class="scroll">
             <table>
               <thead><tr><th>参数</th><th>默认值</th><th>允许范围</th><th>现场可调</th></tr></thead>
               <tbody>
-                <tr v-for="(name,k) in numeric" :key="k"><td>{{name}}</td>
+                <tr v-for="(name,k) in numeric" :key="k" :data-field="k" :class="{fault:invalidField?.key===k}" @focusin="selectFieldNode(k)"><td>{{name}}</td>
                   <td><el-input-number v-model="fields[k].Default" :aria-label="name+'默认值'" :disabled="locked" :controls="false" :precision="0"/></td>
                   <td><el-input-number v-model="fields[k].Min" :disabled="locked" :controls="false" :precision="0"/> 至
                     <el-input-number v-model="fields[k].Max" :disabled="locked" :controls="false" :precision="0"/></td>
                   <td><el-switch v-model="fields[k].Editable" :disabled="locked"/></td></tr>
-                <tr v-for="(rule,k) in fields.Advanced" :key="k"><td>{{extra[k][0]}}</td>
+                <tr v-for="(rule,k) in fields.Advanced" :key="k" :data-field="k" :class="{fault:invalidField?.key===k}" @focusin="selectFieldNode(k)"><td>{{extra[k][0]}}</td>
                   <td><el-input-number v-model="rule.Default" :disabled="locked" :min="rule.Min" :max="rule.Max" :controls="false" :precision="0"/></td>
                   <td><el-input-number v-model="rule.Min" :disabled="locked" :min="extra[k][1]" :max="rule.Max" :controls="false" :precision="0"/> 至
                     <el-input-number v-model="rule.Max" :disabled="locked" :min="rule.Min" :max="extra[k][2]" :controls="false" :precision="0"/></td>
                   <td><el-switch v-model="rule.Editable" :disabled="locked"/></td></tr>
-                <tr><td>检测区域</td>
+                <tr data-field="Region" :class="{fault:invalidField?.key==='Region'}" @focusin="selectFieldNode('Region')"><td>检测区域</td>
                   <td><el-select v-model="fields.Region.Default" :disabled="locked" style="width:112px"><el-option v-for="k in fields.Region.Options" :key="k" :value="k" :label="regions[k]"/></el-select></td>
                   <td><el-select multiple collapse-tags collapse-tags-tooltip v-model="fields.Region.Options" :disabled="locked" style="width:200px">
                     <el-option v-for="(name,k) in regions" :key="k" :value="k" :label="name"/></el-select></td>
@@ -105,11 +123,11 @@
               </tbody>
             </table>
           </div>
-          <p v-if="issue" class="invalid">{{issue}}</p>
+          <p v-if="issue" class="invalid" role="alert">{{issue}} <el-button type="danger" link @click="locateField">定位错误字段</el-button></p>
           <template v-if="manifest && user.hasPerm('ai:pipeline:edit')">
+            <RuleCheck v-if="!issue" :key="current.id" :project="pid" :graph="manifest.graph" :dependencies="manifest.dependencies" :titles="titles" :fields="fields"/>
             <div v-for="m of manifest.dependencies" :key="m.id">
               <b>检查模型效果 · {{m.labels.join(' / ')}}</b>
-              <RuleCheck v-if="!issue" :key="current.id+'-'+m.id" :project="pid" :model="m.id" :fields="fields"/>
               <SampleCheck v-if="!issue" :project="pid" :model="m.id" :confidence="fields.Confidence.Default"/>
             </div>
           </template>
@@ -145,7 +163,11 @@
       </section>
     </div>
     <el-dialog v-model="createDialog" title="用模板制作应用" width="min(610px,94vw)" align-center :close-on-click-modal="false">
-      <el-form v-if="models.length" label-position="top">
+      <div class="actions" v-if="wizardStatus"><small role="status">{{wizardStatus}}</small>
+        <el-button v-if="wizardFailed" link @click="flushWizard">重试</el-button>
+        <el-button v-if="wizardFailed" link @click="reloadWizard">重新加载草稿</el-button>
+      </div>
+      <el-form v-if="models.length" label-position="top" :disabled="loading">
         <el-form-item label="1　选择业务目标">
           <div class="goals">
             <button v-for="item in presets" :key="item.id" :aria-pressed="preset===item.id" type="button"
@@ -174,11 +196,12 @@
 <script setup>
 import {preferredProject, rememberProject} from '../projects/history.js'
 import {draftKey,readDraft,writeDraft,requestedItem,presets,presetFields} from './authoring.js'
+import {useWizardDraft} from './useWizardDraft.js'
 import RuleCheck from './RuleCheck.vue'
 import SampleCheck from './SampleCheck.vue'
 import {ref,computed,onMounted,watch} from 'vue'
 import {canPublish} from './publicationAccess.js'
-import {useRoute,useRouter,onBeforeRouteLeave} from 'vue-router'
+import {useRoute,useRouter,onBeforeRouteLeave,onBeforeRouteUpdate} from 'vue-router'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import request from '../../../api/request'
 import {useUserStore} from '../../../store/user'
@@ -214,17 +237,32 @@ const visibleVersions=computed(()=>versions.value.filter(r=>{
   return (r.name+' #'+r.app).toLowerCase().includes(filter.value.toLowerCase())
 }))
 const editableCount=computed(()=>Object.values({...fields.value,...fields.value?.Advanced}).filter(f=>f.Editable===true).length)
-const issue=computed(()=>{
+const focusNode=ref(), fieldTable=ref()
+function selectFieldNode(key){
+  const kind=['MinFrames','Duration','Interval'].includes(key)?'logic.alert':'detect.yolo'
+  const rows=manifest.value?.graph.nodes||[]
+  if(!rows.some(n=>n.id===focusNode.value&&n.type===kind))focusNode.value=rows.find(n=>n.type===kind)?.id
+}
+function locateField(){
+  const field=invalidField.value
+  if(!field)return
+  const row=fieldTable.value?.querySelector('[data-field="'+field.key+'"]')
+  row?.scrollIntoView({behavior:'smooth',block:'center'})
+  row?.querySelectorAll('input')[field.index]?.focus({preventScroll:true})
+}
+const issue=computed(()=>invalidField.value?.message||'')
+const invalidField=computed(()=>{
   const f=fields.value
   if(!f)return ''
   for(const [k,label] of Object.entries({...numeric,...Object.fromEntries(Object.keys(f.Advanced||{}).map(k=>[k,extra[k][0]]))})){
     const {Min,Max,Default}=f[k]||f.Advanced[k]
     const [,low,high]=extra[k]||[null,k==='Confidence'?1:0,k==='Confidence'?100:86400]
     if(![Min,Max,Default].every(Number.isInteger)||Min<low||Max>high||Default<Min||Default>Max)
-      return label+'范围必须在 '+low+' 至 '+high+' 之间，默认值须在范围内。'
+      return {key:k,index:!Number.isInteger(Min)||Min<low||Min>high?1:!Number.isInteger(Max)||Max>high||Max<Min?2:0,
+        message:label+'范围必须在 '+low+' 至 '+high+' 之间，默认值须在范围内。'}
   }
   if(!f.Region.Options.includes(f.Region.Default)||f.Region.Default==='polygon'||(!f.Region.Editable&&f.Region.Options.includes('polygon')))
-    return '请选普通区域作为默认值。允许多边形时需打开现场可调。'
+    return {key:'Region',index:0,message:'请选普通区域作为默认值。允许多边形时需打开现场可调。'}
   return ''
 })
 const canDeliver=computed(()=>project.value?.manage&&user.hasPerm('ai:edge:deliver')&&user.hasPerm('ai:edge:list'))
@@ -278,7 +316,20 @@ async function flushFields(){
   }).finally(()=>{saving=null})
   return await saving && (value===JSON.stringify(fields.value) || flushFields())
 }
-onBeforeRouteLeave(flushFields)
+const {sync:syncWizard,flush:flushWizard,status:wizardStatus,value:unfinished,generation:wizardGeneration,
+  failed:wizardFailed,reset:resetWizard}=useWizardDraft({path,key,canEdit,createDialog,name,model,preset})
+onBeforeRouteLeave(async()=>await flushWizard()&&await flushFields())
+onBeforeRouteUpdate(async to=>{
+  if(to.query.project==null||String(pid.value)===String(to.query.project))return true
+  return await flushWizard()&&await flushFields()
+})
+async function reloadWizard(){
+  if(!await ElMessageBox.confirm('将放弃当前标签页未同步的向导内容，并重新读取项目草稿。','重新加载草稿').catch(()=>false))return
+  createDialog.value=false
+  resetWizard()
+  await load(vid.value)
+  openWizard()
+}
 watch(fields, f=>{
   if(locked.value||!f||!current.value)return
   const changed=JSON.stringify(current.value.fields)!==JSON.stringify(f)
@@ -287,16 +338,13 @@ watch(fields, f=>{
   saveStatus.value=!changed?'':saved?'本地草稿待同步':'浏览器未能保存草稿，请勿关闭页面'
   if(changed&&!issue.value)saveTimer=setTimeout(flushFields,600)
 },{deep:true,flush:'sync'})
-watch([preset,name,model],()=>{
-  if(createDialog.value&&canEdit.value)writeDraft(key('new'),{preset:preset.value,name:name.value,model:model.value})
-})
 function choosePreset(item){
   if(!name.value||presets.some(p=>p.title===name.value))name.value=item.title
   preset.value=item.id
 }
 function openWizard(requested){
   notice.value=''
-  const draft=readDraft(key('new'))
+  const draft=unfinished.value
   preset.value=presets.find(p=>p.id===draft?.preset)?.id||'detect'
   name.value=typeof draft?.name==='string'?draft.name:'目标检测'
   const expected=requested??draft?.model
@@ -324,6 +372,7 @@ async function discardLocal(){
 async function pick(r,loaded=false){
   if(!loaded&&!await flushFields())return
   checkSeq++;checking.value=false;saveStatus.value='';notice.value=''
+  focusNode.value=undefined
   vid.value=r?.id
   const saved=r&&!locked.value?readDraft(key(r.id)):null
   const f=saved?.fields
@@ -339,12 +388,13 @@ async function pick(r,loaded=false){
   }
 }
 async function load(id){
-  if(!pid.value||!await flushFields())return
+  if(!pid.value||!await flushWizard()||!await flushFields())return
   loading.value=true
   const seq=++loadSeq
   try{
     const {data}=await request.get(path())
     if(seq!==loadSeq)return
+    syncWizard(data.wizard)
     versions.value=data.versions
     direct.value=data.direct
     models.value=data.models
@@ -354,7 +404,7 @@ async function load(id){
   }finally{if(seq===loadSeq)loading.value=false}
 }
 async function changeProject(next){
-  if(!await flushFields())return
+  if(!await flushWizard()||!await flushFields())return
   pid.value=next
   versions.value=[];models.value=[];report.value=null;fields.value=null
   filter.value='';category.value='all'
@@ -363,18 +413,18 @@ async function changeProject(next){
   router.replace({query:{project:pid.value}})
   return load().then(()=>{if(creating&&canEdit.value)openWizard()})
 }
-async function advanced(){
+async function advanced(node=focusNode.value){
   if(!current.value||!await flushFields())return
-  return go('aiPipeline',{app:current.value.app,version:vid.value,from:'wizard'})
+  return go('aiPipeline',{app:current.value.app,version:vid.value,from:'wizard',node})
 }
 async function create(openAdvanced){
   if(!requestedItem(models.value,model.value)||!canEdit.value||loading.value)return
-  if(!await flushFields())return
+  if(!await flushWizard()||!await flushFields())return
   loading.value=true
   try{
-    const {data}=await request.post(path()+'/indicator',{name:name.value,model:model.value,preset:preset.value})
+    const {data}=await request.post(path()+'/indicator',{name:name.value,model:model.value,preset:preset.value,wizardGeneration:wizardGeneration.value})
     createDialog.value=false;category.value='all';filter.value=''
-    writeDraft(key('new'),null)
+    resetWizard()
     await load(data)
     if(data!==vid.value)return
     if(!current.value?.generation&&preset.value!=='detect'){
@@ -433,6 +483,7 @@ onMounted(async()=>{
 })
 </script>
 <style scoped>
+tr.fault{background:var(--el-color-danger-light-9);outline:1px solid var(--el-color-danger);outline-offset:-1px}
 .publish{max-width:1500px;margin:auto;padding:16px;color:var(--el-text-color-primary)}
 header,.actions,.revision span,.model{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 header,.revision span{justify-content:space-between}

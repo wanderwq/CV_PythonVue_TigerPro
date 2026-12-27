@@ -172,3 +172,103 @@ def test_raw_label_diagnostics_lead_to_exact_annotator(lab):
     assert client.put(editor, headers=a, json=dict(boxes=boxes)).status_code == 200
     assert check() == []
     assert (root / "labels/train/same.txt").read_text() == "0 .4 .4 .1 .1"
+
+
+def test_release_thumbnail_split_and_test_repair(lab):
+    """Split-qualified filenames survive a round trip. A test correction starts a new baseline."""
+    from PIL import Image
+    from models.training import TrainingDataset
+    from models.project import Release
+    client, a, b, admin = lab
+    with client.application.app_context():
+        uploads = Path(client.application.config["UPLOAD_FOLDER"])
+        root = uploads/"datasets/10/yolo"
+        ds = db.session.get(TrainingDataset, 10)
+        ds.owner_ref = "user:10"
+        ds.set_class_list(["人"])
+        ds.status = "ready"
+        ds.yaml_path = "datasets/10/yolo/data.yaml"
+        for n, split in enumerate(("train", "val", "test")):
+            (root / "images" / split).mkdir(parents=True)
+            (root / "labels" / split).mkdir(parents=True)
+            Image.new("RGB", (1280,720), color=(n*60, 0, 0)).save(root / "images" / split / "same.jpg")
+            (root / "labels" / split / "same.txt").write_text("0 .4 .4 .1 .1")
+        db.session.commit()
+    path = "/api/ai/projects/10"
+    frozen = client.post(path+"/data", headers=a, json=dict(datasetId=10)).json["data"]
+    rid = frozen["id"]
+    preview = path+f"/builds/quality/{rid}/test/0"
+    thumb = client.get(preview, headers=a)
+    assert thumb.status_code == 200, thumb.data
+    data = thumb.json["data"]
+    assert data["width"] <= 720 and data["height"] <= 480 and len(data["jpeg"]) > 10
+    assert data["total"] == 1 and data["boxes"][0]["className"] == "人"
+    assert client.get(preview, headers=b).status_code == 403
+    assert client.get(preview+"9", headers=a).status_code == 400
+    copied = client.post(path+f"/fork/{rid}", headers=a, json=dict(repair=True))
+    assert copied.status_code == 200, copied.data
+    did = copied.json["data"]["datasetId"]
+    draft = f"/api/ai/training/datasets/{did}/annotate"
+    entries = client.get(draft+"/samples", headers=a).json["data"]["samples"]
+    assert {r["stem"] for r in entries} == {"train:same", "val:same", "test:same"}
+    assert client.get(draft+"/preview/test:same", headers=a).json["data"]["boxes"] == data["boxes"]
+    edit = dict(boxes=[dict(classId=0, cx=.5, cy=.5, w=.3, h=.3)])
+    assert client.put(draft+"/labels/test:same", headers=a, json=edit).status_code == 200
+    payload = dict(datasetId=did, parent=rid)
+    assert client.post(path+"/data", headers=a, json=payload).status_code == 400
+    fixed = client.post(path+"/data", headers=a, json=dict(payload, family="新评测基线"))
+    assert fixed.status_code == 200, fixed.data
+    assert fixed.json["data"]["info"]["modified"] == 1
+    with client.application.app_context():
+        assert releases.verify(db.session.get(Release, rid)).is_file()
+    assert client.get(preview, headers=a).json["data"]["boxes"] == data["boxes"]
+
+
+def test_old_run_deep_link_is_scoped(lab):
+    client, a, b, admin = lab
+    with client.application.app_context():
+        db.session.add_all([BuildRun(id=i, project=10, org=10, author=10, state="ready", plan={})
+                            for i in range(1, 103)])
+        db.session.commit()
+    url = "/api/ai/projects/10/builds"
+    assert len(client.get(url, headers=a).json["data"]["runs"]) == 100
+    assert client.get(url+"?run=1", headers=a).json["data"]["runs"][-1]["id"] == 1
+    assert client.get("/api/ai/projects/20/builds?run=1", headers=b).json["data"]["runs"] == []
+
+
+def test_unfinished_wizard_per_project_author_with_consumption(lab):
+    client, a, b, admin = lab
+    source = Path(client.application.config["UPLOAD_FOLDER"]) / "det.onnx"
+    source.write_bytes(b"test indicator")
+    with client.application.app_context():
+        asset = releases.publish_weight(10, 10, source, "测试", None, dict(classes=["人"]))
+        rid = asset.id
+        run = BuildRun(org=10, project=10, author=10, state="ready", plan=dict(data=dict(classes=["人"])))
+        db.session.add(run)
+        db.session.flush()
+        chip = builds.folder(run.id)/"det.bmodel"
+        chip.parent.mkdir(parents=True)
+        chip.write_bytes(b"test chip")
+        asset.info = dict(asset.info, build=run.id)
+        run.evidence = dict(release=rid, version=1, onnx=asset.digest, bmodel=releases.sha(chip),
+                            chip="BM1684X", precision="FP16", compiler="fixture", decoder="yolo11-xywh",
+                            input=[1,3,640,640], output=[1,5,8400])
+        db.session.commit()
+    url = "/api/ai/projects/10/publications"
+    first = dict(generation=0, value=dict(name="", preset="crowd", model=None))
+    assert client.put(url+"/wizard", headers=b, json=first).status_code == 403
+    assert client.put(url+"/wizard", headers=a, json=first).json["data"]["generation"] == 1
+    assert client.put(url+"/wizard", headers=a, json=first).status_code == 409
+    assert client.get(url, headers=admin).json["data"]["wizard"]["value"] is None
+    assert client.put(url+"/wizard", headers=a, json=dict(generation=1,
+        value=dict(first["value"],model=9999))).status_code == 403
+    value = dict(name="出入口", model=rid, preset="line")
+    assert client.put(url+"/wizard", headers=a, json=dict(generation=1,value=value)).status_code == 200
+    assert client.get(url, headers=a).json["data"]["wizard"] == dict(generation=2,value=value)
+    assert client.post(url+"/indicator", headers=a, json=dict(value,wizardGeneration=1)).status_code == 409
+    vid = client.post(url+"/indicator", headers=a, json=dict(value,wizardGeneration=2)).json["data"]
+    assert client.get(url,headers=a).json["data"]["wizard"] == dict(generation=3,value=None)
+    assert client.post(url+"/indicator", headers=a, json=dict(value,wizardGeneration=2)).status_code == 409
+    chip.unlink()
+    failed = client.post(url+f"/{vid}/check", headers=a, json=dict(fields=publications.defaults())).json["data"]
+    assert failed["issues"] and dict(kind="edit",node="lamp") in failed["actions"]

@@ -3,7 +3,7 @@
     <header>
       <div><h2>模型训练与构建</h2><p>选择已发布的数据 → 训练目标检测模型 → 检查效果 → 制作应用</p></div>
       <div class="actions">
-        <el-select v-model="pid" :disabled="busy" placeholder="选择客户项目" style="width:220px" @change="switchProject">
+        <el-select :model-value="pid" :disabled="busy" placeholder="选择客户项目" style="width:220px" @change="switchProject">
           <el-option v-for="p in projects" :key="p.id" :label="p.name" :value="p.id"/>
         </el-select>
         <el-button v-if="pid && user.hasPerm('ai:edge:list')" @click="go('edgeLicenses')">套餐与用量</el-button>
@@ -28,7 +28,7 @@
             </el-select>
             <small v-if="selected">训练 {{selected.counts.train}} 张 · 验证 {{selected.counts.val}} 张 · {{selected.classes.length}} 类<br/>{{selected.classes.slice(0,6).join("、")}}{{selected.classes.length>6?"…":""}}</small>
           </el-form-item>
-          <TrainingQuality v-if="selected" :key="pid+'-'+selected.id" :project="pid" :asset="selected.id"
+          <TrainingQuality v-if="selected" :key="pid+'-'+selected.id" :project="pid" :asset="selected.id" :counts="selected.counts" :preview="user.hasPerm('ai:training:query')"
             :editable="canAdd&&canEdit&&user.hasPerm('ai:training:query')" @checked="qualityOk=$event"/>
           <el-form-item label="基础模型">
             <el-select v-model="parent" clearable placeholder="推荐 · YOLO11n">
@@ -106,7 +106,7 @@
         <header><h3>盒子模型训练与构建 <small>{{project.name}} · 最近 {{runs.length}} 条 · {{updated}}</small></h3><el-button @click="load()">刷新</el-button></header>
         <p>此处记录盒子模型的训练、评测和构建。<el-button link type="primary" @click="go('aiProjects',{tab:1})">查看常规项目训练</el-button></p>
         <el-empty v-if="!runs.length" description="提交后，可在这里跟踪训练、评测和芯片构建进度"/>
-        <article v-for="r in runs" :key="r.id">
+        <article v-for="r in runs" :key="r.id" :data-run="r.id" :class="{located:focus===r.id}" tabindex="-1">
           <header>
             <b>#{{r.id}}　{{r.plan.data.name}} · V{{r.plan.data.version}}</b>
             <el-tag :type="r.error?'danger':r.state==='ready'?'success':'info'">{{status(r)}}</el-tag>
@@ -114,6 +114,10 @@
           <p>{{new Date(r.created).toLocaleString('zh-CN',{hour12:false})}} · {{r.plan.onnx?'已有模型直接构建':r.plan.parent?'迭代自 #'+r.plan.parent:'使用基础模型'}} · {{r.plan.target}} <span v-if="!r.plan.onnx"> · {{r.plan.device?.toUpperCase()}} · {{r.epoch}} / {{r.plan.epochs}} 轮</span></p>
           <p v-if="r.evidence.release">{{r.plan.onnx?'模型已导入':'模型已导出'}}　·　{{r.evidence.bmodel?'盒子版本已就绪':r.state==='compile_failed'?'构建失败，可重试':r.plan.target==='ONNX'?'尚未构建盒子版本':'等待完成设备构建'}}</p>
           <el-progress v-if="r.state==='training'&&!r.plan.onnx" :percentage="Math.floor(r.epoch*100/r.plan.epochs)" :show-text="false"/>
+          <div v-if="chipProgress(r)" class="chip-progress">
+            <small>设备构建 · {{chipProgress(r).message}} · 已完成 {{chipProgress(r).done}} / 4 步</small>
+            <el-progress :percentage="25*chipProgress(r).done" :status="r.state==='compile_failed'?'exception':r.evidence.bmodel?'success':undefined" :show-text="false"/>
+          </div>
           <p v-if="r.error" class="error">{{r.error}}</p>
           <div v-if="r.evidence.release" class="metrics">
             <div><small>模型版本</small><b>#{{r.evidence.family}} · V{{r.evidence.version}}</b></div>
@@ -174,7 +178,7 @@ import {preferredProject,rememberProject} from './projects/history.js'
 import {requestedItem,quotaHint} from './pipeline/authoring.js'
 import SampleCheck from './pipeline/SampleCheck.vue'
 import TrainingQuality from './training/TrainingQuality.vue'
-import {recommendations} from './training/baseModels.js'
+import {recommendations, chipProgress} from './training/baseModels.js'
 import {computed, nextTick, onMounted, onUnmounted, ref, watch} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
 import {ElMessage,ElMessageBox} from 'element-plus'
@@ -235,12 +239,15 @@ async function load(){
   clearTimeout(timer)
   if(!pid.value)return
   const id=++serial
-  const {data}=await request.get(path())
+  const raw=route.query.run
+  const run=Number(route.query.project)===pid.value&&typeof raw==='string'&&/^[1-9]\d*$/.test(raw)&&Number.isSafeInteger(+raw)?+raw:undefined
+  const {data}=await request.get(path(),{params:{run}})
   if(serial!==id)return
   imports.value=data.onnx||[]
   catalog.value=data.catalog||[]
   if(!imports.value.some(x=>x.id===source.value))source.value=undefined
   gpu.value=data.gpu;weights.value=data.weights||[]
+  if(!gpu.value)device.value="cpu"
   datasets.value=data.datasets
   runs.value=data.runs
   updated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})+' 更新'
@@ -262,14 +269,24 @@ function refreshQuota(){
     if(org===project.value?.org)quota.value=data
   }).catch(()=>{})
 }
-function switchProject(){
+const trainingChoices=new Map()
+function switchProject(next){
+  if(next===pid.value)return
+  const values=[dataset,parent,source,extra,device,mode,target,batch,size,augmentation,epochs,optimizer,lr,confidence,iou]
+  if(pid.value){
+    trainingChoices.set(pid.value,values.map(item=>item.value))
+    ElMessage.info('未提交的配置仅保留在本页原项目内，离开本页后需重新填写。')
+  }
+  pid.value=next
   dataset.value=parent.value=null;catalog.value=[];modelSearch.value=''
   notice.value='';source.value=undefined;imports.value=[];weights.value=[];extra.value=[];device.value='cpu';gpu.value=false
+  const saved=trainingChoices.get(next)||[null,null,undefined,[],'cpu','recommended','BM1684X',2,640,'standard',3,'SGD',.01,.25,.45]
+  values.forEach((item,index)=>{ item.value=saved[index] })
   rememberProject(user,pid.value,0)
   refreshQuota()
   runs.value=[]
   datasets.value=[]
-  drawer.value=false
+  drawer.value=false;focus.value=undefined
   router.replace({query:{project:pid.value}})
   return load()
 }
@@ -330,6 +347,17 @@ onMounted(async()=>{
   if(route.query.dataset!=null)dataset.value=Number(route.query.dataset)
   refreshQuota()
   await load()
+  if(route.query.run!=null){
+    const match=Number(route.query.project)===pid.value&&requestedItem(runs.value,route.query.run)
+    if(!match){notice.value='此训练记录已失效或不属于当前项目。请核对账单上的项目与任务编号。';return}
+    focus.value=match.id
+    await nextTick()
+    const card=runPanel.value?.querySelector('[data-run="'+match.id+'"]')
+    card?.focus({preventScroll:true})
+    card?.scrollIntoView({block:'center'})
+    inspect(match)
+    return
+  }
   if(route.query.model!=null){
     const item=requestedItem(imports.value,route.query.model)
     if(item){extra.value=['build'];source.value=item.id}
@@ -340,6 +368,7 @@ onMounted(async()=>{
 onUnmounted(()=>{serial++;clearTimeout(timer)})
 </script>
 <style scoped>
+.runs article.located{outline:2px solid var(--el-color-primary);outline-offset:-2px}
 .base-models{font-size:13px;line-height:1.7;margin:0 0 14px;overflow-wrap:anywhere}
 .base-models summary{cursor:pointer;color:var(--el-color-primary)}
 .base-models>div{margin:6px 0}

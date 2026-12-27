@@ -113,6 +113,10 @@
 
       <!-- ── 数据标注 ── -->
       <el-tab-pane label="数据标注" name="annotate" lazy>
+        <div v-if="route.query.repairFrom&&Number(route.query.datasetId)===annotateDatasetId" class="row-actions">
+          <span>修复草稿 #{{annotateDatasetId}} · 原版本 #{{route.query.repairFrom}} 保留。修改测试标注后请另建数据系列。</span>
+          <el-button type="primary" plain @click="publishRepair">保存标注后去发布</el-button>
+        </div>
         <el-tabs v-model="annotateSubTab" :before-leave="checkAnnotation" type="card" class="annotate-sub-tabs">
           <el-tab-pane label="标注工具" name="canvas">
             <AnnotateToolsPanel ref="annotateRef" :initial-dataset-id="annotateDatasetId" />
@@ -716,6 +720,7 @@
     <!-- 数据集预览 -->
     <el-dialog v-model="previewOpen" :title="`数据集预览 — ${previewData?.dataset?.name || ''}`" width="640px">
       <div v-if="previewData">
+        <SampleLabels v-if="previewOpen&&previewData.dataset?.id&&previewData.dataset.format!=='import'&&user.hasPerm('ai:training:query')" :key="previewData.dataset.id" :draft="previewData.dataset.id"/>
         <el-descriptions :column="2" border size="small" class="preview-desc">
           <el-descriptions-item label="格式">{{ formatLabel(previewData.dataset?.format) }}</el-descriptions-item>
           <el-descriptions-item label="检测格式">
@@ -763,6 +768,7 @@ import DetectionSummary from '../DetectionSummary.vue'
 import TrainingParameters from '../TrainingParameters.vue'
 import TrainingGuide from './TrainingGuide.vue'
 import AnnotateToolsPanel from './annotateTools.vue'
+import SampleLabels from './SampleLabels.vue'
 import QualityPanel from './quality.vue'
 import DeploymentFields from './DeploymentFields.vue'
 import { deploymentForm, registrationPayload, registrationError } from './deployment.js'
@@ -787,6 +793,10 @@ onBeforeRouteLeave(checkAnnotation)
 onBeforeRouteUpdate(checkAnnotation)
 function openProject(project = route.query.project, tab = 0) {
   router.push({ path: '/ai/projects', query: { project, tab } })
+}
+function publishRepair(){
+  if(checkAnnotation())router.push({name:'aiProjects',query:{project:route.query.project,tab:0,
+    repair:annotateDatasetId.value,parent:route.query.repairFrom}})
 }
 function searchDatasets() {
   dsPage.value = 1

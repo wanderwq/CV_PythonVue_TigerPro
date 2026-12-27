@@ -252,7 +252,8 @@ def freeze(pid):
         "data",
         family,
         ds.id,
-        lambda dest: rel.snapshot_data(ds, dest, parent, d.get("negative") is True, d.get("groupSources") is True),
+        lambda dest: rel.snapshot_data(ds, dest, parent, d.get("negative") is True, d.get("groupSources") is True,
+                                       new_baseline=bool(parent and parent.family != family and not latest)),
         parent.id if parent else None,
     )
     return ok(asset_data(pid, a))
@@ -269,7 +270,15 @@ def fork(pid, aid):
             pid, current_user().id, path, a.family + " 副本", None, dict(a.info, origin=aid), aid
         )
         return ok(dict(asset=item.id))
-    ds = TrainingDataset(owner_ref=access.actor(), name=f"{a.family} · v{a.version} 派生草稿", format="yolo_flat", status="draft")
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        raise ValueError("无效的派生方式")
+    repair = body.get("repair") is True
+    # Preserve split-qualified names, including the same stem in different splits.
+    names = [f.stem for part in ("train", "val") for f in (rel.root(a)/"images"/part).glob("*")]
+    grouped = repair or len(names) != len(set(names))
+    ds = TrainingDataset(owner_ref=access.actor(), name=f"{a.family} · v{a.version} 派生草稿",
+                         format="yolo" if grouped else "yolo_flat", status="draft")
     ds.set_class_list(a.info["classes"])
     db.session.add(ds)
     db.session.flush()
@@ -278,16 +287,20 @@ def fork(pid, aid):
     try:
         for tree in ("images", "labels"):
             (raw / tree).mkdir(parents=True)
-        for split in ("train", "val"):
-            for f in (rel.root(a) / "images" / split).iterdir():
-                if f.name in splits:
-                    raise ValueError("跨集合文件重名，请先整理")
-                splits[f.name] = split
-                shutil.copyfile(f, raw / "images" / f.name)
+        for split in (("train", "val", "test") if repair else ("train", "val")):
+            part = split if grouped else ""
+            for tree in ("images", "labels"):
+                (raw / tree / part).mkdir(exist_ok=True)
+            for f in (rel.root(a) / "images" / split).glob("*"):
+                if f.suffix.lower() not in rel.IMG_EXTENSIONS:
+                    continue
+                if not grouped:
+                    splits[f.name] = split
+                shutil.copyfile(f, raw / "images" / part / f.name)
                 label = f.stem + ".txt"
-                shutil.copyfile(rel.root(a) / "labels" / split / label, raw / "labels" / label)
+                shutil.copyfile(rel.root(a) / "labels" / split / label, raw / "labels" / part / label)
         (raw.parent / ".project").write_text(str(pid))
-        (raw.parent / ".parent.json").write_text(json.dumps(dict(release=aid, splits=splits)))
+        (raw.parent / ".parent.json").write_text(json.dumps(dict(release=aid, splits=splits, grouped=grouped, repair=repair)))
         ds.storage_path = f"datasets/{ds.id}/raw"
         audit(pid, "派生标注草稿", aid, datasetId=ds.id)
         return ok(dict(datasetId=ds.id))
