@@ -8,11 +8,13 @@
         <p>激活占用 1 台设备。应用安装后按路数占用额度，同一客户下的相同模型只占用一次。</p>
       </div>
       <div><el-button v-if="data.admin" @click="products">标准应用目录</el-button>
-      <el-button v-if="can('manage')" :disabled="!valid" type="primary" @click="open('bind')">激活盒子</el-button></div>
+      <el-button v-if="can('manage')" :disabled="!valid || (!boxes.length && !!binding)" type="primary" @click="open('bind')">激活盒子</el-button></div>
     </div>
+    <el-alert v-if="binding" :closable="false" type="info"
+      :title="binding.state==='offline'?'激活包已签发，请在下方原订单下载。带回盒端导入后，再上传回执。':'正在等待盒子确认激活，请保持连接。确认后即可继续下发，无需重复激活。'"/>
     <div v-if="pendingApp&&!visible" class="handoff">
       <b>已选 {{pendingApp.Name}} · V{{pendingApp.Version}}</b>
-      <p>{{boxes.length?'可继续选择目标盒子和路数。':'先激活一台盒子，完成后回到这里继续。'}}</p>
+      <p v-if="!binding||boxes.length">{{boxes.length?'可继续选择目标盒子和路数。':'先激活一台盒子，完成后回到这里继续。'}}</p>
       <el-button v-if="boxes.length && can('deliver')" :disabled="!valid" type="primary" @click="begin(pendingApp)">继续下发</el-button>
       <el-button text @click="discard">放弃草稿</el-button>
     </div>
@@ -33,7 +35,7 @@
         <el-form-item><el-button :loading="busy" type="primary" @click="publishProduct">发布配置 v{{product.previous+1}}</el-button></el-form-item>
       </el-form>
     </el-dialog>
-    <el-empty v-if="!boxes.length&&!jobs.some(j=>j.op==='bind'&&['queued','sent','offline'].includes(j.state))" description="在盒端「应用与授权」复制 PAIR 注册码或导出激活申请，然后选择在线或离线激活。"/>
+    <el-empty v-if="!boxes.length&&!binding" description="在盒端「应用与授权」复制 PAIR 注册码或导出激活申请，然后选择在线或离线激活。"/>
     <div v-if="boxes.length" class="line">
       <el-select v-model="chosen" class="chooser" placeholder="选择设备">
         <el-option v-for="b in boxes" :key="b.ID" :value="b.ID" :label="b.Name+' · '+b.Group"/>
@@ -41,7 +43,7 @@
       <span><el-tag :type="node.online?'success':'info'">{{ node.online?'在线':'离线' }}</el-tag> {{ box.SN }} · {{ status.version }} · 上次心跳 {{ stamp(node.seen) }}</span>
     </div>
     <template v-if="box">
-      <div class="handoff" v-if="Object.keys(box.Apps).length">
+      <div class="handoff" v-if="mode!=='tasks'&&Object.keys(box.Apps).length">
         <b>{{box.Name}} · 已安装 {{Object.keys(box.Apps).length}} 个应用</b>
         <p>{{!node.online?'盒子当前离线，以下为上次同步的记录。请到现场查看本机运行情况。':'请在现场网络打开这台盒子的边缘平台，用本机账号登录。添加摄像头 → 创建任务 → 选择应用并启动 → 查看检测结果。'}}</p>
         <el-button size="small" @click="handoff=true">查看交接信息</el-button>
@@ -50,12 +52,12 @@
         <p>请复制以下内容交给现场人员。视频地址和本机密码只在盒端填写。</p>
         <el-input type="textarea" readonly :rows="8" :model-value="instructions" @focus="$event.target.select()"/>
       </el-dialog>
-      <div class="metrics" v-if="node.online">
+      <details v-if="node.online"><summary>设备资源与运行负载</summary><div class="metrics">
         <div v-for="(label,k) in metrics" :key="k">{{ label }}<strong>{{ status[k] }}{{ k==='temperature'?' °C':'%' }}</strong></div>
-        <div>TPU<strong>{{ status.tpu }}</strong></div>
-      </div>
+        <div>TPU<strong>{{ status.tpu || "暂无" }}</strong></div>
+      </div></details>
       <el-alert v-if="status.error||node.pending" :title="status.error||(status.installing?'设备正在下载或校验模型组件。':'正在等待设备回执，操作进度见下方记录。')" :closable="false" type="warning"/>
-      <div class="line" v-if="can('manage')">
+      <div class="line" v-if="mode!=='tasks'&&can('manage')">
         <span v-if="node.online && status.availableMiB!=null">可用存储 {{status.availableMiB}} MiB · 可用内存 {{status.memoryMiB}} MiB · 最近推理 {{status.runtimeBudgetMs}} ms</span>
         <span>当前负载建议上限 {{status.capacity||'待采集'}} 路 · 接入上限 {{box.Capacity}} 台</span>
         <el-button v-if="!node.frozen" text type="warning" @click="exception('freeze')">挂失冻结</el-button>
@@ -92,6 +94,7 @@
         <div class="row" v-for="(name,ID) in box.Cameras" :key="ID">{{name}}</div>
         <div class="line">
           <h3>任务状态 · {{Object.keys(box.Tasks).length}}</h3>
+          <span v-if="!node.online">盒子离线，仅显示上次上报的记录。</span>
           <el-button v-if="data.admin&&can('operate')" :disabled="!node.online" @click="open('watch')">经现场许可预览 60 秒</el-button>
         </div>
         <div class="row" v-for="t in box.Tasks" :key="t.ID">
@@ -137,7 +140,7 @@
       </fieldset>
     </template>
     <template v-if="jobs.length">
-      <h3 ref="orders">操作记录</h3><p>离线办理时，请将离线包带回对应盒子导入，再将完成凭证上传到原订单。可在盒端重新导出回执。</p>
+      <h3 ref="orders">操作记录</h3><p v-if="jobs.some(j=>j.state==='offline')">离线办理时，请将离线包带回对应盒子导入，再将完成凭证上传到原订单。可在盒端重新导出回执。</p>
       <div v-for="batch in batches" :key="batch.id" class="row">
         <div><b>{{batch.name}} · 批次 {{batch.id.slice(0,6)}}</b>
           <p>已完成 {{batch.done}} / {{batch.total}} 台 · 失败 {{batch.failed.length}} 台 · 已取消 {{batch.cancelled}} 台</p>
@@ -254,7 +257,7 @@
       </el-form>
       <template #footer>
         <el-button :disabled="busy" @click="visible=false">取消</el-button>
-        <el-button type="primary" :loading="busy" @click="submit">{{form.op==='deploy'&&!quote?'核对额度':'确认'+actionName(form.op)}}</el-button>
+        <el-button type="primary" :loading="busy" :disabled="form.op==='deploy'&&(!selected||!targets.length||quote&&!quote.Rows.some(r=>r.Accepted))" @click="submit">{{form.op==='deploy'&&!quote?'核对额度':'确认'+actionName(form.op)}}</el-button>
       </template>
     </el-dialog>
   </section>
@@ -303,6 +306,7 @@ const status=computed(()=>node.value.status||{})
 const affected=computed(()=>(status.value.impact||[]).filter(r=>form.value?.op==='unbind'||r.apps.includes(form.value?.ID)))
 const actionName=op=>op==='reboot'&&status.value.suiteSession?'重启测试平台':names[op]
 const jobs=computed(()=>data.value.jobs)
+const binding=computed(()=>jobs.value.find(j=>j.op==='bind'&&['queued','sent','offline','preparing'].includes(j.state)))
 const batches=computed(()=>{
  const map=new Map()
  for(const j of jobs.value){
@@ -355,6 +359,7 @@ async function begin(app){
   const same=d?.app===app.ID&&d.version===app.Version
   if(!same)saveDraft({app:app.ID,version:app.Version,targets:[],allocation:{}})
   if(!boxes.value.length){
+    if(binding.value)return ElMessage.info('已有激活订单，请等待确认或在下方上传回执')
     if(props.can('manage'))open('bind')
     else ElMessage.warning('请联系项目负责人激活设备')
     return
@@ -368,7 +373,7 @@ async function begin(app){
     Object.assign(allocation.value,restored.allocation)
     targets.value=restored.targets
     if(restored.invalid.length)ElMessage.warning('部分设备、版本或路数已变化，请重新选择')
-  }else if(boxes.value.length===1 && boxes.value[0].Chip===app.Chip){
+  }else if(boxes.value.length===1 && boxes.value[0].Chip===app.Chip && !data.value.nodes[boxes.value[0].ID]?.pending && !data.value.nodes[boxes.value[0].ID]?.frozen){
     targets.value=[boxes.value[0].ID]
   }
   remember()
@@ -470,7 +475,7 @@ async function load(){
     data.value=res.data
     now.value=Date.now()/1000
     const sig=jobs.value.map(j=>j.id+j.state).join()+Object.values(data.value.nodes).map(n=>n.localRevision).join()
-    if(signature!==undefined&&signature!==sig)emit('refresh')
+    if(signature!==undefined&&signature!==sig){quote.value=null;emit('refresh')}
     signature=sig
     if(box.value)chosen.value=box.value.ID
   }finally{
@@ -486,7 +491,7 @@ onMounted(async()=>{
     missing.value=true
     return
   }
-  if(exact&&props.valid)await begin(exact)
+  if(exact&&props.valid && !jobs.value.some(j=>j.op==='deploy'&&j.appId===app&&String(j.version)===version&&['queued','sent','offline','preparing'].includes(j.state)))await begin(exact)
   else missing.value=!!draftSaved.value&&!pendingApp.value
 })
 onBeforeUnmount(()=>{closed=true;clearTimeout(timer)})
@@ -518,6 +523,7 @@ async function submit(){
   if(f.op==='deploy'){
     const a=selected.value
     if(!a||!targets.value.length)return ElMessage.warning('请选择版本和目标设备')
+    if(targets.value.some(id=>data.value.nodes[id]?.pending||data.value.nodes[id]?.frozen))return ElMessage.warning('所选设备有待确认订单或已冻结，请先核对状态')
     if(!quote.value){
       busy.value=true
       try{

@@ -830,6 +830,9 @@ def preview_graph():
                 request.form.get("node"), request.files.get("file"), reference=request.files.get("reference")
             )
             return jsonify(code=0, data=data)
+    except ImportError:
+        current_app.logger.exception("Image preview dependency unavailable")
+        return jsonify(code=503, message="单图预览暂不可用，请联系管理员检查推理组件。已保存的训练结果不受影响。"), 503
     except ValueError as exc:
         return jsonify(code=400, message=str(exc)), 400
 

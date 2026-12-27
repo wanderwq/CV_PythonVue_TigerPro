@@ -919,3 +919,15 @@ def test_batch_version_pair_and_project_isolation(workspace, monkeypatch):
     _, bad = run()
     assert bad["state"] == "failed" and "results" not in bad
     assert AiPipelineRun.query.count() == TrainingJob.query.count() == 0
+
+
+def test_single_image_missing_dependencies_have_actionable_error(template_test, monkeypatch):
+    from services import pipeline_preview
+
+    def unavailable(*args, **kwargs):
+        raise ImportError("internal package path")
+
+    monkeypatch.setattr(pipeline_preview, "Preview", unavailable)
+    result = template_test[0].post("/api/ai/pipeline/preview")
+    assert result.status_code == 503
+    assert "预览" in result.json["message"] and "internal" not in result.json["message"]

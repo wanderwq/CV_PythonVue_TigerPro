@@ -35,7 +35,7 @@
           </div>
           <div class="tools">
             <el-button v-if="platform" @click="open('issue')">生成套餐授权码</el-button>
-            <el-button v-if="can('activate')" type="primary" @click="open('activate')">激活授权</el-button>
+            <el-button v-if="can('activate')" type="primary" @click="open('activate')">{{state.Until?'续费或增加额度':'激活授权'}}</el-button>
           </div>
         </section>
         <div v-if="activated" class="notice">套餐已激活。下一步可以使用现成应用或自己训练模型。<router-link to="/index">返回首页</router-link></div>
