@@ -1,8 +1,8 @@
 export const steps = [
-  { mode:'account', name:'edgeLicenses', label:'账户授权', help:'按客户管理套餐，所有子账号共享额度。' },
-  { mode:'devices', name:'edgeDevices', label:'设备激活', help:'从盒子获取注册码，在云端绑定到当前项目。' },
-  { mode:'deploy', name:'edgeDeploy', label:'应用下发', help:'按设备分配路数，模型在同一客户账户下去重。' },
-  { mode:'tasks', name:'edgeTasks', label:'边缘任务', help:'添加摄像头并为每个任务单独设置应用参数。' }
+  { mode:'account', name:'edgeLicenses', label:'套餐与用量', help:'按客户管理套餐，所有子账号共享额度。' },
+  { mode:'devices', name:'edgeDevices', label:'我的盒子', help:'从盒子获取注册码，在云端绑定到当前项目。' },
+  { mode:'deploy', name:'edgeDeploy', label:'下发应用', help:'按设备分配路数，模型在同一客户账户下去重。' },
+  { mode:'tasks', name:'edgeTasks', label:'现场状态', help:'在云端查看最近上报的状态。摄像头、任务和参数请在盒端管理。' }
 ]
 export const fields = [
   ['Hours','训练时长','卡时','Timer'], ['GB','存储空间','GB','Coin'], ['Trained','模型训练个数','个','DataAnalysis'],

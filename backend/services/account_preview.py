@@ -369,7 +369,7 @@ def attach_account(bp, project_for):
             data = customer_state(scope)
         except (OSError, Conflict):
             return jsonify(code=503, message="V4 测试授权服务未连接"), 503
-        data.update(usage(customer), Apps=catalog(customer, pid), Fleet=current_app.config.get("EDGE_P6_PREVIEW",False))
+        data.update(usage(customer), Apps=catalog(customer, pid), HardwareOnly=bool(current_app.config.get("EDGE_HARDWARE_ONLY")), Fleet=current_app.config.get("EDGE_P6_PREVIEW",False))
         if not current_user().is_admin:
             data.pop("UsageRecords", None)
         elif current_context(current_user()) is None:
@@ -399,7 +399,12 @@ def attach_account(bp, project_for):
         if (request.content_length or 0) > 32768:
             raise ValueError("请求过大")
         scope = account_info(customer, pid, project_for, True)
-        data = validated(request.get_json(silent=True), scope)
+        body = request.get_json(silent=True)
+        # Real hardware writes must go through the project fleet, including
+        # offline orders. The old simulator remains a platform tool only.
+        if pid and not (current_user().is_admin and current_context(current_user()) is None):
+            raise Forbidden("请使用盒子下发入口。摄像头和任务仅可在盒端管理")
+        data = validated(body, scope)
         op, rid = data["Action"], data["Request"]
         row = None
         try:

@@ -41,7 +41,7 @@ def test_prevent_unsigned_instructions_and_camera_urls(relay,monkeypatch):
         with pytest.raises((Forbidden,ValueError)):
             fleet.access(op)
     monkeypatch.setattr(fleet.account,"validated",lambda data,scope:data)
-    with pytest.raises(ValueError):
+    with pytest.raises(Forbidden):
         fleet.prepare(dict(op="camera",source="rtsp://example.invalid"),{},dict(Revision=0),"a"*32,"c"*32)
 
 
@@ -140,3 +140,20 @@ def test_workload_is_aggregate_and_consistent():
         status["workload"]["a"]["video"] = invalid
         assert fleet.running_breakdown(status)=={}
     assert fleet.running_breakdown({})=={}
+
+
+@pytest.mark.parametrize("op", sorted(fleet.SITE_ONLY))
+def test_site_only_orders_never_reach_device_or_ledger(relay, op):
+    for offline in (False, True):
+        with pytest.raises(Forbidden, match="盒端"):
+            fleet.submit({}, dict(op=op, offline=offline))
+    with pytest.raises(Forbidden):
+        fleet.access(op)
+    fleet.access(op, reconcile=True)  # existing proofs/cancellations only
+
+
+def test_customer_cannot_request_cloud_preview(relay):
+    with pytest.raises(Forbidden):
+        fleet.access("watch")
+    for op in ("bind", "group", "deploy", "uninstall", "rollback", "unbind"):
+        fleet.access(op)

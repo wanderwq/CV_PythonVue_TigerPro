@@ -22,7 +22,8 @@ from services.hardware_envelope import identity, pack, unpack
 
 TRUST = Path("/trust")
 MANAGE = {"bind", "move", "group", "unbind", "reboot", "upgrade", "restore"}
-OPERATE = {"camera", "editCamera", "deleteCamera", "probe", "task", "start", "stop", "deleteTask", "watch"}
+SITE_ONLY = {"camera", "editCamera", "deleteCamera", "probe", "task", "start", "stop", "deleteTask"}
+OPERATE = SITE_ONLY | {"watch"}
 DELIVER = {"deploy", "rollback", "uninstall"}
 KEY = re.compile("[a-f0-9]{32}")
 
@@ -68,7 +69,12 @@ def peer(device, pid=None, org=None):
     return cert, owner, project
 
 
-def access(op):
+def access(op, *, reconcile=False):
+    # A previously signed offline receipt may still need settlement. Never
+    # create, resume or re-export an old camera/task mutation.
+    if not reconcile and (op in SITE_ONLY or (op == "watch" and not current_user().is_admin)):
+        raise Forbidden("摄像头和任务请在盒端边缘平台操作")
+
     if op not in MANAGE | DELIVER | OPERATE:
         raise ValueError("未知设备操作")
     perm = "manage" if op in MANAGE else "deliver" if op in DELIVER else "operate"
@@ -219,6 +225,7 @@ def public(job):
 def submit(scope, body):
     if not isinstance(body, dict):
         raise ValueError("请求格式错误")
+    access(text(body, "op"))
     device = text(body, "device").removeprefix("SE7-")
     rid = text(body, "request")
     if not KEY.fullmatch(rid):
@@ -258,8 +265,10 @@ def submit(scope, body):
         raise ValueError("设备有排队中的视频作业，请在盒端完成或取消后再维护")
     if data["Action"] == "deploy" and work.get(extra["app"],{}).get("queued"):
         raise ValueError("该应用仍有排队中的视频作业，请完成或取消后再变更版本")
-    if data["Action"]=="task" and any(k.startswith("p5-native-vlm") for k in (data.get("Settings") or {})):
-        raise ValueError("请在盒端巡检或推理引擎中使用外接 VLM 并确认发送目标")
+    if data["Action"] in ("unbind", "uninstall"):
+        removing = data.get("ID") if data["Action"] == "uninstall" else None
+        if any(n for k, n in node.status.get("usage", {}).items() if removing is None or k == removing):
+            raise ValueError("请在盒端停止关联任务与服务，待状态同步后重试")
     if data.get("App", {}).get("Contract", {}).get("Runtime") == "se7-native-v1" and not supports_native(node, registration):
         raise ValueError("请先安装支持内置应用的 8791 融合版")
     if data["Action"] in ("upgrade", "restore", "reboot") and supports_native(node,registration):
@@ -472,7 +481,8 @@ def attach_fleet(bp, project_for):
         for n in records:
             status = {k:v for k,v in n.status.items() if not k.startswith("_")}
             status["workload"] = running_breakdown(status) if now()-n.seen<25 else {}
-            if now() - n.seen > 12 or not has_perm(current_user(), "ai:edge:operate"):
+            status.pop("sources", None)
+            if not current_user().is_admin or now() - n.seen > 12 or not has_perm(current_user(), "ai:edge:operate"):
                 status.pop("preview", None)
             if not has_perm(current_user(), "ai:edge:operate"):
                 status.pop("events", None)
@@ -551,7 +561,7 @@ def attach_fleet(bp, project_for):
                 note=text(body,"note")
             elif op in ("cancel","reschedule"):
                 job=FleetJob.query.filter_by(id=text(body,"id"),project=pid,device=device).first_or_404()
-                access(job.op)
+                access(job.op, reconcile=op == "cancel")
                 if n.pending!=job.id or job.state!="queued":
                     raise ValueError("只允许修改设备尚未领取的在线订单")
                 if op=="reschedule":
@@ -604,7 +614,7 @@ def attach_fleet(bp, project_for):
     def fleet_file(pid, rid):
         scope = scope_for(pid, True)
         job = FleetJob.query.filter_by(id=rid, project=pid).first_or_404()
-        access(job.op)
+        access(job.op, reconcile=request.method == "POST")
         cert = peer(job.device, pid, scope["Org"])[0]
         with serial():
             node = db.session.get(FleetNode, job.device)
@@ -736,7 +746,7 @@ def attach_fleet(bp, project_for):
                 if job and not msg.get("keepalive") and not job.detail["offline"] and job.due<=now() and not (claim and claim.frozen and job.state=="queued"):
                     if job.state in ("queued", "sent"):
                         settle(node, job, msg.get("receipt"), status)
-                    if job.state in ("queued", "sent"):
+                    if job.state in ("queued", "sent") and job.op not in SITE_ONLY:
                         job.state = "sent"
                         reply["packet"] = base64.b64encode((folder()/job.id).read_bytes()).decode()
                 snapshot = msg.get("local")

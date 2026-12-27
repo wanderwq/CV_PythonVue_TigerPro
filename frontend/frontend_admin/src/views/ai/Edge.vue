@@ -2,7 +2,7 @@
   <main class="edge" v-loading="busy">
     <header>
       <div>
-        <h1>{{ current.label }} <el-tag size="small" effect="plain">V4 隔离测试</el-tag></h1>
+        <h1>{{ current.label }} <el-tag size="small" effect="plain">测试环境</el-tag></h1>
         <p>{{ current.help }}</p>
       </div>
       <div class="tools">
@@ -38,13 +38,14 @@
             <el-button v-if="can('activate')" type="primary" @click="open('activate')">激活授权</el-button>
           </div>
         </section>
+        <div v-if="activated" class="notice">套餐已激活。下一步可以使用现成应用或自己训练模型。<router-link to="/index">返回首页</router-link></div>
         <div class="metrics">
           <section class="panel metric" v-for="q in metrics" :key="q.key">
             <h3><el-icon><component :is="q.icon"/></el-icon>{{ q.name }}</h3>
             <div class="digits"><b>{{ number(q.used) }}</b><span v-if="!q.stat"> / {{ q.limit===-1?'无限制':q.limit }}</span> {{ q.unit }}</div>
             <el-progress v-if="!q.stat && q.limit>0" :percentage="Math.min(100,(q.used+q.held)*100/q.limit)" :show-text="false" :stroke-width="6" />
             <div v-else class="rule"/>
-            <p>{{ q.stat?'仅统计已完成训练，不限制迭代':q.used==null?'未采集 GPU 用量':q.limit===-1?'不限额度':'可用 '+number(q.limit-q.used-q.held)+' '+q.unit }}<span v-if="q.held"> · 待确认 {{ q.held }}</span></p>
+            <p>{{ q.stat?'仅统计已完成训练，不限制迭代':q.used==null?'未采集 GPU 用量':q.limit===-1?'不限额度':q.used+q.held>q.limit?'用量超出额度 '+number(q.used+q.held-q.limit)+' '+q.unit+'，请核对明细':'可用 '+number(q.limit-q.used-q.held)+' '+q.unit }}<span v-if="q.held"> · 待确认 {{ q.held }}</span></p>
           </section>
         </div>
         <section class="panel">
@@ -92,17 +93,18 @@
           </el-tabs>
         </section>
       </template>
-      <template v-else-if="!project"><el-empty description="该客户暂无可访问项目，请先在对应组织创建项目。"/></template>
+      <template v-else-if="!project"><el-empty :description="route.query.project?'该项目不可访问，请重新选择项目':customer.projects.length?'请选择本次使用的项目':'暂无可访问的项目，请返回首页或联系管理员'"><router-link to="/index">返回首页</router-link></el-empty></template>
       <template v-else>
         <div v-if="!valid" class="notice">云套餐{{ state.Until?'已到期':'未激活' }}，新增设备或下发应用前请先
           <router-link :to="link(steps[0])">激活授权</router-link>。已有授权继续有效。</div>
-        <div v-if="state.Fleet" class="bar">
+        <div v-if="platform && state.Fleet && !state.HardwareOnly" class="bar">
           <el-radio-group v-model="simulated">
             <el-radio-button :value="false">现场设备</el-radio-button>
             <el-radio-button :value="true">模拟环境</el-radio-button>
           </el-radio-group>
         </div>
-        <Fleet v-if="state.Fleet&&!simulated" :key="project.id" :mode="mode" :pid="project.id" :state="state" :can="can" :projects="customer.projects" @refresh="refresh"/>
+        <Fleet v-if="state.Fleet&&!simulated" :key="project.id" :customer="customer.id" :valid="valid" :mode="mode" :pid="project.id" :state="state" :can="can" :projects="customer.projects" @refresh="refresh"/>
+        <el-empty v-else-if="!platform" description="盒子服务暂不可用，请联系管理员"/>
         <template v-else>
         <section v-if="mode==='devices'" class="panel">
           <div class="bar">
@@ -219,7 +221,7 @@
         <el-form-item v-if="'Code' in form" :label="action==='activate'?'套餐授权码':'设备注册码'">
           <el-input v-model.trim="form.Code" autocomplete="off" :placeholder="action==='activate'?'输入平台管理员提供的授权码':'输入盒子本地页面生成的注册码'"/>
         </el-form-item>
-        <p v-if="action==='activate'">激活后额度累加、有效期统一顺延，同一码只能使用一次。</p>
+        <p v-if="action==='activate'">{{customer.name}} · 请使用服务商提供的套餐授权码。额度累加，有效期统一顺延，同一码只能使用一次。</p>
         <div v-if="action==='activate' && estimate" class="notice">
           <b>续期 {{estimate.Months}} 个月 · 至 {{date(estimate.Until)}}</b>
           <span>本次增加 · {{describe(estimate.Added)}}</span>
@@ -295,6 +297,7 @@ import {useRoute,useRouter} from 'vue-router'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import request from '../../api/request'
 import {useUserStore} from '../../store/user'
+import {preferredProject,rememberProject} from './projects/history'
 import Fleet from './edge/Fleet.vue'
 import BatchDelivery from './edge/BatchDelivery.vue'
 import History from './edge/History.vue'
@@ -310,9 +313,9 @@ const customer=computed(()=>{
   if(route.query.project)return customers.value.find(c=>c.projects.some(p=>String(p.id)===route.query.project))
   return customers.value[0]
 })
-const project=computed(()=>route.query.project?customer.value?.projects.find(p=>String(p.id)===route.query.project):customer.value?.projects[0])
+const project=computed(()=>route.query.project?customer.value?.projects.find(p=>String(p.id)===route.query.project):preferredProject(store,customer.value?.projects||[]))
 const valid=computed(()=>state.value?.Until>state.value?.Now)
-const simulated=ref(false)
+const simulated=ref(false),activated=ref(false)
 const boxes=computed(()=>(state.value?.Boxes||[]).filter(b=>!b.Real))
 const box=computed(()=>boxes.value.find(b=>b.ID===device.value))
 const apps=computed(()=>Object.values(box.value?.Apps||{}))
@@ -338,7 +341,7 @@ function link(it){
   return {name:it.name,query:{customer:customer.value?.id,project:project.value?.id}}
 }
 function selectCustomer(id){router.replace({query:{customer:id}})}
-function selectProject(id){router.replace({query:{customer:customer.value.id,project:id}})}
+function selectProject(id){rememberProject(store,id,0);router.replace({query:{customer:customer.value.id,project:id}})}
 function goBox(row,index){const to=link(steps[index]);to.query.device=row.ID;router.push(to)}
 let generation=0
 function path(cloud=false){
@@ -346,12 +349,13 @@ function path(cloud=false){
 }
 async function refresh(){
   const serial=++generation
-  if(!customer.value){busy.value=false;state.value=null;return}
+  if(!customer.value){failure.value='当前客户或项目不可访问，请重新选择客户';busy.value=false;state.value=null;return}
   busy.value=true
   try{
     const r=await request.get(path())
     if(serial!==generation)return
     state.value=r.data
+    if(project.value && route.query.project)rememberProject(store,project.value.id,0)
     if(!box.value)device.value=boxes.value.find(b=>b.ID===route.query.device)?.ID||boxes.value[0]?.ID
   }catch{if(serial===generation){state.value=null;failure.value='加载失败，请刷新重试'}}
   finally{if(serial===generation)busy.value=false}
@@ -363,10 +367,14 @@ onMounted(async()=>{
     customers.value=data.customers
     platform.value=data.platform
     await refresh()
+    if(state.value && mode.value==='account' && route.query.activate==='1'){
+      if(can('activate'))open('activate')
+      else ElMessage.warning('请联系客户管理员激活套餐')
+    }
   }catch{failure.value='无法读取客户账户';busy.value=false}
 })
 watch(()=>route.fullPath,()=>{
-  state.value=null;result.value=null;form.value=null;device.value='';retry.value=null
+  activated.value=false;simulated.value=false;state.value=null;result.value=null;form.value=null;device.value='';retry.value=null
   if(customers.value.length)refresh()
 })
 watch(()=>[form.value?.Code,form.value?.App?.Streams,chosen.value,form.value?.Offline],()=>{estimate.value=null})
@@ -447,6 +455,7 @@ async function downloadOrder(t){
 }
 function submit(){
   const f=form.value
+  if(f.Action==='activate'&&/^PAIR-/i.test(f.Code))return ElMessage.warning('这是盒子注册码，请到“我的盒子”激活设备')
   if(f.Action==='deploy'&&!f.App)return ElMessage.warning('请先选择应用')
   if(['Name','Code','File','Group'].some(k=>k in f&&!f[k]))return ElMessage.warning('请填写完整信息或选择文件')
   if(f.Action==='task'&&!Object.keys(f.Settings).length)return ElMessage.warning('请至少选择一个应用')
@@ -467,6 +476,7 @@ async function send(job){
     if(op==='batchEstimate'){estimate.value=data;return}
     if(op==='estimate'||op==='quote'){estimate.value=data.Delta||data;return}
     form.value=null
+    if(op==='activate')activated.value=true
     if(op==='batch')ElMessage.success(data.Rows?'已下发 '+data.Count+' 台，跳过 '+(data.Rows.length-data.Count)+' 台，详情见项目操作记录':'请求已处理，请核对操作记录')
     else if(data.Code)result.value={Code:data.Code,kind:op,title:op==='issue'?'套餐授权码':'设备注册码',tip:op==='issue'?'请妥善保存，仅完整展示一次':'仅供本测试客户使用，有效期 24 小时'}
     else if(data.File)result.value={File:data.File,kind:op==='receive'?'receipt':'order',title:op==='receive'?'回执文件':'离线包',tip:op==='receive'?'请下载回执并交回云端确认':'请下载后在下方待确认订单中模拟盒子导入'}
