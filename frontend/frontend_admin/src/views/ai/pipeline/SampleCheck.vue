@@ -1,6 +1,8 @@
 <template>
   <div class="sample-check">
     <el-button plain size="small" :loading="testing" @click="input.click()">用图片看检测效果</el-button>
+    <el-button v-if="testing" size="small" @click="clear">停止等待</el-button>
+    <p v-if="testing" role="status">正在检测图片，首次加载模型可能需要约一分钟。</p>
     <input ref="input" type="file" accept="image/png,image/jpeg" hidden @change="choose"/>
     <p>单张图片仅检查目标检测，当前阈值 {{confidence}}%。现场区域、连续帧与告警规则请在盒端验证。</p>
     <p v-if="failure" role="alert" class="failure">{{failure}}</p>
@@ -16,12 +18,14 @@
 </template>
 <script setup>
 import { ref, onBeforeUnmount, watch } from 'vue'
-import request from '../../../api/request'
-import { detectionSample } from './authoring.js'
+import {pipelineApi} from '../../../api/pipeline'
+import { detectionSample, previewFailure } from './authoring.js'
 const props=defineProps({project:Number, model:Number, confidence:{type:Number,default:50}})
 const input=ref(),original=ref(''),result=ref(),testing=ref(false),failure=ref('')
-let serial=0
+let serial=0, pending
 function clear(){
+  pending?.abort()
+  pending=null
   serial++
   if(original.value) URL.revokeObjectURL(original.value)
   original.value='';result.value=null;failure.value='';testing.value=false
@@ -42,14 +46,15 @@ async function choose(e){
   body.append('node','model')
   body.append('dag',JSON.stringify(detectionSample(props.project,props.model,props.confidence)))
   testing.value=true
+  pending=new AbortController()
   try{
-    const {data}=await request.post('/ai/pipeline/preview',body,{timeout:60000})
+    const {data}=await pipelineApi.testFrame(null,body,pending.signal)
     if(serial!==seq) return
     result.value=data
     original.value=URL.createObjectURL(file)
   }catch(err){
-    if(serial===seq) failure.value=err.response?.data?.message || '暂时无法预览，请确认模型可用后重试。'
-  }finally{if(serial===seq)testing.value=false}
+    if(serial===seq) failure.value=previewFailure(err)
+  }finally{if(serial===seq){testing.value=false;pending=null}}
 }
 </script>
 <style scoped>

@@ -11,6 +11,7 @@
     <el-button v-if="!busy" size="small" type="primary" plain @click="input.click()">选择连续图片</el-button>
     <el-button v-else size="small" @click="clear">停止验证（{{frames.length}} / {{total}}）</el-button>
     <input ref="input" type="file" accept="image/png,image/jpeg" multiple hidden @change="choose"/>
+    <p v-if="busy" role="status">正在验证第 {{frames.length+1}} 帧。首次加载模型可能需要约一分钟。</p>
     <p v-if="failure" role="alert" class="failure">{{failure}}</p>
     <template v-if="frames.length">
       <div class="sample">
@@ -42,7 +43,7 @@
         </div>
       </div>
       <p v-if="timeline.length">已检测 {{timeline.length}} 帧，{{timeline.filter(r=>r.triggered).length}} 帧触发告警。点击表格切换画面。修改规则或取样帧率可重新计算，改变置信度后需重新上传。</p>
-      <el-table v-if="timeline.length" :data="timeline" size="small" max-height="330" @row-click="showFrame">
+      <el-table v-if="timeline.length" :data="timeline" size="small" highlight-current-row max-height="330" @row-click="showFrame">
         <el-table-column type="expand"><template #default="{row}">
           <ol><li v-for="s in row.steps" :key="s.id">{{titles[s.type]||s.type}} · {{s.id}}　输入 {{s.received}}，通过 {{s.passed}}　{{s.reason}}</li></ol>
         </template></el-table-column>
@@ -60,8 +61,8 @@
 </template>
 <script setup>
 import {computed,ref,shallowRef,onBeforeUnmount,watch} from 'vue'
-import request from '../../../api/request'
-import {detectionSample} from './authoring.js'
+import {pipelineApi} from '../../../api/pipeline'
+import {detectionSample,previewFailure} from './authoring.js'
 import {normalizedDetections,checkGraphSequence,detectors,validPolygon} from './alertRules.js'
 const props=defineProps({project:Number,fields:Object,graph:Object,dependencies:Array,titles:Object})
 const input=ref(),frames=shallowRef([]),total=ref(0),fps=ref(5),failure=ref(''),busy=ref(false)
@@ -74,7 +75,11 @@ const timeline=computed(()=>polygonOK.value?checkGraphSequence(frames.value,prop
   props.graph,custom.value?points.value:null):[])
 const colors=['#00ed93','#37c9ff','#ee84ff','#ff784e']
 function colorOf(key){return colors[plan.value.findIndex(m=>m.nodes.includes(key))%colors.length]}
-function showFrame(row){selected.value=Math.max(0,timeline.value.indexOf(row))}
+function showFrame(row){
+  // Element Plus may wrap the row in a proxy. Sample times uniquely identify frames.
+  const index=timeline.value.findIndex(item=>item.time===row.time)
+  if(index!==-1)selected.value=index
+}
 function place(e){
   if(!custom.value||points.value.length>=32)return
   const svg=e.currentTarget, cursor=svg.createSVGPoint()
@@ -122,7 +127,7 @@ async function choose(event){
         dag.nodes[1].config.nms=detector.nms
         const body=new FormData()
         body.append('file',file);body.append('node','model');body.append('dag',JSON.stringify(dag))
-        const {data}=await request.post('/ai/pipeline/preview',body,{timeout:60000,signal:controller.signal})
+        const {data}=await pipelineApi.testFrame(null,body,controller.signal)
         if(controller!==pending)return
         width=data.width;height=data.height
         const boxes=normalizedDetections(data).map(b=>({...b,label:dep.labels[b.id]||b.label}))
@@ -132,7 +137,7 @@ async function choose(event){
     }
   }catch(e){
     if(pending===controller){
-      failure.value='第 '+(frames.value.length+1)+' 帧 '+(current?.nodes||[]).join('、')+' 验证失败，请核对模型权限和图片后重试。'
+      failure.value='第 '+(frames.value.length+1)+' 帧 '+(current?.nodes||[]).join('、')+' 验证失败。'+previewFailure(e)
       releaseImages()
     }
   }finally{if(pending===controller)busy.value=false}

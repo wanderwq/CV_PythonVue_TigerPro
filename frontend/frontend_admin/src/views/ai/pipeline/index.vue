@@ -359,14 +359,17 @@
               <el-button @click="livePreview">查看运行中节点</el-button>
               <img v-if="liveUrl" :src="liveUrl" alt="节点预览" />
             </div>
-            <div class="debug" v-if="editConfig.preview !== false" v-loading="testing">
+            <div class="debug" v-if="editConfig.preview !== false">
               <b>节点预览</b>
               <p>上传图片执行当前图，预览所选节点。单帧不发送告警。</p>
               <label v-if="needsReference"
                 >参考图<input type="file" accept="image/*" @change="reference = $event.target.files[0]"
               /></label>
               <input type="file" accept="image/*" aria-label="上传图片调试" @change="previewFile" />
-              <el-button v-if="sample" link type="primary" @click="previewNode">重跑当前图片</el-button>
+              <el-button v-if="testing" link type="primary" @click="stopNodePreview">停止等待</el-button>
+              <el-button v-else-if="sample" link type="primary" @click="previewNode">重跑当前图片</el-button>
+              <p v-if="testing" role="status">正在检测，首次加载模型可能需要约一分钟。</p>
+              <p v-if="previewError" role="alert">{{previewError}}</p>
               <template v-if="preview">
                 <img
                   :src="'data:' + (preview.mime || 'image/jpeg') + ';base64,' + preview.image"
@@ -613,7 +616,7 @@ import TemplateTest from './TemplateTest.vue'
 import PipelineNode from './PipelineNode.vue'
 import PipelineEdge from './PipelineEdge.vue'
 import { defaultHandlesForMeta, applyAutoRouteHandles } from './handleGeometry'
-import { advancedReason, canKeepCanvas, draftKey, readDraft, writeDraft } from './authoring.js'
+import { previewFailure, advancedReason, canKeepCanvas, draftKey, readDraft, writeDraft } from './authoring.js'
 import { applyNodeConfig } from './pipelineGraphState'
 
 let graphSource = {}
@@ -732,6 +735,15 @@ function previewFile(e) {
   loadSample(e)
   if (sample.value) previewNode()
 }
+const previewError = ref('')
+let nodeRequest
+function stopNodePreview() {
+  nodeRequest?.abort()
+  nodeRequest = null
+  testing.value = false
+  previewError.value = ''
+}
+onBeforeUnmount(stopNodePreview)
 async function previewNode() {
   const dag = graphToDag(),
     key = selectedId.value
@@ -741,13 +753,22 @@ async function previewNode() {
   if (reference.value && needsReference.value) body.append('reference', reference.value)
   body.append('node', key)
   body.append('dag', JSON.stringify(dag))
+  stopNodePreview()
+  preview.value = null
+  const controller = new AbortController()
+  nodeRequest = controller
   testing.value = true
   try {
-    const res = await request.post('/ai/pipeline/preview', body, { timeout: 0 })
-    if (file === sample.value && key === selectedId.value && JSON.stringify(dag) === JSON.stringify(graphToDag()))
+    const res = await pipelineApi.testFrame(null, body, controller.signal)
+    if (controller===nodeRequest && file === sample.value && key === selectedId.value && JSON.stringify(dag) === JSON.stringify(graphToDag()))
       preview.value = res.data
+  } catch (error) {
+    if (controller===nodeRequest) previewError.value = previewFailure(error)
   } finally {
-    testing.value = false
+    if (controller===nodeRequest) {
+      testing.value = false
+      nodeRequest = null
+    }
   }
 }
 const { screenToFlowCoordinate, updateNodeInternals, zoomIn, zoomOut, fitView, setViewport } = useVueFlow({
@@ -1046,6 +1067,7 @@ const selectedMetaLabel = computed(() => metaOf(selectedNodeType.value).label ||
 const dagJson = computed(() => JSON.stringify(graphToDag(), null, 2))
 watch(dagJson,keepCanvas,{flush:'post'})
 watch([selectedId, dagJson], () => {
+  stopNodePreview()
   preview.value = null
 })
 

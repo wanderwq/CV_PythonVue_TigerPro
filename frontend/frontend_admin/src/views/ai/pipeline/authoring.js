@@ -91,3 +91,10 @@ export function canKeepCanvas(dag){
   const json=JSON.stringify(dag)
   return json.length<500000&&!/(?:[a-z][a-z0-9+.-]*:\/\/|data:image|"(?:[^"]*(?:secret|password|credential|token|apikey|webhook|address|url|uri|mqtt|base64|path)[^"]*)"\s*:)/i.test(json)
 }
+
+export function previewFailure(error){
+  if(['ECONNABORTED','ETIMEDOUT'].includes(error?.code)||[502,504].includes(error?.response?.status)){
+    return '预览等待超时，请稍后重试。连续超时请联系管理员检查推理服务。'
+  }
+  return error?.response?.data?.message||'暂时无法预览，请检查模型权限和图片后重试。'
+}

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { advancedReason, deliveredAppQuery, draftKey, presetFields, requestedItem, quotaHint, detectionSample } from './authoring.js'
+import { advancedReason, deliveredAppQuery, draftKey, presetFields, requestedItem, quotaHint, detectionSample, previewFailure } from './authoring.js'
 
 test('explicit IDs cannot fall back to the first project, build, or release',()=>{
   const list=[{id:4},{id:9}]
@@ -51,4 +51,10 @@ test('cloud sample check binds exact project, model and threshold, no persisted 
   assert.equal(dag.projectId,21)
   assert.deepEqual(dag.nodes[1].config,{releaseId:45,conf:.38,sampleFps:5})
   assert.deepEqual(dag.nodes.map(n=>n.type),['source.rtsp','detect.yolo','sink.overlay'])
+})
+
+test('image preview distinguishes client and upstream timeouts from permission failures',()=>{
+  for(const error of [{code:'ECONNABORTED'},{code:'ETIMEDOUT'},{response:{status:504}}])
+    assert.match(previewFailure(error),/等待超时/)
+  assert.equal(previewFailure({response:{status:403,data:{message:'模型授权失效'}}}),'模型授权失效')
 })
