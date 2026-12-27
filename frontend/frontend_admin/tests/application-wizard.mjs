@@ -165,6 +165,13 @@ try{
   assert.equal(new URL(page.url()).searchParams.get('node'),'n2')
   await page.setViewportSize({width:390,height:780})
   await page.locator('.compact-advice').waitFor()
+  await page.waitForFunction(()=>{
+    const inspector=document.querySelector('.inspector').getBoundingClientRect()
+    const nodes=[...document.querySelectorAll('.vue-flow__node')].map(n=>n.getBoundingClientRect())
+    return nodes.length===5&&nodes.every(n=>n.x>=0&&n.right<=390&&n.bottom<=inspector.top)
+  },null,{timeout:3000})
+  const closeAction=await page.getByTitle('关闭应用配置',{exact:true}).boundingBox()
+  assert.ok(closeAction.x+closeAction.width<=390)
   await page.setViewportSize({width:1366,height:768})
   await page.getByText('保存并返回向导',{exact:true}).click()
   await page.getByText('预检通过',{exact:true}).waitFor()

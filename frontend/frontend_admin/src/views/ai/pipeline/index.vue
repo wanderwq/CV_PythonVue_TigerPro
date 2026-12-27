@@ -496,7 +496,7 @@
       <div class="spacer"></div>
       <button v-if="projectId && history.length && !imageSource && (!targetChip || targetChip === 'NVIDIA GPU')" @click="goDeploy">项目部署</button>
       <button v-if="projectId && editId && history.length && targetChip==='BM1684X'" :disabled="busy"
-        @click="backToWizard">{{dirty?'保存并返回向导':'返回向导'}}</button>
+        class="to-wizard" @click="backToWizard">{{dirty?'保存并返回向导':'返回向导'}}</button>
       <button v-if="projectId && editId && history.length" :disabled="dirty||busy"
         @click="toPublication">发布预检</button>
       <button @click="onValidate">校验</button>
@@ -952,15 +952,25 @@ function toggleSize() {
   immersive.value = !immersive.value
   fitGraph()
 }
+let lastViewport = window.innerWidth
+function refitNarrowGraph() {
+  if (window.innerWidth === lastViewport) return
+  if (Math.min(lastViewport,window.innerWidth)<=850) fitGraph()
+  lastViewport = window.innerWidth
+}
 function fitGraph() {
   nextTick(() =>
     requestAnimationFrame(() => {
       const root = canvasRef.value
       if (!root || !nodes.value.length || !root.clientWidth) return
-      const left =
-        (root.querySelector('.library') || studio.value.querySelector('.library'))?.offsetWidth || 0
-      const right = studio.value.querySelector('.inspector')?.offsetWidth || 0
-      if (root.clientWidth - left - right < 360) return fitView({ padding: 0.18, maxZoom: 1 })
+      const libraryPanel = studio.value.querySelector('.library')
+      const inspector = studio.value.querySelector('.inspector')
+      const stacked = window.innerWidth <= 600
+      const left = stacked ? 0 : libraryPanel?.offsetWidth || 0
+      const right = stacked ? 0 : inspector?.offsetWidth || 0
+      const railHeight = Math.max(libraryPanel?.offsetHeight||0, inspector?.offsetHeight||0)
+      const height = root.clientHeight - (stacked && railHeight ? railHeight + 12 : 0)
+      if (!stacked && root.clientWidth-left-right<360) return fitView({ padding: 0.18, maxZoom: 1 })
       const xs = nodes.value.map((n) => n.position.x),
         ys = nodes.value.map((n) => n.position.y)
       const minX = Math.min(...xs),
@@ -969,11 +979,11 @@ function fitGraph() {
         h = Math.max(...ys) + 108 - minY
       const zoom = Math.max(
         0.12,
-        Math.min(1, (root.clientWidth - left - right - 86) / w, (root.clientHeight - 48) / h),
+        Math.min(1, (root.clientWidth - left - right - (stacked ? 24 : 86)) / w, (height - 48) / h),
       )
       setViewport({
         x: (root.clientWidth + left - right - w * zoom) / 2 - minX * zoom,
-        y: (root.clientHeight - h * zoom) / 2 - minY * zoom,
+        y: (height - h * zoom) / 2 - minY * zoom,
         zoom,
       })
     }),
@@ -1751,12 +1761,14 @@ onMounted(async () => {
   await loadList()
   pollTimer = setInterval(refreshLive, 2000)
   window.addEventListener('keydown', onCtxKeydown)
+  window.addEventListener('resize', refitNarrowGraph)
 })
 
 onBeforeUnmount(() => {
   if (sampleUrl.value) URL.revokeObjectURL(sampleUrl.value)
   if (pollTimer) clearInterval(pollTimer)
   window.removeEventListener('keydown', onCtxKeydown)
+  window.removeEventListener('resize', refitNarrowGraph)
   window.removeEventListener('beforeunload',warnBeforeClose)
 })
 </script>
@@ -2085,11 +2097,20 @@ summary {
   .eva-studio .tools button {
     min-width: 30px;
   }
-  .studio-footer .el-button {
-    position: sticky;
-    right: 0;
-    background: #fff;
+  .eva-topbar {
+    display:grid;
+    grid-template-columns:auto minmax(0,1fr) 32px 32px;
+    gap:4px;
+    padding-block:6px;
+    height:auto;
   }
+  .eva-topbar>span:first-of-type,.eva-topbar .spacer{display:none}
+  .eva-topbar .application-name{width:100%;max-width:none;min-width:0}
+  .eva-topbar .revision{grid-row:2;justify-self:start}
+  .eva-topbar .revision:nth-of-type(3){grid-column:2/-1}
+  .studio-footer .to-wizard{order:-2}
+  .studio-footer .el-button:last-child{order:-1;margin:0}
+  .studio-footer>*{flex-shrink:0}
 }
 .rail-card {
   border: 1px solid var(--eva-line);
