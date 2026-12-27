@@ -1,4 +1,9 @@
 """Human-in-the-loop YOLO labels. Proposals never enter the training tree."""
+import json
+import os
+import re
+import subprocess
+import sys
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from tempfile import NamedTemporaryFile
@@ -7,7 +12,7 @@ from flask import current_app
 from werkzeug.exceptions import Conflict, Forbidden
 
 from extensions import db
-from models.project import BuildRun
+from models.project import BuildRun, Release
 from models.training import TrainingDataset
 from security import current_user
 from services import asset_access, dataset_annotation as annotation, label_quality, releases as rel
@@ -36,14 +41,24 @@ def get(p, did):
     return ds
 
 
+def local_model(run):
+    if (run.plan.get("onnx") or run.evidence.get("decoder") != "yolo11-xywh"
+            or not run.evidence.get("release") or not run.plan.get("data", {}).get("classes")):
+        return False
+    asset = db.session.get(Release, run.evidence["release"])
+    return bool(asset and asset.project == run.project and asset.kind == "model"
+                and asset.info.get("build") == run.id and asset.info.get("filename") == "model.onnx"
+                and asset.info.get("classes") == run.plan["data"]["classes"]
+                and asset.digest == run.evidence.get("onnx"))
+
+
 def project_assets(p):
     datasets = [dict(id=d.id, name=d.name, classes=d.class_list(), status=d.status)
                 for d in TrainingDataset.query.filter_by(work_org=p.org).order_by(TrainingDataset.id.desc())
                 if owned_project(d, p)]
     models = [dict(id=r.id, release=r.evidence["release"], labels=r.plan["data"]["classes"])
               for r in BuildRun.query.filter_by(project=p.id, org=p.org, state="ready")
-              if r.evidence.get("decoder") == "yolo11-xywh" and r.evidence.get("release")
-              and r.plan.get("data", {}).get("classes")]
+              if local_model(r)]
     return dict(datasets=datasets, models=models)
 
 
@@ -77,13 +92,37 @@ def revision(image, label, classes):
     return rel.fingerprint([classes, rel.sha(image), rel.sha(label) if label.is_file() else None])
 
 
+def capture_groups(image):
+    """Conservative suggestions only. Never write a split or treat visual similarity as provenance."""
+    prefix, sep, frame = image.stem.partition("__")
+    if sep and prefix and frame:
+        yield "来源前缀", prefix
+    elif match := re.fullmatch(r"(.+?)[_.-](?:frame|帧)[_-]?\d+", image.stem, re.I):
+        yield "视频帧序列", match.group(1)
+    if image.stat().st_size > 12 * 1024 * 1024:
+        return
+    from PIL import Image
+    try:
+        with Image.open(image) as im:
+            if im.width * im.height > 40_000_000:
+                return
+            im.draft("L", (32, 32))
+            thumb = im.convert("L").resize((9, 8))
+            pixels = thumb.tobytes()
+            signature = sum((pixels[i] > pixels[i+1]) << i for i in range(71) if i % 9 != 8)
+            light = sum(pixels) // (len(pixels)*16)
+            yield "近似画面", f"{light}-{signature:x}"
+    except (OSError, SyntaxError, Image.DecompressionBombError):
+        return
+
+
 def scan(p, ds):
     raw = root(ds)/"raw"
     samples = annotation.list_annotation_samples(raw)
     checks = {r.subject: r.data for r in market.scoped(p.org, p.id, TASK).filter(
         market.ControlRecord.subject.startswith(f"{ds.id}-"))}
     classes = ds.class_list()
-    counters, groups = Counter(), defaultdict(list)
+    counters, groups, origins = Counter(), defaultdict(list), defaultdict(list)
     for sample in samples:
         stem = sample["stem"]
         image, label = paths(raw, stem)
@@ -92,6 +131,8 @@ def scan(p, ds):
         status = task.get("status", "open")
         digest = rel.sha(image)
         groups[digest].append(sample)
+        for group in capture_groups(image):
+            origins[group].append(sample)
         if task and task["revision"] != rel.fingerprint(
                 [classes, digest, rel.sha(label) if label.is_file() else None]):
             status = "stale"
@@ -113,7 +154,19 @@ def scan(p, ds):
                 item["risks"].append(issue)
     counts = [dict(name=c, total=counters[c], rare=counters[c]*10 < max(counters.values(), default=0))
               for c in classes]
-    return dict(samples=samples, classes=counts)
+    suggestions = []
+    for (basis, key), group in origins.items():
+        if len(group) < 2:
+            continue
+        splits = sorted({s["split"] for s in group})
+        reference = len(suggestions)+1
+        suggestions.append(dict(id=reference, basis=basis, count=len(group), splits=splits,
+                                source=key if basis != "近似画面" else None))
+        for item in group:
+            item.setdefault("groups", []).append(reference)
+            if len(splits) > 1:
+                item["risks"].append(f"{basis}跨集合 · 建议组 {reference}，需核对同源泄漏")
+    return dict(samples=samples, classes=counts, groups=suggestions)
 
 
 def task_key(ds, stem):
@@ -130,32 +183,50 @@ def view(p, ds, stem):
         current = row.data if row and row.data["revision"] == stamp else dict(
             generation=row.data["generation"] if row else 0, status="open")
         return dict(preview=preview, revision=stamp, task=current, classes=classes,
+                    locked=bool(row and row.data["status"] != "released"),
                     owner=current_user().is_admin or ds.owner_ref == asset_access.actor(),
                     actor=current_user().id)
 
 
+def run_prediction(spec):
+    import fcntl
+    # A nonblocking lock on the shared upload directory serializes CPU workers per installation.
+    handle = os.open(current_app.config["UPLOAD_FOLDER"], os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        completed = subprocess.run(
+            [sys.executable, "-I", "-B", str(Path(__file__).with_name("v5_predict.py").resolve())],
+            env=dict(PATH=os.defpath, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
+                     MKL_NUM_THREADS="1", CUDA_VISIBLE_DEVICES=""),
+            input=json.dumps(spec), text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=20, check=True)
+        return json.loads(completed.stdout)
+    except BlockingIOError:
+        raise Conflict("已有辅助标注正在推理，请稍后重试") from None
+    except subprocess.TimeoutExpired:
+        raise ValueError("辅助标注超时，未写入建议，请缩小图片或稍后再试") from None
+    except (subprocess.CalledProcessError, json.JSONDecodeError):
+        raise ValueError("辅助标注未成功，请检查图片与已验证的自训模型") from None
+    finally:
+        os.close(handle)
+
+
 def predict(p, ds, image, build_id, threshold):
     """Only permission-checked, immutable P4 run artifacts with the verified decoder."""
-    from services import builds, pipeline_preview, se5_detection
     numeric(threshold, .01, 1)
     numeric(build_id, 1, 2**31, True)
     run = BuildRun.query.filter_by(id=build_id, project=p.id, org=p.org, state="ready").first()
-    if not run or run.evidence.get("decoder") != "yolo11-xywh":
-        raise ValueError("请选择已验证的 YOLO11 检测构建")
+    if not run or not local_model(run):
+        raise ValueError("仅支持本项目已验证的自训 YOLO11 检测构建")
     asset = rel.require(p.id, run.evidence["release"], "use", "model")
-    if run.plan.get("onnx"):
-        builds.onnx_source(p.id, asset.id)
-    check(asset.info.get("filename") == "model.onnx" and run.evidence["onnx"] == asset.digest,
-          "模型版本与验证记录不一致")
     path = rel.verify(asset)
     labels = tuple(run.plan["data"]["classes"])
     classes = ds.class_list()
     check(bool(set(labels) & set(classes)), "标签名称不匹配，请先核对类别映射")
-    check(image.stat().st_size <= pipeline_preview.MAX_BYTES, "建议框仅支持 12 MB 以内的图片")
-    frame = pipeline_preview._decode(image.read_bytes())
-    h, w = frame.shape[:2]
-    session = pipeline_preview._image_session(str(path), asset.digest, labels)
-    items = se5_detection._predict(session, frame, threshold, .7, input_name=session.get_inputs()[0].name)
+    check(image.stat().st_size <= 12*1024*1024, "建议框仅支持 12 MB 以内的图片")
+    result = run_prediction(dict(image=str(image.resolve()), model=str(path.resolve()), classes=len(labels),
+                                 imageHash=rel.sha(image), modelHash=asset.digest, threshold=threshold))
+    h, w, items = result["height"], result["width"], result["items"]
     boxes = []
     for item in items:
         label = labels[item["classId"]]
@@ -197,8 +268,30 @@ def update(p, ds, body):
     raw, classes = root(ds)/"raw", ds.class_list()
     image, label = paths(raw, stem)
     key = task_key(ds, stem)
-    # Inference should not hold the write lock or implicitly accept suggestions.
-    proposal = predict(p, ds, image, body.get("model"), body.get("threshold")) if action == "predict" else {}
+    proposal = {}
+    if action == "predict":
+        # Validate the claim and exact version before allocating any inference resources.
+        with lock(raw):
+            row = market.row_for(p, TASK, key)
+            if not row or row.data.get("author") != actor or row.data["status"] not in ("claimed", "proposed"):
+                raise Forbidden("请先本人领取样本")
+            if (type(body.get("generation")) is not int or row.data["generation"] != body["generation"]
+                    or body.get("revision") != row.data["revision"] or
+                    row.data["revision"] != revision(image, label, classes)):
+                raise Conflict("样本或建议已更新，请重新载入")
+            check(len(annotation.read_yolo_labels(label, classes)) <= 500, "超过 500 个框，请回原工作台")
+        proposal = predict(p, ds, image, body.get("model"), body.get("threshold"))
+        db.session.rollback()
+        from routes.projects import project_for
+        from security import has_perm
+        project_for(p.id)
+        if not has_perm(current_user(), "ai:training:edit") or not owned_project(ds, p):
+            raise Forbidden("项目或标注权限已变更")
+        run = BuildRun.query.filter_by(id=body["model"], project=p.id, org=p.org, state="ready").first()
+        if not run or not local_model(run) or run.evidence["onnx"] != proposal["source"]["digest"]:
+            raise Conflict("推理期间模型状态已变化，请重新选择")
+        classes = ds.class_list()
+        image, label = paths(raw, stem)
     with lock(raw):
         stamp = revision(image, label, classes)
         if stamp != body.get("revision"):
@@ -206,9 +299,17 @@ def update(p, ds, body):
         row = market.row_for(p, TASK, key)
         prior = row.data if row and row.data["revision"] == stamp else {}
         task = dict(prior, revision=stamp, stem=stem)
-        if action == "claim":
-            if prior.get("status") in ("claimed", "proposed") and actor != prior["author"] and not current_user().is_admin:
-                raise Conflict("此样本已被领取，请选择其他样本")
+        large = len(annotation.read_yolo_labels(label, classes)) > 500
+        if large and action != "release":
+            raise ValueError("超过 500 个框，请在原标注工作台处理")
+        if action == "release":
+            asset_access.require_owner(ds)
+            check(large and row and row.data.get("status") != "released", "仅支持解除超大标注的历史任务")
+            task = dict(revision=stamp, stem=stem, status="released", author=actor)
+        elif action == "claim":
+            check(classes and len(classes) == len(set(classes)), "请先配置唯一的类别表")
+            if prior.get("status") in ("claimed", "proposed"):
+                raise Conflict("此样本已被领取，请先完成或退回当前任务")
             task = dict(revision=stamp, stem=stem, status="claimed", author=actor)
         elif action in ("predict", "propose"):
             if actor != prior.get("author") or prior.get("status") not in ("claimed", "proposed"):
@@ -234,6 +335,8 @@ def update(p, ds, body):
             asset_access.require_owner(ds)
             if prior.get("status") != "proposed":
                 raise Conflict("请先提交建议，复核后再写入数据集")
+            if actor == prior["author"]:
+                raise Forbidden("请由另一位数据集负责人或平台管理员独立复核，不能自审")
             if action == "negative" and body.get("confirmed") is not True:
                 raise ValueError("必须明确确认无目标")
             if action == "accept" and not prior["boxes"]:
@@ -282,7 +385,8 @@ def in_review(ds, stem):
     if not current_app.config.get("EDGE_V4_PREVIEW"):
         return False
     tasks = tasks_for(ds)
-    return tasks is not None and tasks.filter_by(subject=task_key(ds, stem)).first() is not None
+    row = tasks.filter_by(subject=task_key(ds, stem)).first() if tasks is not None else None
+    return bool(row and row.data.get("status") != "released")
 
 
 def verify_snapshot(ds, classes, files, seen):
@@ -293,6 +397,10 @@ def verify_snapshot(ds, classes, files, seen):
     result = []
     for row in tasks.order_by(market.ControlRecord.subject).with_for_update():
         task = row.data
+        if task["status"] == "released":
+            continue
+        if task["status"] in ("accepted", "negative") and task["author"] == task.get("reviewer"):
+            raise ValueError(f"样本 {task['stem']} 请由其他审核人交叉复核")
         stem = task["stem"]
         try:
             image, label = paths(root(ds)/"raw", stem)

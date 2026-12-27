@@ -48,10 +48,17 @@
        <el-select v-model="state" style="width:150px" clearable placeholder="全部状态" @change="filter"><el-option v-for="s in states" :key="s" :label="labels[s]" :value="s"/></el-select>
        <el-checkbox v-model="conflict" @change="filter">仅需复核</el-checkbox>
       </div>
-      <el-table :data="info.rows||[]" empty-text="当前没有匹配的告警。请确认盒端任务已启动且事件同步正常。">
+      <div class="mobile-cases">
+       <el-empty v-if="!info.rows?.length" description="暂无匹配告警，请确认盒端任务和事件同步状态。"/>
+       <article v-for="r in info.rows" :key="r.id" class="batch">
+        <div><strong>{{r.label||'现场事件'}}</strong> · {{r.conflict?'需复核':labels[r.state]}}<small>{{date(r.time)}} · {{r.device.slice(-6)}} · {{r.cameraName||labelId(r.camera)}}</small></div>
+        <el-button type="primary" link @click="open(r.id)">处置</el-button>
+       </article>
+      </div>
+      <el-table class="desktop-cases" :data="info.rows||[]" empty-text="当前没有匹配的告警。请确认盒端任务已启动且事件同步正常。">
        <el-table-column label="事件 / 时间" min-width="174"><template #default="{row:r}"><strong>{{r.label||'现场事件'}}</strong> <el-tag v-if="r.test" type="info">验收</el-tag><small>{{date(r.time)}}</small></template></el-table-column>
-       <el-table-column label="盒子 / 相机" min-width="148"><template #default="{row:r}">{{r.device.slice(-6)}}<small>{{r.camera}}</small></template></el-table-column>
-       <el-table-column label="任务 / 应用" min-width="160"><template #default="{row:r}">{{r.task||'现场补报'}}<small>{{r.app}} {{r.version}}</small></template></el-table-column>
+       <el-table-column label="盒子 / 相机" min-width="148"><template #default="{row:r}">{{r.device.slice(-6)}}<small>{{r.cameraName||labelId(r.camera)}}</small></template></el-table-column>
+       <el-table-column label="任务 / 应用" min-width="160"><template #default="{row:r}">{{r.taskName||labelId(r.task)||'现场补报'}}<small>{{r.app}} {{r.version}}</small></template></el-table-column>
        <el-table-column label="负责人" min-width="112"><template #default="{row:r}">{{r.owner||'未分配'}}</template></el-table-column>
        <el-table-column label="状态" min-width="102"><template #default="{row:r}"><el-tag :type="r.conflict?'warning':r.state==='closed'?'info':'primary'">{{r.conflict?'需复核':labels[r.state]}}</el-tag></template></el-table-column>
        <el-table-column label="操作" width="90" fixed="right"><template #default="{row:r}"><el-button link type="primary" @click="open(r.id)">查看处置</el-button></template></el-table-column>
@@ -69,21 +76,29 @@
       </template>
     </template>
     <template v-if="tab==='samples'">
-      <h2>独立待审区</h2><p>{{extra.count||0}} / 2,000 张　·　{{((extra.size||0)/1e6).toFixed(2)}} / 1,000 MB　·　暂存 7 天。审核并写入数据集后才计入客户存储。</p>
+      <div class="row"><h2>独立待审区</h2><el-checkbox v-model="pendingCleanup" @change="samplesFilter">仅待清理</el-checkbox></div><p>{{extra.count||0}} / 2,000 张　·　{{((extra.size||0)/1e6).toFixed(2)}} / 1,000 MB　·　暂存 7 天。审核并写入数据集后才计入客户存储。</p>
       <div v-for="p in extra.policies" :key="p.id" class="batch"><span>设备 {{p.device.slice(-6)}}　{{p.cameras?.join('、')}}　{{p.revoked||!p.enabled?'已关闭':'授权至 '+date(p.until)}}</span>
        <el-button v-if="info.supervisor&&p.enabled&&!p.revoked" type="danger" link @click="revoke(p)">撤销回流</el-button></div>
       <el-table :data="extra.rows||[]" empty-text="暂无候选样本。需由现场管理员指定相机、用途、时段和数量。">
        <el-table-column label="来源 / 设备" min-width="150"><template #default="{row:r}">{{labels[r.purpose]}} · {{r.device.slice(-6)}}<small>{{date(r.time)}}</small></template></el-table-column>
-       <el-table-column prop="camera" label="相机"/><el-table-column prop="label" label="标签"/>
+       <el-table-column label="相机"><template #default="{row:r}">{{r.cameraName||labelId(r.camera)}}</template></el-table-column><el-table-column prop="label" label="标签"/>
        <el-table-column label="状态"><template #default="{row:r}">{{labels[r.state]}}</template></el-table-column>
-       <el-table-column label="操作"><template #default="{row:r}"><el-button v-if="r.state==='waiting'" type="primary" link @click="preview(r)">预览审核</el-button></template></el-table-column>
+       <el-table-column label="许可与去向" min-width="155"><template #default="{row:r}">
+         <span v-if="r.revoked">已撤销 · {{r.cleanup==='pending'?'待清理':'已登记处理'}}</span>
+         <small v-if="r.dataset">数据集 #{{r.dataset}} · {{r.added||0}} 字节</small><small>{{r.cleanupNote||r.cleanupReason}}</small>
+       </template></el-table-column>
+       <el-table-column label="操作" min-width="120"><template #default="{row:r}">
+         <el-button v-if="r.state==='waiting'&&!r.revoked" type="primary" link @click="preview(r)">预览审核</el-button>
+         <el-button v-else-if="r.cleanup==='pending'&&(extra.cleanupAllowed||r.state==='waiting')" type="danger" link @click="cleanup(r)">{{r.state==='waiting'?'清理待审副本':'登记清理结果'}}</el-button>
+       </template></el-table-column>
       </el-table>
+      <el-pagination v-if="extra.total>100" v-model:current-page="samplePage" layout="prev,pager,next" :page-size="100" :total="extra.total" @current-change="refresh"/>
     </template>
    </section>
   </template>
   <el-drawer v-model="shown" title="告警详情" size="min(510px, 100%)" destroy-on-close>
     <template v-if="active">
-      <h2>{{active.label||'现场事件'}} · {{labels[active.state]}}</h2><p>{{active.camera}}　{{date(active.time)}}</p>
+      <h2>{{active.label||'现场事件'}} · {{labels[active.state]}}</h2><p>{{active.cameraName||labelId(active.camera)}}　{{date(active.time)}}</p>
       <img v-if="detail.image" :src="'data:image/jpeg;base64,'+detail.image" alt="现场授权缩略图"/><p v-else>无可用图片。请在现场核对图片授权、连接状态与保留期限。</p>
       <el-alert v-if="active.conflict" title="两端处置不一致，需项目负责人复核" type="warning" :closable="false"/>
       <p>{{active.note}}　{{labels[active.verdict]}}</p><el-input type="textarea" v-model="note" placeholder="处置意见或复核原因" maxlength="300"/>
@@ -128,6 +143,9 @@ const deviceStats=computed(()=>{
  const rows=info.value.boxes||[]
  return [rows.length,rows.filter(x=>x.online).length,rows.filter(x=>x.issues.length).length,rows.reduce((n,x)=>n+(x.health.pending||0),0)]
 })
+const pendingCleanup=ref(false),samplePage=ref(1)
+function samplesFilter(){samplePage.value=1;refresh()}
+const labelId=x=>/^[a-f0-9]{24,}$/i.test(x||'')?'编号 · '+x.slice(-6):x
 const num=n=>n??'—',date=s=>s?new Date(s*1000).toLocaleString('zh-CN',{hour12:false}):'暂无记录'
 const base=computed(()=>'/ai/projects/'+pid.value+'/operations')
 const go=name=>router.push({name,query:{project:pid.value}})
@@ -141,7 +159,7 @@ async function refresh(){
   if(serial!==revision)return
   info.value=data
   if(!health.value&&tab.value!=='events'){
-   const result=await request.get(base.value+'/'+tab.value)
+   const result=await request.get(base.value+'/'+tab.value,{params:tab.value==='samples'?{page:samplePage.value,cleanup:pendingCleanup.value?'pending':undefined}:{}})
    if(serial!==revision)return
    extra.value=result.data
    hook.value={enabled:false,...extra.value.config,key:''}
@@ -154,7 +172,7 @@ function select(id){
  router.replace({name:route.name,query:{project:id}})
 }
 async function reset(){
- shown.value=false;reviewing.value=false;detail.value={};sample.value={};chosen.value=[];version.value=''
+ shown.value=false;reviewing.value=false;pendingCleanup.value=false;samplePage.value=1;detail.value={};sample.value={};chosen.value=[];version.value=''
  info.value={};extra.value={};hook.value={};state.value='';search.value='';conflict.value=false;tab.value='events'
  const list=projects.value
  pid.value=route.query.project?list.find(p=>p.id===Number(route.query.project))?.id:(preferredProject(user,list)||list[0])?.id
@@ -204,6 +222,17 @@ async function revoke(p){
  await ElMessageBox.confirm('立即拒收该许可下的新样本，已入库内容保留审核记录。','撤销回流')
  await post('/policy/'+p.id+'/revoke',{epoch:p.epoch})
 }
+async function cleanup(r){
+ const root=base.value
+ if(r.state==='waiting'){
+  await ElMessageBox.confirm('此许可已撤销。清理待审副本不会删除其他已入库内容。','确认清理')
+  if(root===base.value)await post('/samples/'+r.id+'/review',{digest:r.digest,action:'reject',comment:'许可撤销，清理副本'})
+  return
+ }
+ const {value:reference}=await ElMessageBox.prompt('请先核对数据集 #'+(r.dataset||'—')+' 中的文件和已派生版本，再登记处理凭证。','凭证编号')
+ const {value:note}=await ElMessageBox.prompt('登记仅保留清理记录。请明确已清理的内容、范围和仍需保留的版本。','实际处理结果')
+ if(root===base.value)await post('/samples/'+r.id+'/cleanup',{reference,note})
+}
 async function nextBox(b){
  await ElMessageBox.confirm('确认升级尾号 '+b.targets[b.jobs.length].slice(-6)+' 的设备至 '+b.version+'？测试平台将短时重启。','确认本批维护')
  await post('/rollouts',{action:'next',id:b.id,offset:b.jobs.length})
@@ -227,5 +256,6 @@ small{display:block}.cards b{font-size:26px}.cards section:first-child b{color:v
 .row{margin:10px 0}.row :deep(.el-button){margin:0}
 .batch{padding:12px 0;border-bottom:1px solid var(--el-border-color-lighter);overflow-wrap:anywhere}
 img{display:block;max-width:100%;max-height:350px;margin:auto}
-@media(max-width:740px){.ops{padding:8px}.cards{grid-template-columns:1fr 1fr;gap:6px}section{padding:10px}.row{max-width:100%}.row>*{max-width:100%}}
+.mobile-cases{display:none}
+@media(max-width:740px){.desktop-cases{display:none}.mobile-cases{display:block}.ops{padding:8px}.cards{grid-template-columns:1fr 1fr;gap:6px}section{padding:10px}.row{max-width:100%}.row>*{max-width:100%}}
 </style>

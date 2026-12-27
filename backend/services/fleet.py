@@ -273,6 +273,51 @@ def resume(node, job, cert):
     db.session.commit()
 
 
+def assignment(node):
+    """Only the last acknowledged ownership change fences a device's active project.
+
+    A move order belongs to the *source* project and names its destination separately.
+    Never fall back to an older local bind after an unbind or a later transfer.
+    """
+    last = (FleetJob.query.filter_by(device=node.id, state="done")
+            .filter(FleetJob.op.in_(("bind", "move", "unbind")))
+            .order_by(FleetJob.seq.desc(), FleetJob.created.desc(), FleetJob.id.desc()).first())
+    if not last or last.op == "unbind":
+        return None
+    order = last.detail.get("order") or {}
+    target = order.get("Destination") if last.op == "move" else last.project
+    if target != node.project or order.get("Org", node.org) != node.org:
+        return None
+    return last
+
+
+def binding_record(node):
+    return ControlRecord.query.filter_by(org=node.org, project=node.project,
+        kind="v5binding", subject=node.id).first()
+
+
+def binding_matches(node, last, binding, old=None):
+    if not last or not isinstance(binding, str) or not KEY.fullmatch(binding):
+        return False
+    if old and old.data.get("order") == last.id:
+        return old.data.get("binding") == binding
+    # First signed sync after an ownership change must have a fresh local binding.
+    # Retain compatibility with a V4 box's very first enrollment.
+    if any(record.data.get("binding") == binding for record in
+           ControlRecord.query.filter_by(kind="v5binding", subject=node.id)):
+        return False
+    from services.v5_events import Entry
+    return not Entry.query.filter_by(device=node.id, binding=binding).first()
+
+
+def owns_event(node, case):
+    last = assignment(node)
+    record = binding_record(node)
+    return bool(last and record and record.data.get("order") == last.id and
+                record.data.get("binding") == case.binding and case.org == node.org and
+                case.project == node.project and case.device == node.id)
+
+
 def approved_events(status, events, *, samples=False):
     """Only events captured within the current, explicitly authorized interval."""
     consent = status.get("mediaConsent") or {}
@@ -493,7 +538,21 @@ def settle(node, job, receipt, status):
         job.detail = dict(job.detail, ack=None)
         db.session.commit()
         raise
+    if ok and job.op in ("move","unbind"):
+        from services import v5_events
+        record = binding_record(node)
+        if record:
+            sc = dict(org=node.org, project=node.project, device=node.id, binding=record.data["binding"])
+            policy = v5_events.log(sc,"policy").filter_by(uid="current").first()
+            if policy and policy.data.get("enabled"):
+                v5_events.revoke(sc,v5_events.clean(policy.data.get("epoch")),0,now(),"设备已迁移或解绑")
+                policy.data = dict(policy.data,enabled=False)
+        archive = ControlRecord.query.filter_by(org=node.org,project=node.project,
+            kind="events",subject=node.id).first()
+        if archive:
+            archive.data = {"events":[]}
     if ok and job.op=="move":
+        job.detail = dict(job.detail, assignedAt=now())
         claim=db.session.get(DeviceClaim,node.id)
         if not claim:
             claim=DeviceClaim(id=node.id,org=node.org,seq=job.seq,expiry=0)
@@ -922,37 +981,45 @@ def attach_fleet(bp, project_for):
                 node.seen = now()
                 local = node.status.get("_local", 0)
                 claim = db.session.get(DeviceClaim,device)
-                status["events"] = [] if claim and claim.frozen else approved_events(status,status.get("events") or [])[:5]
-                # Never retain a preview after the local permission was withdrawn.
-                if "mediaConsent" in status and (status.get("mediaConsent") or {}).get("preview") is not True:
+                job = db.session.get(FleetJob, node.pending) if node.pending else None
+                changing = bool(job and job.op in ("bind", "move", "unbind"))
+                latest = assignment(node)
+                old = binding_record(node)
+                binding = sync.get("binding") if isinstance(sync,dict) else None
+                fresh = bool(latest and not changing and msg.get("seq")==node.seq and not (claim and claim.frozen))
+                sync_allowed = fresh and binding_matches(node,latest,binding,old)
+                # No V5 credentials are necessary for a legacy V4 binding. Once a
+                # V5 binding is known, missing or mismatched credentials fail closed.
+                media_allowed = fresh and (sync_allowed or (sync is None and not old and latest.op=="bind"))
+                status["events"] = approved_events(status,status.get("events") or [])[:5] if media_allowed else []
+                if latest and latest.op=="move" and status["events"]:
+                    boundary=latest.detail.get("assignedAt",latest.created)
+                    status["events"]=[e for e in status["events"] if e["time"]>boundary]
+                if not media_allowed:
+                    status.pop("mediaConsent", None)
+                if (status.get("mediaConsent") or {}).get("preview") is not True:
                     status.pop("preview", None)
                 node.status = dict(status, _local=local, _seen=[nonce]+recent[:96], _stamp=msg["time"])
-                if isinstance(sync,dict) and not (claim and claim.frozen):
-                    from services import v5_events
-                    latest = FleetJob.query.filter(FleetJob.device==device, FleetJob.project==pid,
-                        FleetJob.op.in_(('bind','unbind')), FleetJob.state=='done').order_by(FleetJob.seq.desc()).first()
-                    if latest and latest.op=='bind' and msg.get('seq')==node.seq:
-                        old = ControlRecord.query.filter_by(org=org,project=pid,kind="v5binding",subject=device).first()
-                        binding=sync.get("binding")
-                        if not old or old.data.get("order")!=latest.id or old.data.get("binding")==binding:
-                            from services import v5_hooks
-                            v5_hooks.start()
-                            ack=v5_events.accept(node,sync,now())
-                            if ack:
-                                reply['v5Sync']=ack
-                                if not old:
-                                    old=ControlRecord(org=org,project=pid,kind='v5binding',subject=device,actor=0)
-                                    db.session.add(old)
-                                old.data=dict(order=latest.id,binding=binding)
-                job = db.session.get(FleetJob, node.pending) if node.pending else None
+                if sync_allowed:
+                    from services import v5_events, v5_hooks
+                    v5_hooks.start()
+                    boundary=latest.detail.get("assignedAt",latest.created) if latest.op=="move" else None
+                    ack=v5_events.accept(node,sync,now(),not_before=boundary,snapshot=msg.get("local"))
+                    if ack:
+                        reply['v5Sync']=ack
+                        if not old:
+                            old=ControlRecord(org=org,project=pid,kind='v5binding',subject=device,actor=0)
+                            db.session.add(old)
+                        old.data=dict(order=latest.id,binding=binding)
                 if status.get("events"):
                     archive=ControlRecord.query.filter_by(org=org,project=pid,kind="events",subject=device).first()
                     if not archive:
                         archive=ControlRecord(org=org,project=pid,kind="events",subject=device,actor=0,data={})
                         db.session.add(archive)
-                    unique={(e["task"],e["app"],e["time"]):e for e in
-                            status["events"]+approved_events(status,archive.data.get("events",[]))}
-                    archive.data={"events":sorted(unique.values(),key=lambda e:-e["time"])[:100]}
+                    prior = archive.data.get("events",[]) if archive.data.get("binding")==binding else []
+                    unique={(e["task"],e["app"],e["time"],e.get("eventId")):e for e in
+                            status["events"]+approved_events(status,prior)}
+                    archive.data={"binding":binding,"events":sorted(unique.values(),key=lambda e:-e["time"])[:100]}
                 if job and not msg.get("keepalive") and not job.detail["offline"] and job.due<=now() and not (claim and claim.frozen and job.state=="queued"):
                     if job.state in ("queued", "sent"):
                         settle(node, job, msg.get("receipt"), status)
@@ -960,7 +1027,7 @@ def attach_fleet(bp, project_for):
                         job.state = "sent"
                         reply["packet"] = base64.b64encode((folder()/job.id).read_bytes()).decode()
                 snapshot = msg.get("local")
-                if not node.pending and snapshot and snapshot["revision"] > local and msg.get("seq") == node.seq:
+                if not changing and not node.pending and snapshot and snapshot["revision"] > local and msg.get("seq") == node.seq:
                     actor = FleetJob.query.filter_by(device=device, state="done").order_by(FleetJob.seq.desc()).first()
                     if actor:
                         scope = dict(Org=org, Project=pid, Actor=actor.author)

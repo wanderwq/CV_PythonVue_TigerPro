@@ -56,7 +56,8 @@ def get(sc,kind,i):
 
 
 def public(item):
-    return dict(item.data,id=item.id,uid=item.uid,device=item.device,state=item.state,stamp=item.stamp)
+    data = {k:v for k,v in item.data.items() if not k.startswith('_')}
+    return dict(data,id=item.id,uid=item.uid,device=item.device,state=item.state,stamp=item.stamp)
 
 
 def can_review():
@@ -83,7 +84,7 @@ def events(pid):
     if request.args.get('search'):
         text=request.args['search'].strip()[:80]
         q=q.filter(db.or_(*(Entry.data[k].as_string().contains(text,autoescape=True)
-                            for k in ('task','app','camera','label','owner'))))
+                            for k in ('task','taskName','app','camera','cameraName','label','owner'))))
     page=max(1,request.args.get('page',1,type=int))
     items=q.order_by(Entry.id.desc()).offset((page-1)*25).limit(25)
     return ok(dict(rows=[public(x) for x in items],total=q.count(),totals=totals,
@@ -99,11 +100,14 @@ def detail(pid,i):
     node=FleetNode.query.filter_by(id=case.device,project=pid,org=case.org).first()
     claim=db.session.get(DeviceClaim,case.device)
     image=None
-    if node and fleet.now()-node.seen<25 and not (claim and claim.frozen):
+    if node and fleet.now()-node.seen<25 and not (claim and claim.frozen) and fleet.owns_event(node,case):
         archive=ControlRecord.query.filter_by(org=case.org,project=pid,kind='events',subject=node.id).first()
-        valid=fleet.approved_events(node.status,(archive.data.get('events',[]) if archive else []))
-        image=next((x.get('image') for x in valid if x.get('eventId')==case.uid),None)
-    return ok(dict(case=public(case),history=[public(x) for x in history],image=image))
+        if archive and archive.data.get('binding')==case.binding:
+            valid=fleet.approved_events(node.status,archive.data.get('events',[]))
+            image=next((x.get('image') for x in valid if x.get('eventId')==case.uid),None)
+    res=ok(dict(case=public(case),history=[public(x) for x in history],image=image))
+    res.headers['Cache-Control']='private, no-store'
+    return res
 
 
 @bp.post('/events/<int:i>/actions')
@@ -111,7 +115,7 @@ def detail(pid,i):
 def act(pid,i):
     sc=scope(pid)
     d=body()
-    if not ev.HEX.fullmatch(str(d.get('id'))) or type(d.get('base'))!=int:
+    if not isinstance(d.get('id'),str) or not ev.HEX.fullmatch(d['id']) or type(d.get('base'))!=int:
         raise ValueError('缺少操作编号或版本')
     with fleet.serial():
         case=get(sc,'event',i)
@@ -143,13 +147,19 @@ def samples(pid):
             continue
         targets.append(dict(id=ds.id,name=ds.name))
     count,size=ev.capacity(sc['org'])
-    items=ev.log(sc,'sample').order_by(Entry.id.desc()).limit(100)
+    items=ev.log(sc,'sample')
+    if request.args.get('cleanup')=='pending':
+        items=items.filter(Entry.data['cleanup'].as_string()=='pending')
+    total=items.count()
+    page=max(1,request.args.get('page',1,type=int))
+    items=items.order_by(Entry.id.desc()).offset((page-1)*100).limit(100)
     policies=[]
     for p in ev.log(sc,'policy').all():
         epoch=ev.clean(p.data.get('epoch'))
         if epoch:
             policies.append(dict(public(p),revoked=bool(ev.log(ev.context(p),'revoked').filter_by(uid=epoch).first())))
-    return ok(dict(rows=[public(x) for x in items],count=count,size=size,targets=targets,policies=policies))
+    return ok(dict(rows=[public(x) for x in items],count=count,size=size,targets=targets,policies=policies,
+                   total=total,cleanupAllowed=supervisor(pid) and has_perm(current_user(),'ai:edge:manage')))
 
 
 @bp.post('/policy/<int:i>/revoke')
@@ -162,8 +172,7 @@ def revoke(pid,i):
         if not epoch or epoch!=ev.clean(body().get('epoch')):
             raise ValueError('现场许可已经变化，请刷新')
         binding=ev.context(policy)
-        if not ev.log(binding,'revoked').filter_by(uid=epoch).first():
-            ev.row(binding,'revoked',epoch,dict(actor=current_user().id))
+        ev.revoke(binding,epoch,current_user().id,fleet.now(),'云端已撤销回流许可')
         db.session.commit()
     return ok(True)
 
@@ -172,6 +181,8 @@ def revoke(pid,i):
 @permission_required('ai:edge:list')
 def sample_view(pid,i):
     sample=get(scope(pid,'ai:training:edit'),'sample',i)
+    if ev.revoked(sample):
+        raise Forbidden('许可已撤销，样本不再提供预览')
     if not sample.content or sample.stamp<=fleet.now()-ev.SAMPLE_TTL:
         raise ValueError('此样本已清理')
     res=ok(dict(image=base64.b64encode(sample.content).decode(),digest=sample.data['digest']))
@@ -189,19 +200,33 @@ def review(pid,i):
         if d.get('digest')!=sample.data['digest']:
             raise ValueError('请先核对脱敏预览')
         if sample.state!='waiting':
+            expected={'accept':'accepted','reject':'rejected'}.get(d.get('action'))
+            if (sample.state!=expected or sample.data.get('reviewer')!=current_user().id or
+                    (expected=='accepted' and sample.data.get('dataset')!=d.get('dataset'))):
+                raise ValueError('审核结论已变化，请刷新后核对')
             return ok(public(sample))
         if not sample.content or sample.stamp<=fleet.now()-ev.SAMPLE_TTL:
             raise ValueError('待审样本已过期')
         data=dict(sample.data,reviewer=current_user().id,reviewed=fleet.now(),comment=ev.clean(d.get('comment')))
         if d.get('action')=='reject':
+            if ev.revoked(sample):
+                data.update(revoked=True,cleanup='processed',cleanupBy=current_user().id,
+                            cleanupNote='已驳回并清理待审副本',processedAt=fleet.now())
             sample.state,sample.data,sample.content,sample.size='rejected',data,None,0
             db.session.commit()
         elif d.get('action')=='accept':
+            if ev.revoked(sample):
+                raise Forbidden('回流许可已撤销，无法加入训练集')
+            if hashlib.sha256(sample.content).hexdigest()!=sample.data['digest']:
+                raise ValueError('暂存样本内容异常，请重新核对')
             ds=TrainingDataset.query.filter_by(work_org=sc['org'],id=account_preview.integer(d.get('dataset'),1)).first()
             if not ds:
                 raise Forbidden()
             raw=draft_path(ds,pid)
             with customer_limits.staging(sc['org'],raw) as temp:
+                db.session.refresh(ds)
+                if draft_path(ds,pid)!=raw or ds.work_org!=sc['org']:
+                    raise ValueError('目标草稿发生变化，请重新核对')
                 name='review_'+sample.data['digest']+'.jpg'
                 new=not (raw/'images'/name).exists()
                 if new:
@@ -210,6 +235,9 @@ def review(pid,i):
                 elif hashlib.sha256((raw/'images'/name).read_bytes()).hexdigest()!=sample.data['digest']:
                     raise ValueError('已有同名文件内容不同')
                 with customer_limits.publish(sc['org'],raw,temp):
+                    path=raw/'images'/name
+                    if path.resolve()!=path or hashlib.sha256(path.read_bytes()).hexdigest()!=data['digest']:
+                        raise ValueError('样本写入后校验失败')
                     data.update(dataset=ds.id,added=sample.size if new else 0,file=name)
                     sample.state,sample.data,sample.content,sample.size='accepted',data,None,0
                     db.session.add(Activity(project=pid,author=current_user().id,action='脱敏样本已入库',
@@ -218,6 +246,36 @@ def review(pid,i):
         else:
             raise ValueError('请选择审核动作')
         return ok(public(sample))
+
+
+@bp.post('/samples/<int:i>/cleanup')
+@permission_required('ai:edge:list')
+def cleanup(pid,i):
+    sc=scope(pid,'ai:edge:manage',True)
+    if not can_review():
+        raise Forbidden('需要样本审核权限')
+    d=body()
+    note=ev.clean(d.get('note'),300)
+    ref=ev.clean(d.get('reference'),120)
+    if not note or not ref:
+        raise ValueError('请填写处理结果与凭证编号')
+    with fleet.serial():
+        item=get(sc,'sample',i)
+        if not item.data.get('cleanupRequest') or item.state not in ('accepted','expired'):
+            raise ValueError('待审样本请通过驳回清理；已入库样本须有可核实的处理申请')
+        if item.data.get('cleanup')=='processed':
+            if (item.data.get('cleanupBy')!=current_user().id or item.data.get('cleanupNote')!=note or
+                    item.data.get('cleanupReference')!=ref):
+                raise ValueError('该申请已有处理凭证，请刷新后查看')
+            return ok(public(item))
+        if item.data.get('cleanup')!='pending':
+            raise ValueError('无待处理申请')
+        item.data=dict(item.data,cleanup='processed',cleanupBy=current_user().id,
+                       cleanupNote=note,cleanupReference=ref,processedAt=fleet.now())
+        db.session.add(Activity(project=pid,author=current_user().id,action='已登记回流样本处理凭证',
+            info=dict(sample=i,request=item.data['cleanupRequest'],reference=ref,datasetId=item.data.get('dataset'))))
+        db.session.commit()
+        return ok(public(item))
 
 
 @bp.get('/notifications')
@@ -283,9 +341,8 @@ def fleet_info(sc):
     for node in FleetNode.query.filter_by(**sc):
         claim=db.session.get(DeviceClaim,node.id)
         stat=node.status or {}
-        last=FleetJob.query.filter_by(device=node.id,project=node.project,state='done').filter(
-            FleetJob.op.in_(('bind','unbind'))).order_by(FleetJob.seq.desc()).first()
-        if not last or last.op!='bind':
+        last=fleet.assignment(node)
+        if not last:
             continue
         health=stat.get('v5Health') or {}
         approval=health.get('approval') or {}

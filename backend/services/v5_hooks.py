@@ -8,7 +8,7 @@ import os
 import threading
 import time
 from urllib.parse import urlsplit
-from flask import current_app
+from flask import current_app, request_started
 from extensions import db
 from models.project import ControlRecord
 from services.v5_events import Entry, row, purge
@@ -19,6 +19,8 @@ _lock=threading.Lock()
 
 def target(value):
     # Operator pins the full origin; neither redirects nor proxies are followed.
+    if not isinstance(value,str):
+        raise ValueError('请填写有效回调地址')
     url=urlsplit(value)
     allow=current_app.config.get('V5_HOOK_ORIGINS',os.environ.get('V5_HOOK_ORIGINS','')).split(',')
     if (url.scheme+'://'+url.netloc not in allow or not url.hostname or
@@ -63,15 +65,22 @@ def deliver():
     if not job:
         return False
     pos=job.id
-    cfg=ControlRecord.query.filter_by(org=job.org,project=job.project,kind='v5hook',subject='subscription').first()
-    cfg=cfg.data if cfg else {}
+    org,project=job.org,job.project
     data=dict(job.data,due=at+60,attempt=job.data['attempt']+1,lease=os.urandom(8).hex())
-    claimed=queued.filter(Entry.id==pos).update(dict(state='sending',data=data),synchronize_session=False)
+    claimed=queued.filter(Entry.id==pos,Entry.state==job.state,
+        Entry.data['due'].as_integer()==job.data['due'],
+        Entry.data['attempt'].as_integer()==job.data['attempt']).update(
+            dict(state='sending',data=data),synchronize_session=False)
     db.session.commit()
     if not claimed:
         return True
+    # Load only after the claim commits. The pre-claim view may contain a
+    # subscription which was just revoked. Never send an old body to a new URL.
+    cfg=db.session.query(ControlRecord.data).filter_by(org=org,project=project,
+        kind='v5hook',subject='subscription').scalar() or {}
+    db.session.commit()
     status=0
-    if not cfg.get('enabled') or cfg['rev']!=data['rev']:
+    if not cfg.get('enabled') or cfg.get('rev')!=data['rev']:
         state='cancelled'
         data['reason']='订阅已停用或已更换'
     else:
@@ -91,22 +100,46 @@ def deliver():
     return True
 
 
+def maintenance(at):
+    # Serialize media expiry with review and revoke. Delivery I/O never takes this lock.
+    from services import fleet
+    with fleet.serial():
+        purge(at)
+        db.session.commit()
+
+
+def _work(app):
+    last=0
+    while True:
+        try:
+            with app.app_context():
+                if last<time.time()-600:
+                    maintenance(int(time.time()))
+                    last=time.time()
+                if deliver():
+                    continue
+        except Exception as exc:
+            # Do not expose a delivery body, destination or signing key in SQL errors.
+            app.logger.warning('事件队列处理失败，错误类型 %s',type(exc).__name__)
+        time.sleep(4)
+
+
 def start():
     app=current_app._get_current_object()
-    if app.testing or not _lock.acquire(blocking=False):
+    if app.testing or not app.config.get('EDGE_V4_PREVIEW') or not app.config.get('EDGE_PREVIEW_WRITES'):
         return
-    def work():
-        last=0
-        while True:
-            try:
-                with app.app_context():
-                    if last<time.time()-600:
-                        purge(int(time.time()))
-                        db.session.commit()
-                        last=time.time()
-                    if deliver():
-                        continue
-            except Exception:
-                app.logger.exception('事件队列处理失败')
-            time.sleep(4)
-    threading.Thread(target=work,daemon=True,name='project-notifications').start()
+    with _lock:
+        previous=app.extensions.get('v5_notification_worker')
+        if previous and previous[0]==os.getpid() and previous[1].is_alive():
+            return
+        worker=threading.Thread(target=_work,args=(app,),daemon=True,name='project-notifications')
+        worker.start()
+        app.extensions['v5_notification_worker']=(os.getpid(),worker)
+
+
+@request_started.connect
+def _after_worker_fork(sender, **unused):
+    # Bootstrap on the first request after restart, even without any new inbox
+    # messages or an operator visiting the events page. Ignore other Flask apps.
+    if 'v5_ops' in sender.blueprints:
+        start()

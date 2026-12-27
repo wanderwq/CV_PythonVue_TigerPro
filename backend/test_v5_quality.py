@@ -131,7 +131,7 @@ def test_proposals_conflicts_and_negative(quality):
     assert client.get(BASE+"assets", headers=a).json["data"]["datasets"][0]["id"] == 10
     assert client.get(url, headers=a).json["data"]["samples"][0]["risks"]
     view = lambda: client.get(url+"?stem=frame", headers=a).json["data"]
-    send = lambda generation, action, stamp, **kw: client.post(url, headers=a, json=dict(
+    send = lambda generation, action, stamp, headers=a, **kw: client.post(url, headers=headers, json=dict(
         stem="frame", generation=generation, action=action, revision=stamp, **kw))
     stamp = view()["revision"]
     assert send(0, "claim", stamp).status_code == 200
@@ -139,7 +139,8 @@ def test_proposals_conflicts_and_negative(quality):
     boxes = [dict(classId=0, cx=.5, cy=.5, w=.5, h=.5)]
     assert send(1, "propose", stamp, boxes=boxes).status_code == 200
     assert not label.exists()
-    assert send(2, "accept", stamp).status_code == 200
+    assert send(2, "accept", stamp).status_code == 403
+    assert send(2, "accept", stamp, headers=admin).status_code == 200
     assert label.is_file() and "0.500000" in label.read_text()
     assert send(2, "accept", stamp).status_code == 409
     old = "/api/ai/training/datasets/10/annotate/labels/frame"
@@ -147,8 +148,9 @@ def test_proposals_conflicts_and_negative(quality):
     stamp = view()["revision"]
     assert send(3, "claim", stamp).status_code == 200
     assert send(4, "propose", stamp, boxes=[]).status_code == 200
-    assert send(5, "negative", stamp).status_code == 400
-    assert send(5, "negative", stamp, confirmed=True).status_code == 200
+    assert send(5, "negative", stamp, headers=admin).status_code == 400
+    assert send(5, "negative", stamp, confirmed=True).status_code == 403
+    assert send(5, "negative", stamp, headers=admin, confirmed=True).status_code == 200
     assert label.read_text() == "" and view()["task"]["status"] == "negative"
 
     assert client.put(old, headers=a, json=dict(boxes=boxes)).status_code == 409
@@ -160,7 +162,7 @@ def test_proposals_conflicts_and_negative(quality):
         files = {"labels/val/frame.txt": releases.sha(label)}
         seen = {digest: "images/val/frame.png"}
         proofs = v5_labels.verify_snapshot(ds, ds.class_list(), files, seen)
-        assert proofs[0]["negative"] and proofs[0]["reviewer"] == 10
+        assert proofs[0]["negative"] and proofs[0]["reviewer"] == 1
         with pytest.raises(ValueError, match="构建标签"):
             v5_labels.verify_snapshot(ds, ds.class_list(), {}, seen)
     assert send(6, "claim", view()["revision"]).status_code == 200
@@ -218,3 +220,72 @@ def test_compat_project_scope_and_build(quality, tmp_path):
     chip.write_bytes(b"modified")
     outcome = client.get(check, headers=a).json["data"]
     assert outcome["digest"] is None and outcome["problems"] and outcome["execution"] is None
+
+def test_isolated_prediction_claim_and_timeout(quality, tmp_path, monkeypatch):
+    import numpy as np
+    import subprocess
+    import onnx
+    from onnx import helper, numpy_helper
+    from models.project import BuildRun
+    from services import releases, v5_labels as labels
+    client, a, b, admin = quality
+    with client.application.app_context():
+        ds = db.session.get(TrainingDataset, 10)
+        ds.set_class_list(["lamp"])
+        ds.owner_ref = "user:10"
+        ds.format = "yolo"
+        root = labels.root(ds)
+        for split, number in (("train", 1), ("test", 2)):
+            images = root/"raw/images"/split
+            images.mkdir(parents=True)
+            Image.new("RGB", (64,64), color=(2, number, 10)).save(images/f"camA__{number}.png")
+        (root/".project").write_text("10")
+        label = root/"raw/labels/train/camA__1.txt"
+        label.parent.mkdir(parents=True)
+        label.write_text("0 .5 .5 .2 .2\n"*501)
+        run = BuildRun(org=10, project=10, author=10, state="ready", plan=dict(data=dict(classes=["lamp"])))
+        db.session.add(run)
+        db.session.flush()
+        model = tmp_path/"proof.onnx"
+        values = np.zeros((1,5,8400), dtype=np.float32)
+        values[0,:,0] = [320,320,64,64,.9]
+        graph = helper.make_graph(
+            [helper.make_node("Constant", [], ["detections"], value=numpy_helper.from_array(values))],
+            "fixture", [helper.make_tensor_value_info("images", 1, [1,3,640,640])],
+            [helper.make_tensor_value_info("detections", 1, [1,5,8400])])
+        onnx.save(helper.make_model(graph, ir_version=8, opset_imports=[helper.make_opsetid("",13)]), model)
+        asset = releases.publish_weight(10,10,model,"lamp",None,dict(classes=["lamp"],build=run.id))
+        run.evidence = dict(release=asset.id, onnx=asset.digest, decoder="yolo11-xywh")
+        uid = run.id
+        db.session.commit()
+    url = BASE+"datasets/10"
+    result = client.get(url, headers=a).json["data"]
+    assert any(group["basis"] == "来源前缀" and len(group["splits"]) == 2 for group in result["groups"])
+    assert any(group["basis"] == "近似画面" for group in result["groups"])
+    view = lambda: client.get(url+"?stem=train:camA__1",headers=a).json["data"]
+    stamp = view()["revision"]
+    def update(action, rev=0, headers=a):
+        return client.post(url, headers=headers, json=dict(stem="train:camA__1", action=action,
+            generation=rev, revision=stamp, model=uid, threshold=.5))
+    assert update("claim").status_code == 400 and not view()["locked"]
+    label.unlink()
+    stamp = view()["revision"]
+    assert update("predict").status_code == 403
+    assert update("claim").status_code == 200
+    assert update("claim", 1, admin).status_code == 409
+    assert update("predict", 1, admin).status_code == 403
+    assert update("predict", 0).status_code == 409
+    outcome = update("predict", 1)
+    assert outcome.status_code == 200, outcome.json
+    assert outcome.json["data"]["boxes"][0]["className"] == "lamp" and not label.exists()
+    def timeout(*args, **kw):
+        raise subprocess.TimeoutExpired("fixture", 20)
+    monkeypatch.setattr(labels.subprocess, "run", timeout)
+    assert update("predict", 2).status_code == 400
+    assert view()["task"]["generation"] == 2 and not label.exists()
+    with client.application.app_context():
+        run = db.session.get(BuildRun, uid)
+        run.plan = dict(run.plan, onnx=run.evidence["release"])
+        db.session.commit()
+    assert client.get(BASE+"assets", headers=a).json["data"]["models"] == []
+    assert update("predict", 2).status_code == 400

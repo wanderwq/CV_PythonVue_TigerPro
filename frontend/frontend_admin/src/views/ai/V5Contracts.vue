@@ -25,7 +25,8 @@
           <div class="tools" v-if="options.writable">
             <el-button v-if="can('manage')" @click="open('client', data.client)">{{ data.client?.company ? '修改客户资料' : '登记客户' }}</el-button>
             <el-button v-if="can('manage')" @click="open('template')">新建套餐模板</el-button>
-            <el-button type="primary" v-if="can('manage')" :disabled="!data.client?.company" @click="open('create')">录入合同</el-button>
+            <el-button type="primary" v-if="can('manage')&&data.client?.company" @click="open('create')">录入合同</el-button>
+            <small v-if="can('manage')&&!data.client?.company">先登记客户，保存后即可录入合同</small>
             <el-button type="primary" v-if="data.activate" @click="open('activate')">激活授权</el-button>
           </div>
         </header>
