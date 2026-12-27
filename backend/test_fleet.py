@@ -157,3 +157,50 @@ def test_customer_cannot_request_cloud_preview(relay):
         fleet.access("watch")
     for op in ("bind", "group", "deploy", "uninstall", "rollback", "unbind"):
         fleet.access(op)
+
+
+def test_current_epoch_required_for_history_preview_and_sample_import(relay, monkeypatch):
+    monkeypatch.setattr(fleet, "now", lambda: 200000)
+    allowed = dict(epoch="second", alerts=True, returnSamples=False)
+    e = dict(time=199991, epoch="second", returnSamples=True)
+    events = [dict(e, time=1), dict(e, epoch="first"), e, dict(e, epoch=None)]
+    assert fleet.approved_events({}, events) == []
+    assert fleet.approved_events({"mediaConsent": dict(allowed, alerts=False)}, events) == []
+    n = FleetNode(id="1"*32, status={"mediaConsent": allowed}, seen=199990)
+    assert fleet.approved_events(n.status, events) == [e]
+    with pytest.raises(Forbidden):
+        fleet.check_sample_permission(n, e)
+    allowed["returnSamples"] = True
+    fleet.check_sample_permission(n, e)
+    with pytest.raises(Forbidden):
+        fleet.check_sample_permission(n, dict(e, returnSamples=False))
+    n.seen = 199900
+    with pytest.raises(Forbidden):
+        fleet.check_sample_permission(n, e)
+
+
+def test_stale_quota_before_order_is_rejected():
+    fleet.require_quote(dict(quoteRevision=2), dict(Revision=2))
+    with pytest.raises(ValueError, match="重新核对"):
+        fleet.require_quote(dict(quoteRevision=2), dict(Revision=3))
+
+
+@pytest.mark.parametrize("state", ["sent","offline","done","failed"])
+def test_legacy_cleanup_never_releases_an_issued_packet(relay, state, monkeypatch):
+    call=Mock()
+    monkeypatch.setattr(fleet.account, "call", call)
+    with pytest.raises(ValueError):
+        fleet.cancel_unclaimed({}, SimpleNamespace(state=state, op="camera"))
+    call.assert_not_called()
+
+
+def test_interrupted_legacy_cancel_only_checks_ledger(relay, monkeypatch):
+    job=SimpleNamespace(state="preparing",op="task",id="0"*32,device="1"*32)
+    call=Mock(side_effect=fleet.account.Conflict("待确认操作不存在"))
+    monkeypatch.setattr(fleet.account, "call", call)
+    fleet.cancel_unclaimed({},job)
+    assert call.call_count==1 and call.call_args.args[0]["Action"]=="intent"
+    call.side_effect=[{"Desired":{}},{"Revision":14},{"accepted":True}]
+    call.reset_mock()
+    fleet.cancel_unclaimed({},job)
+    assert [c.args[0]["Action"] for c in call.call_args_list]==["intent","state","hardwareFail"]

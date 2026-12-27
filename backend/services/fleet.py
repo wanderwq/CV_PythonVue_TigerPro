@@ -214,8 +214,54 @@ def resume(node, job, cert):
     db.session.commit()
 
 
+def approved_events(status, events, *, samples=False):
+    """Only events captured within the current, explicitly authorized interval."""
+    consent = status.get("mediaConsent") or {}
+    if not isinstance(consent, dict) or consent.get("alerts") is not True:
+        return []
+    epoch = consent.get("epoch")
+    if not isinstance(epoch, str) or not epoch or (samples and consent.get("returnSamples") is not True):
+        return []
+    stamp = now()
+    return [event for event in events if isinstance(event, dict) and event.get("epoch") == epoch
+            and type(event.get("time")) is int and stamp-86400 <= event["time"] <= stamp+90
+            and (not samples or event.get("returnSamples") is True)]
+
+
+def check_sample_permission(node, event):
+    if not node or not node.seen or now()-node.seen >= 25 or not approved_events(node.status, [event], samples=True):
+        raise Forbidden("需设备在线且现场已明确允许本次告警图片同步和样本回流")
+    claim = db.session.get(DeviceClaim, node.id)
+    if claim and claim.frozen:
+        raise Forbidden("设备已冻结")
+
+
+def cancel_unclaimed(scope, job):
+    # An old preparing command may have been reserved before a crash. Do not
+    # resume its write, and never release a sent or exported packet on timeout.
+    if job.state == "preparing" and job.op in SITE_ONLY:
+        try:
+            account.call(dict(scope, Action="intent", Hardware=job.device, Device=job.device, ID=job.id))
+        except account.Conflict as exc:
+            if str(exc) == "待确认操作不存在":
+                return
+            raise
+    elif job.state != "queued":
+        raise ValueError("已发出或已导出的订单请先核对原回执")
+    rev = account.call(dict(scope, Action="state"))["Revision"]
+    account.call(dict(scope, Action="hardwareFail", Device=job.device, Hardware=job.device, ID=job.id,
+                      Request=os.urandom(16).hex(), Revision=rev))
+
+
+def require_quote(body, state):
+    # Older clients still perform ledger validation. A reviewed batch advances one
+    # ledger revision per accepted order. Any other write forces another review.
+    if "quoteRevision" in body and body["quoteRevision"] != state["Revision"]:
+        raise ValueError("额度或设备配置已变化，请重新核对后再确认")
+
+
 def public(job):
-    return dict(id=job.id, device=job.device, author=job.author, op=job.op, state=job.state,
+    return dict(id=job.id, device=job.device, legacy=job.op in SITE_ONLY, offline=bool(job.detail.get("offline")), author=job.author, op=job.op, state=job.state,
                 created=job.created, due=job.due, reason=job.reason, seq=job.seq, batch=job.detail.get("batch",job.id),
                 verify=job.state=="sent" and now()-max(job.due,job.created)>180,
                 suite=bool(job.detail.get("extra",{}).get("suite")),appId=job.detail["order"].get("App",{}).get("ID"),version=job.detail["order"].get("App",{}).get("Version"),
@@ -259,7 +305,10 @@ def submit(scope, body):
     if node.pending:
         raise ValueError("请先等待上一次操作完成或上传离线回执")
     state = account.call(dict(scope, Action="state"))
+    require_quote(body, state)
     data, extra = prepare(body, scope, state, device, rid, supports_native(node,registration))
+    if body.get("reviewedDigest") and body["reviewedDigest"] != data.get("App",{}).get("Contract",{}).get("Digest"):
+        raise ValueError("应用依赖已变化，请重新选择版本并核对")
     work = running_breakdown(node.status)
     if data["Action"] in ("upgrade","restore","reboot") and any(d["queued"] for d in work.values()):
         raise ValueError("设备有排队中的视频作业，请在盒端完成或取消后再维护")
@@ -279,7 +328,10 @@ def submit(scope, body):
             raise ValueError("设备正在推理，请先停用相关任务或服务")
         version = node.status["version"]
         if data["Action"]=="upgrade":
-            release=TRUST / "suite" / "latest"
+            # A staged rollout must not change the default for any other box.
+            release = TRUST / "suite" / ("target-" + device)
+            if not release.is_file():
+                release = TRUST / "suite" / "latest"
             if not release.is_file():
                 raise ValueError("融合版升级包尚未就绪")
             version=release.read_text().strip()
@@ -484,13 +536,14 @@ def attach_fleet(bp, project_for):
             status.pop("sources", None)
             if not current_user().is_admin or now() - n.seen > 12 or not has_perm(current_user(), "ai:edge:operate"):
                 status.pop("preview", None)
-            if not has_perm(current_user(), "ai:edge:operate"):
+            claim=db.session.get(DeviceClaim,n.id)
+            if (not has_perm(current_user(), "ai:edge:operate") or (claim and claim.frozen)
+                    or now()-n.seen >= 25):
                 status.pop("events", None)
             if not (has_perm(current_user(),"ai:edge:manage") or has_perm(current_user(),"ai:edge:deliver")):
                 status.pop("impact",None)
             if "events" in status:
-                status["events"] = [e for e in status["events"] if now()-86400 <= e["time"] <= now()+90]
-            claim=db.session.get(DeviceClaim,n.id)
+                status["events"] = approved_events(status, status["events"])
             nodes[n.id] = dict(frozen=bool(claim and claim.frozen),status=status, localRevision=n.status.get("_local",0), seq=n.seq, seen=n.seen, online=now()-n.seen < 25, pending=n.pending)
         return jsonify(code=0, data=dict(hardwareOnly=bool(current_app.config.get('EDGE_HARDWARE_ONLY')),nodes=nodes, jobs=[public(j) for j in pending+recent],
                                          admin=current_user().is_admin, review=has_perm(current_user(), "ai:training:edit")))
@@ -506,6 +559,7 @@ def attach_fleet(bp, project_for):
         with serial():
             rows=[]
             notes={}
+            text(body,"app")
             for target in targets:
                 device=text(target,"device")
                 peer(device,pid,scope["Org"])
@@ -513,10 +567,14 @@ def attach_fleet(bp, project_for):
                 claim=db.session.get(DeviceClaim,device)
                 if not node or node.pending or (claim and claim.frozen):
                     notes[device]="设备未就绪、已冻结或有在途订单"
+                elif (body.get("app","").startswith("p5-native-") and not supports_native(node,claim)):
+                    notes[device]="设备平台版本不支持内置应用，请联系管理员升级后重试"
+                elif running_breakdown(node.status).get(body.get("app"),{}).get("queued"):
+                    notes[device]="请在盒端完成或取消排队中的视频作业"
                 else:
                     rows.append(dict(Device=device,Streams=account.integer(target.get("streams"),1,16)))
             if not rows:
-                raise ValueError("所选设备均有在途订单或已冻结")
+                raise ValueError("；".join(dict.fromkeys(notes.values())))
             state=account.call(dict(scope,Action="state"))
             data,_=prepare(dict(op="deploy",App=dict(ID=body.get("app"),Version=body.get("version"),Streams=1)),
                            scope,state,rows[0]["Device"],os.urandom(16).hex())
@@ -524,6 +582,7 @@ def attach_fleet(bp, project_for):
                 raise ValueError("请勿重复选择同一台设备")
             data.update(Action="hardwareQuote",Targets=rows)
             quote=account.call(data)
+            quote["Digest"] = data["App"]["Contract"]["Digest"]
             quote["Rows"].extend(dict(Device=k,Accepted=False,Reason=v) for k,v in notes.items())
             for r in quote["Rows"]:
                 node=db.session.get(FleetNode,r["Device"])
@@ -536,6 +595,10 @@ def attach_fleet(bp, project_for):
                 r["Tasks"]=[t["Name"] for t in b.get("Tasks",{}).values()
                             if t["Running"] and body["app"] in t["Settings"]]
                 r["Capacity"]=b.get("Capacity",0)
+                r["LocalRevision"] = node.status.get("_local",0) if node else 0
+                r["Seq"] = node.seq if node else 0
+                r["Impact"] = [i for i in node.status.get("impact",[]) if body["app"] in i["apps"]] if node and "impact" in node.status else None
+                r["CurrentVersion"] = b.get("Apps",{}).get(body["app"],{}).get("Version")
             return jsonify(code=0,data=quote)
 
     @bp.post("/<int:pid>/fleet/exception")
@@ -562,7 +625,8 @@ def attach_fleet(bp, project_for):
             elif op in ("cancel","reschedule"):
                 job=FleetJob.query.filter_by(id=text(body,"id"),project=pid,device=device).first_or_404()
                 access(job.op, reconcile=op == "cancel")
-                if n.pending!=job.id or job.state!="queued":
+                legacy_prepare = op=="cancel" and job.state=="preparing" and job.op in SITE_ONLY
+                if n.pending!=job.id or not (job.state=="queued" or legacy_prepare):
                     raise ValueError("只允许修改设备尚未领取的在线订单")
                 if op=="reschedule":
                     if job.op!="deploy":
@@ -571,9 +635,7 @@ def attach_fleet(bp, project_for):
                     note="改期至 "+str(job.due)
                 else:
                     # A released order never left the server. The next order reuses its device sequence.
-                    rev=account.call(dict(scope,Action="state"))["Revision"]
-                    account.call(dict(scope,Action="hardwareFail",Device=device,Hardware=device,ID=job.id,
-                                      Request=os.urandom(16).hex(),Revision=rev))
+                    cancel_unclaimed(scope, job)
                     n.pending=None
                     job.state="cancelled"
                     note=job.reason="领取前取消"
@@ -591,9 +653,13 @@ def attach_fleet(bp, project_for):
     def fleet_history(pid,device):
         scope=scope_for(pid)
         peer(device,pid,scope["Org"])
+        node=FleetNode.query.filter_by(id=device,org=scope["Org"],project=pid).first_or_404()
+        claim=db.session.get(DeviceClaim,device)
+        if not node.seen or now()-node.seen>=25 or claim and claim.frozen:
+            return jsonify(code=0,data=[])
         rows=ControlRecord.query.filter_by(org=scope["Org"],project=pid,kind="events",subject=device).first()
         items=rows.data.get("events",[]) if rows else []
-        return jsonify(code=0,data=[i for i in items if now()-86400<=i["time"]])
+        return jsonify(code=0,data=approved_events(node.status,items))
 
     @bp.post("/<int:pid>/fleet/<rid>/retry")
     @permission_required("ai:edge:list")
@@ -631,11 +697,12 @@ def attach_fleet(bp, project_for):
                 return Response(packet, mimetype="application/octet-stream",
                                 headers={"Cache-Control":"no-store"})
             receipt = message(cert, job.device).get("receipt") or {}
-            if receipt.get("id") != rid or not job.detail["offline"]:
+            if receipt.get("id") != rid or not (job.detail["offline"] or (job.op in SITE_ONLY and job.state=="sent")):
                 raise ValueError("回执与离线订单不匹配")
-            if job.state == "offline" and node.pending == rid:
+            repeated = job.state in ("done","failed")
+            if job.state in ("offline","sent") and node.pending == rid:
                 settle(node, job, receipt, {})
-            return jsonify(code=0, data=public(job))
+            return jsonify(code=0, data=dict(public(job), repeated=repeated))
 
     @bp.post("/<int:pid>/fleet/sample")
     @permission_required("ai:training:edit")
@@ -658,6 +725,7 @@ def attach_fleet(bp, project_for):
                       all(body.get(k) == e.get(k) for k in ("task","app","time"))), None)
         if not event or event["time"] < now()-86400:
             raise ValueError("此告警已超出保留时间，请刷新")
+        check_sample_permission(node, event)
         with Image.open(BytesIO(base64.b64decode(event["image"], validate=True))) as im:
             if im.format != "JPEG" or max(im.size)>640:
                 raise ValueError("图片格式异常")
@@ -679,6 +747,7 @@ def attach_fleet(bp, project_for):
             raise Forbidden("草稿与当前项目不匹配")
         path = target/"raw"/"images"/("review_"+digest+".jpg")
         with serial():
+            check_sample_permission(FleetNode.query.filter_by(id=device, project=pid, org=scope["Org"]).first(),event)
             if path.exists():
                 raise ValueError("此样本已回流到该草稿")
             builds.admit(scope["Org"], scope["Actor"], len(data))
@@ -721,7 +790,7 @@ def attach_fleet(bp, project_for):
             return Response(segment(job,desc,msg.get("offset"),cert),mimetype="application/octet-stream",
                             headers={"Cache-Control":"no-store"})
         status = msg.get("status")
-        if not isinstance(status, dict):
+        if not isinstance(status, dict) or not isinstance(status.get("mediaConsent",{}),dict):
             raise ValueError("遥测数据无效")
         reply = dict(nonce=nonce)
         with serial():
@@ -732,16 +801,20 @@ def attach_fleet(bp, project_for):
                     raise ValueError("过期心跳")
                 node.seen = now()
                 local = node.status.get("_local", 0)
+                claim = db.session.get(DeviceClaim,device)
+                status["events"] = [] if claim and claim.frozen else approved_events(status,status.get("events") or [])[:5]
+                # Never retain a preview after the local permission was withdrawn.
+                if "mediaConsent" in status and (status.get("mediaConsent") or {}).get("preview") is not True:
+                    status.pop("preview", None)
                 node.status = dict(status, _local=local, _seen=[nonce]+recent[:96], _stamp=msg["time"])
                 job = db.session.get(FleetJob, node.pending) if node.pending else None
-                claim=db.session.get(DeviceClaim,device)
-                if status.get("events") and not (claim and claim.frozen):
+                if status.get("events"):
                     archive=ControlRecord.query.filter_by(org=org,project=pid,kind="events",subject=device).first()
                     if not archive:
                         archive=ControlRecord(org=org,project=pid,kind="events",subject=device,actor=0,data={})
                         db.session.add(archive)
-                    unique={(e["task"],e["app"],e["time"]):e for e in status["events"]+archive.data.get("events",[])
-                            if now()-86400<=e["time"]<=now()+90}
+                    unique={(e["task"],e["app"],e["time"]):e for e in
+                            status["events"]+approved_events(status,archive.data.get("events",[]))}
                     archive.data={"events":sorted(unique.values(),key=lambda e:-e["time"])[:100]}
                 if job and not msg.get("keepalive") and not job.detail["offline"] and job.due<=now() and not (claim and claim.frozen and job.state=="queued"):
                     if job.state in ("queued", "sent"):

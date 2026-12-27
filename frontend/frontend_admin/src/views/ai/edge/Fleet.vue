@@ -1,6 +1,6 @@
 <template>
   <section class="fleet panel">
-    <ApplicationShelf v-if="mode==='deploy'&&can('deliver')" :apps="available" :disabled="!valid || busy"
+    <ApplicationShelf v-if="mode==='deploy'&&can('deliver')" :pid="pid" :apps="available" :disabled="!valid || busy"
       :picked="pendingApp?key(pendingApp):''" :missing="missing" @select="begin"/>
     <el-alert v-if="!can('deliver')&&mode==='deploy'" type="info" title="仅可查看已装应用，请联系项目负责人下发。" :closable="false"/>
     <div class="line">
@@ -12,10 +12,15 @@
     </div>
     <el-alert v-if="binding" :closable="false" type="info"
       :title="binding.state==='offline'?'激活包已签发，请在下方原订单下载。带回盒端导入后，再上传回执。':'正在等待盒子确认激活，请保持连接。确认后即可继续下发，无需重复激活。'"/>
+    <div v-if="resumed.length" class="handoff">
+      <b>已找到原订单，请核对进度，无需再次提交。</b>
+      <el-button link type="primary" @click="showOrder(resumed[0])">查看原订单</el-button>
+    </div>
     <div v-if="pendingApp&&!visible" class="handoff">
       <b>已选 {{pendingApp.Name}} · V{{pendingApp.Version}}</b>
       <p v-if="!binding||boxes.length">{{boxes.length?'可继续选择目标盒子和路数。':'先激活一台盒子，完成后回到这里继续。'}}</p>
       <el-button v-if="boxes.length && can('deliver')" :disabled="!valid" type="primary" @click="begin(pendingApp)">继续下发</el-button>
+      <p v-if="draftIssue">当前浏览器不允许保存，请在此页完成下发。</p><p v-else>草稿按账号和项目保存在此浏览器，返回时需重新核对额度。</p>
       <el-button text @click="discard">放弃草稿</el-button>
     </div>
     <el-dialog v-model="showProducts" title="标准应用目录" width="min(780px,94vw)" destroy-on-close>
@@ -51,6 +56,7 @@
       <el-dialog v-model="handoff" title="现场操作指引" width="min(460px,94vw)">
         <p>请复制以下内容交给现场人员。视频地址和本机密码只在盒端填写。</p>
         <el-input type="textarea" readonly :rows="8" :model-value="instructions" @focus="$event.target.select()"/>
+        <el-button type="primary" @click="copyInstructions">复制交接信息</el-button>
       </el-dialog>
       <details v-if="node.online"><summary>设备资源与运行负载</summary><div class="metrics">
         <div v-for="(label,k) in metrics" :key="k">{{ label }}<strong>{{ status[k] }}{{ k==='temperature'?' °C':'%' }}</strong></div>
@@ -100,12 +106,14 @@
         <div class="row" v-for="t in box.Tasks" :key="t.ID">
           <div><b>{{t.Name}} · {{box.Cameras[t.Camera]}}</b>
             <p>{{Object.keys(t.Settings).map(k=>box.Apps[k]?.Name).join('、')}}</p>
+            <p v-for="(info,id) in (status.branches?.[t.ID]||{})" :key="id" class="branch">{{box.Apps[id]?.Name}} V{{info.version}} · {{info.frames}} 帧 · {{stamp(info.lastFrame)}}</p>
             <p v-if="t.Issues">{{ Object.values(t.Issues).join('、') }}</p>
             <img v-if="node.online&&status.preview?.[t.ID]" :src="'data:image/jpeg;base64,'+status.preview[t.ID]" alt="任务画面">
           </div>
           <div><span>{{taskState(t).label}}</span><p v-if="taskState(t).plan">设备时间 {{taskState(t).plan}}</p></div>
         </div>
-        <details v-if="status.events?.length"><summary>近期告警 · {{status.events.length}}</summary><el-button text @click="loadHistory">查看 24 小时内最近 100 条</el-button>
+        <p v-if="status.mediaConsent">现场许可 · 告警图片{{status.mediaConsent.alerts?'允许同步':'仅留本机'}} · 样本回流{{status.mediaConsent.returnSamples?'允许人工复核':'未授权'}} · 远程预览{{status.mediaConsent.preview?'允许申请':'未授权'}}</p>
+        <details v-if="node.online && status.mediaConsent?.alerts && status.events?.length"><summary>近期告警 · {{status.events.length}}</summary><el-button text @click="loadHistory">查看 24 小时内最近 100 条</el-button>
           <div class="line">
             <el-select v-model="filterApp" placeholder="全部应用" clearable><el-option v-for="a in box.Apps" :key="a.ID" :label="a.Name" :value="a.ID"/></el-select>
             <el-select v-model="filterTask" placeholder="全部来源" clearable><el-option v-for="t in box.Tasks" :key="t.ID" :label="t.Name" :value="t.ID"/></el-select>
@@ -114,7 +122,7 @@
           <div class="row" v-for="e in filtered" :key="e.time+e.task+e.app">
             <img :src="'data:image/jpeg;base64,'+e.image" alt="告警图">
             {{stamp(e.time)}} · {{box.Tasks[e.task]?.Name}} · {{box.Apps[e.app]?.Name}} · {{e.objects.map(x=>x.label).join('、')}}
-            <el-button v-if="data.review&&can('operate')" @click="review(e)">复核脱敏样本</el-button>
+            <el-button v-if="data.admin&&data.review&&can('operate')&&status.mediaConsent?.returnSamples&&e.returnSamples" @click="review(e)">复核脱敏样本</el-button>
           </div>
         </details>
         </template>
@@ -148,16 +156,18 @@
         </div>
         <el-button v-if="batch.failed.length&&can('deliver')" @click="redo(batch.failed)">重新预检失败设备</el-button>
       </div>
-      <div class="row" v-for="j in jobs.slice(0,limit)" :key="j.id">
-        <span>{{stamp(j.created)}} · 订单 {{j.id.slice(-8)}} · {{boxes.find(b=>b.ID===j.device)?.Name||j.device.slice(-6)}} · {{j.suite&&j.op==='reboot'?'重启测试平台':names[j.op]}} {{j.app}} {{j.streams?j.streams+" 路":""}} · 批次 {{j.batch?.slice(0,6)}} · 操作人 #{{j.author}}</span>
+      <div class="row" v-for="j in jobs.slice(0,limit)" :key="j.id" :id="'order-'+j.id" :class="{highlight:resumed.includes(j.id)}">
+        <span>{{stamp(j.created)}} · 订单 {{j.id.slice(-8)}} · {{boxes.find(b=>b.ID===j.device)?.Name||j.device.slice(-6)}} · {{j.suite&&j.op==='reboot'?'重启测试平台':names[j.op]}} {{j.app}} {{j.version?'V'+j.version:''}} {{j.streams?j.streams+" 路":""}} · 批次 {{j.batch?.slice(0,6)}} · 操作人 #{{j.author}}</span>
         <b :class="{failed:j.state==='failed'}">{{ j.verify?'回执超时，待核实':j.state==='queued'&&j.due>now?'预约 '+stamp(j.due):stages[j.state] }} {{j.reason}}</b>
-        <div v-if="j.state==='queued'&&allowed(j)">
+        <small v-if="j.legacy&&activeJob(j)">旧现场操作已隔离，不能再次投递。{{['sent','offline'].includes(j.state)?'请从原盒子重导本单回执并上传，无法核实时请联系平台管理员。':'请取消尚未交付的旧指令。'}}</small>
+        <small v-else-if="j.verify">请核对现场记录并恢复连接，保留原订单等待回执，暂不重复操作。</small>
+        <div v-if="(j.state==='queued'||(j.legacy&&j.state==='preparing'))&&allowed(j)">
           <el-button text v-if="j.op==='deploy'&&can('deliver')" @click="exception('reschedule',j)">改期</el-button>
           <el-button text type="danger" @click="exception('cancel',j)">取消订单</el-button>
         </div>
-        <el-button v-if="j.state==='preparing'&&allowed(j)" @click="retry(j)">恢复交付</el-button>
-        <div v-if="j.state==='offline'&&allowed(j)">
-          <el-button text type="primary" :disabled="!!downloading" @click="download(j)">{{downloading===j.id?'已下载 '+received+' MB':'下载离线包'}}</el-button>
+        <el-button v-if="!j.legacy&&j.state==='preparing'&&allowed(j)" @click="retry(j)">恢复交付</el-button>
+        <div v-if="(j.state==='offline'||(j.legacy&&j.state==='sent'))&&allowed(j)">
+          <el-button v-if="!j.legacy" text type="primary" :disabled="!!downloading" @click="download(j)">{{downloading===j.id?'已下载 '+received+' MB':'下载离线包'}}</el-button>
           <label>上传回执 <input type="file" accept=".cms" @change="receipt($event,j)"></label>
         </div>
       </div>
@@ -180,7 +190,7 @@
           </el-radio-group>
           <template v-if="claimMode==='online'">
             <p>打开盒端「应用与授权」，复制当前注册码。请保持盒子与云端连接，等设备返回激活结果。</p>
-            <el-form-item label="设备注册码"><el-input v-model.trim="form.device" autocomplete="off" placeholder="粘贴 PAIR- 开头的注册码" clearable/></el-form-item>
+            <el-form-item label="设备注册码"><el-input v-model.trim="form.device" type="password" show-password autocomplete="off" placeholder="粘贴 PAIR- 开头的注册码" clearable/></el-form-item>
           </template>
           <template v-else>
             <p>在盒端「应用与授权」下载申请文件，生成后 24 小时内上传。云端签发离线包后，由现场人员导入并带回回执。</p>
@@ -208,6 +218,7 @@
             <el-select v-model="group" clearable placeholder="全部分组"><el-option v-for="g in groups" :key="g" :label="g" :value="g"/></el-select>
             <el-checkbox v-model="onlineOnly">仅在线 · {{selected?.Chip||'全部芯片'}}</el-checkbox>
           </el-form-item>
+          <p v-if="selected && incompatible.length">不适配 {{selected.Chip}} 的盒子已隐藏 · {{incompatible.map(b=>b.Name+'（'+b.Chip+'）').join('、')}}。请选择匹配版本或联系发布方补构建。</p>
           <p v-if="!filteredBoxes.length">没有符合条件的盒子，请调整筛选或激活兼容设备。</p>
           <el-button v-if="can('manage')" link type="primary" @click="addBox">保留选择，激活新盒子</el-button>
           <el-checkbox-group v-model="targets">
@@ -217,6 +228,7 @@
             </div>
           </el-checkbox-group>
           <p>已选 {{targets.length}} 台 {{boxes.filter(b=>targets.includes(b.ID)).map(b=>b.Name).join("、")}}。填分配总路数，已装应用只能增配。同一模型由客户账户共享，按选择顺序核算。</p>
+          <el-alert v-if="changes.length" type="warning" title="核对结果有变化，请确认最新结果" :description="changes.join('；')" :closable="false"/>
           <section v-if="quote" ref="summary" class="quote">
             <h3>本次新增 {{quote.Delta.Streams}} 路应用、{{quote.Delta.Models}} 个模型</h3>
             <p>预计剩余应用 {{balance('Streams')}} 路，模型 {{balance('Models')}} 个。已包含在途预留。</p>
@@ -225,7 +237,11 @@
                 <p v-if="row.Reason" class="failed">{{row.Reason}}</p>
                 <template v-else>
                   <p>新增 {{(row.Added||[]).join('、')||'无'}} · 复用 {{(row.Covered||[]).join('、')||'无'}}</p>
-                  <p>使用此应用的运行任务 {{(row.Tasks||[]).join('、')||'无'}} · 接入上限 {{row.Capacity}}</p>
+                  <p>{{row.Online?'在线':'离线，显示上次上报'}} · {{row.CurrentVersion?'V'+row.CurrentVersion+' → ':''}}V{{selected.Version}} · 接入上限 {{row.Capacity}}</p>
+                  <p v-if="!row.Impact">现场依赖待核实，请在盒端确认。</p>
+                  <p v-else-if="row.Impact.length">关联项 · {{row.Impact.map(impactLabel).join('、')}}</p>
+                  <p v-if="row.CurrentVersion&&row.CurrentVersion!==selected.Version">升级可能中断关联服务。请先在现场停用，失败时保留原版，成功后核对参数再启动。</p>
+                  <p v-if="row.Tasks?.length" class="failed">正在运行 · {{row.Tasks.join('、')}}，请先在盒端停止。</p>
                 </template>
               </div>
             </div>
@@ -240,12 +256,19 @@
           <b>影响范围 · {{node.online?'最近一次同步':'离线前的记录'}}</b>
           <p v-if="!affected.length">没有关联任务、服务或已启用的巡检。</p>
           <div v-for="(r,i) in affected" :key="i" class="row">
-            <span>{{({tasks:'任务',services:'服务',patrols:'巡检'})[r.group]}} · {{r.name}}</span>
+            <span>{{impactLabel(r)}}</span>
             <b>{{form.op==='unbind'&&(r.group==='tasks'||r.cascade)?'删除配置':r.group==='patrols'?'停止巡检':'停用并等待重新关联'}}</b>
           </div>
           <p v-if="node.localRevision!==form.localRevision">现场配置已更新，请关闭后重新确认。</p>
         </section>
         <p v-if="['unbind','uninstall'].includes(form.op)">成功回执后预计返还 {{form.op==='unbind'?counts.allocated:box.Apps[form.ID]?.Streams}} 路，模型按账户最后一次引用结算。{{status.impact?'':'影响范围待核实，请先在现场确认。'}}</p>
+        <aside v-if="['unbind','uninstall'].includes(form.op)" class="handoff">
+          <b>将移除 {{removing.map(a=>a.Name+' V'+a.Version).join('、')||'当前设备绑定'}}</b>
+          <p>按当前已安装的应用计算，预计返还 {{refund.released.length}} 个模型<span v-if="refund.released.length"> · {{refund.released.join('、')}}</span></p>
+          <p v-if="refund.shared.length">仍有其他应用引用，继续占用 · {{refund.shared.join('、')}}</p>
+          <p v-if="refund.unknown.length" class="failed">待核对的引用 · {{refund.unknown.join('、')}}</p>
+          <p>其他订单的安装和卸载可能改变引用，最终以收到回执时的用量为准。</p>
+        </aside>
         <el-form-item v-if="form.op==='unbind'" :label="'输入设备编号确认 '+box.ID"><el-input v-model.trim="form.confirm"/></el-form-item>
         <template v-if="maintenance">
           <p v-if="status.suiteSession">仅维护 18791 和配套测试推理服务，整机和原有服务保持运行。请先停止任务、文件作业及巡检。升级失败时恢复原版本。</p>
@@ -272,7 +295,7 @@ import {key,labels,makeRequest} from './catalog'
 import {useRoute} from 'vue-router'
 import {useUserStore} from '../../../store/user'
 import ApplicationShelf from './ApplicationShelf.vue'
-import {readDraft,writeDraft,matchRelease,restoreTargets} from './delivery'
+import {readDraft,writeDraft,matchRelease,restoreTargets,releaseEstimate,impactLabel,quoteChanges} from './delivery'
 const route=useRoute(),store=useUserStore()
 const props=defineProps({customer:Number,valid:Boolean,state:Object,pid:Number,can:Function,mode:String,projects:Array})
 const emit=defineEmits(['refresh'])
@@ -303,8 +326,11 @@ async function publishProduct(){
 }
 const node=computed(()=>data.value.nodes[box.value?.ID]||{})
 const status=computed(()=>node.value.status||{})
+const removing=computed(()=>Object.values(box.value?.Apps||{}).filter(a=>form.value?.op==='unbind'||a.ID===form.value?.ID))
+const refund=computed(()=>releaseEstimate(removing.value,props.state.ModelRefs||props.state.Refs))
 const affected=computed(()=>(status.value.impact||[]).filter(r=>form.value?.op==='unbind'||r.apps.includes(form.value?.ID)))
 const actionName=op=>op==='reboot'&&status.value.suiteSession?'重启测试平台':names[op]
+const activeJob=j=>['preparing','sent','offline','queued'].includes(j.state)
 const jobs=computed(()=>data.value.jobs)
 const binding=computed(()=>jobs.value.find(j=>j.op==='bind'&&['queued','sent','offline','preparing'].includes(j.state)))
 const batches=computed(()=>{
@@ -335,18 +361,31 @@ const available=computed(()=>props.state.Apps.filter(a=>a.Contract))
 const choices=computed(()=>available.value.filter(a=>!form.value?.ID||(a.ID===form.value.ID&&a.Version>=box.value.Apps[a.ID].Version)))
 const selected=computed(()=>choices.value.find(a=>key(a)===release.value))
 const summary=ref(),orders=ref(),handoff=ref(false)
+const changes=ref([]),resumed=ref([]),draftIssue=ref(false)
 const draftSaved=ref(readDraft(store,props.customer,props.pid))
 const pendingApp=computed(()=>matchRelease(available.value,draftSaved.value?.app,draftSaved.value?.version))
 const missing=ref(false)
-const allowed=j=>props.can(['deploy','rollback','uninstall'].includes(j.op)?'deliver':'manage')
+const allowed=j=>props.can(j.legacy?'operate':['deploy','rollback','uninstall'].includes(j.op)?'deliver':'manage')
 const instructions=computed(()=>[
   props.projects.find(p=>p.id===props.pid)?.name+' · '+box.value?.Name+' · 尾号 '+box.value?.ID.slice(-6),
-  ...Object.values(box.value?.Apps||{}).map(a=>a.Name+' V'+a.Version+' · 已分配 '+a.Streams+' 路'),
+  ...Object.values(box.value?.Apps||{}).map(a=>{
+    const order=jobs.value.find(j=>j.device===box.value.ID&&j.appId===a.ID&&j.version===a.Version&&j.state==='done')
+    return a.Name+' V'+a.Version+' · 已分配 '+a.Streams+' 路'+(order?' · 订单尾号 '+order.id.slice(-8):'')
+  }),
   '请在现场网络登录这台盒子的边缘平台。添加摄像头，创建任务，选择应用并启动。请在预览页确认画面和检测结果。'
 ].join('\n'))
+async function copyInstructions(event){
+ const area=event.currentTarget.closest('.el-dialog').querySelector('textarea')
+ area.focus();area.select()
+ try{
+   if(navigator.clipboard)await navigator.clipboard.writeText(instructions.value)
+   else if(!document.execCommand('copy'))throw Error()
+   ElMessage.success('已复制交接信息')
+ }catch{ElMessage.info('已选中文本，请手动复制')}
+}
 function saveDraft(d){
   draftSaved.value=d
-  writeDraft(store,props.customer,props.pid,d)
+  draftIssue.value=writeDraft(store,props.customer,props.pid,d)===false
 }
 function discard(){saveDraft(null);missing.value=false}
 function remember(){
@@ -386,6 +425,7 @@ const quote=ref(),allocation=ref({}),group=ref(''),onlineOnly=ref(false),history
 const groups=computed(()=>[...new Set(boxes.value.map(b=>b.Group))])
 const currentStreams=b=>b.Apps[selected.value?.ID]?.Streams||0
 const balance=k=>quote.value.Limits[k]===-1?'无限制':quote.value.Limits[k]-quote.value.Held[k]
+const incompatible=computed(()=>boxes.value.filter(b=>b.Chip!==selected.value?.Chip))
 const filteredBoxes=computed(()=>boxes.value.filter(b=>(!group.value||b.Group===group.value)&&(!onlineOnly.value||data.value.nodes[b.ID]?.online)&&(!selected.value||b.Chip===selected.value.Chip)))
 watch([targets,release,allocation,due,()=>form.value?.offline],()=>{quote.value=null},{deep:true})
 watch(release,()=>{
@@ -393,11 +433,13 @@ watch(release,()=>{
   for(const b of boxes.value)allocation.value[b.ID]=Math.max(currentStreams(b),1)
 })
 watch([release,targets,allocation],remember,{deep:true,flush:'post'})
-watch(chosen,()=>{history.value=[]})
+watch([chosen,()=>status.value.mediaConsent?.epoch,()=>node.value.online],()=>{
+ history.value=[];reviewing.value=false;sample.value=null;filterTask.value='';filterApp.value=''
+})
 async function loadHistory(){
- const id=box.value.ID
+ const id=box.value.ID,epoch=status.value.mediaConsent?.epoch
  const res=await request.get(url+'/'+id+'/history')
- if(box.value?.ID===id)history.value=res.data
+ if(box.value?.ID===id&&node.value.online&&epoch===status.value.mediaConsent?.epoch)history.value=res.data
 }
 const claimMode=ref('online')
 let fileRead=0
@@ -475,29 +517,57 @@ async function load(){
     data.value=res.data
     now.value=Date.now()/1000
     const sig=jobs.value.map(j=>j.id+j.state).join()+Object.values(data.value.nodes).map(n=>n.localRevision).join()
-    if(signature!==undefined&&signature!==sig){quote.value=null;emit('refresh')}
+    if(signature!==undefined&&signature!==sig)emit('refresh')
     signature=sig
     if(box.value)chosen.value=box.value.ID
   }finally{
     if(!closed)timer=setTimeout(load,status.value.preview?550:4500)
   }
 }
+async function showOrder(id){
+  const idx=jobs.value.findIndex(j=>j.id===id)
+  if(idx<0)return ElMessage.info('当前项目没有找到这笔近期订单，请核对项目或查看账户流水。')
+  limit.value=Math.max(idx+1,limit.value)
+  await nextTick()
+  document.getElementById('order-'+id)?.scrollIntoView({block:'center'})
+}
 onMounted(async()=>{
+  if(boxes.value.some(b=>b.ID===route.query.device))chosen.value=route.query.device
   await load()
-  if(closed||props.mode!=='deploy'||!props.can('deliver'))return
+  if(closed)return
+  if(route.query.order){
+    if(jobs.value.some(j=>j.id===route.query.order))resumed.value=[route.query.order]
+    return showOrder(route.query.order)
+  }
+  if(props.mode!=='deploy'||!props.can('deliver'))return
+  const d=draftSaved.value
+  if(Array.isArray(d?.requests)){
+    const matched=jobs.value.filter(j=>d.requests.includes(j.id)&&j.op==='deploy'&&j.appId===d.app&&j.version===d.version)
+    if(matched.length){
+      resumed.value=matched.map(j=>j.id)
+      const remaining=d.targets.filter(id=>!matched.some(j=>j.device===id))
+      saveDraft(remaining.length?{...d,targets:remaining,requests:[]}:null)
+      return showOrder(resumed.value[0])
+    }
+  }
   const {app,version}=route.query
   const exact=matchRelease(available.value,app,version)
   if((app||version)&&!exact){
     missing.value=true
     return
   }
-  if(exact&&props.valid && !jobs.value.some(j=>j.op==='deploy'&&j.appId===app&&String(j.version)===version&&['queued','sent','offline','preparing'].includes(j.state)))await begin(exact)
+  const inFlight=jobs.value.filter(j=>j.op==='deploy'&&j.appId===app&&String(j.version)===version&&activeJob(j))
+  if(inFlight.length){
+    resumed.value=inFlight.map(j=>j.id)
+    return showOrder(resumed.value[0])
+  }
+  if(exact&&props.valid)await begin(exact)
   else missing.value=!!draftSaved.value&&!pendingApp.value
 })
 onBeforeUnmount(()=>{closed=true;clearTimeout(timer)})
 function open(op,item={}){
   const b=box.value
-  quote.value=null;group.value='';onlineOnly.value=false
+  quote.value=null;changes.value=[];group.value='';onlineOnly.value=false
   allocation.value=Object.fromEntries(boxes.value.map(x=>[x.ID,x.Apps[item.ID]?.Streams||1]))
   claimMode.value='online'
   form.value={op,request:makeRequest(),device:op==='bind'?'':b?.ID,ID:item.ID||'',Name:item.Name||'',Group:b?.Group||'默认组',
@@ -524,29 +594,53 @@ async function submit(){
     const a=selected.value
     if(!a||!targets.value.length)return ElMessage.warning('请选择版本和目标设备')
     if(targets.value.some(id=>data.value.nodes[id]?.pending||data.value.nodes[id]?.frozen))return ElMessage.warning('所选设备有待确认订单或已冻结，请先核对状态')
-    if(!quote.value){
-      busy.value=true
-      try{
-        const r=await request.post(url+'/quote',{app:a.ID,version:a.Version,targets:targets.value.map(device=>({device,streams:allocation.value[device]}))},{timeout:60000})
-        quote.value=r.data
+    if(busy.value)return
+    const before=quote.value
+    busy.value=true
+    try{
+      const r=await request.post(url+'/quote',{app:a.ID,version:a.Version,targets:targets.value.map(device=>({device,streams:allocation.value[device]}))},{timeout:60000})
+      if(closed||form.value!==f||!visible.value)return
+      quote.value=r.data
+      changes.value=before?quoteChanges(before,r.data):[]
+      if(!before||changes.value.length){
         await nextTick()
         summary.value?.scrollIntoView({block:'nearest'})
-      }finally{busy.value=false}
-      return
-    }
+        return
+      }
+    }catch{quote.value=null;return}
+    finally{busy.value=false}
     const accepted=quote.value.Rows.filter(r=>r.Accepted)
     if(!accepted.length)return ElMessage.warning('没有通过预检的目标，请调整设备和路数')
     if(accepted.length<targets.value.length&&!await ElMessageBox.confirm('仅向通过预检的 '+accepted.length+' 台设备下发？','存在未通过的设备').catch(()=>false))return
-    list=accepted.map(({Device:device},i)=>({...f,device,batch:f.request,request:i?makeRequest():f.request,seq:data.value.nodes[device]?.seq,localRevision:data.value.nodes[device]?.localRevision,
+    if(!quote.value||closed)return
+    list=accepted.map(({Device:device,Seq,LocalRevision},i)=>({...f,device,batch:f.request,request:i?makeRequest():f.request,seq:Seq,localRevision:LocalRevision,
+      quoteRevision:quote.value.Revision+i,reviewedDigest:quote.value.Digest,
       App:{ID:a.ID,Version:a.Version,Streams:allocation.value[device]},due:!f.offline&&due.value?Math.floor(due.value.getTime()/1000):0}))
   }
 
+  if(f.op==='deploy'){
+    remember()
+    saveDraft({...draftSaved.value,requests:list.map(b=>b.request)})
+  }
+  if(['uninstall','unbind'].includes(f.op))f.quoteRevision=props.state.Revision
   const rejected=[]
   let sent=0
   busy.value=true
   try{
     for(const body of list){
-      try{await request.post(url,body,{timeout:90000});sent++}catch{if(list.length===1)return;rejected.push(body.device)}
+      try{await request.post(url,body,{timeout:90000});sent++}
+      catch(err){
+        if(f.op==='deploy'){
+          quote.value=null
+          if(!err.response||err.response.status>=500){
+            visible.value=false
+            ElMessage.warning('提交结果待核对，先查看原订单。刷新后会按请求编号恢复进度。')
+            return
+          }
+          if(list.length===1){f.request=makeRequest();remember();return}
+        }else return
+        rejected.push(body.device)
+      }
     }
     if(sent===list.length)ElMessage.success('已提交，请查看盒端执行结果')
     else {
@@ -557,7 +651,7 @@ async function submit(){
       return
     }
     visible.value=false
-    if(f.op==='deploy')discard()
+    if(f.op==='deploy'){resumed.value=list.map(b=>b.request);discard()}
   }finally{
     busy.value=false
     await load()
@@ -588,7 +682,10 @@ async function receipt(e,j){
   if(!file)return
   if(!file.size||file.size>2000000)return ElMessage.warning('请选择有效的 CMS 回执，大小不超过 2 MB')
   const packet=await file.arrayBuffer()
-  await request.post(url+'/'+j.id+'/file',packet,{headers:{'Content-Type':'application/octet-stream'}})
+  const {data:result}=await request.post(url+'/'+j.id+'/file',packet,{headers:{'Content-Type':'application/octet-stream'}})
+  if(result.repeated)ElMessage.info('这笔订单已处理，未重复结算')
+  else if(result.state==='done')ElMessage.success('回执已核对，订单已完成')
+  else if(result.state==='failed')ElMessage.warning(result.reason||'盒端未完成操作，请核对失败原因')
   await load()
   emit('refresh')
 }
@@ -608,6 +705,8 @@ async function receipt(e,j){
 .line{margin:12px 0}.row{font-size:14px;border-bottom:1px solid var(--el-border-color-lighter);padding:10px 0}
 .metrics{background:var(--el-fill-color-light);padding:15px;border-radius:8px;font-size:13px}
 .metrics strong{display:block;margin-top:6px;font-size:16px}
+.highlight{box-shadow:inset 3px 0 var(--el-color-primary);padding-left:10px;background:var(--el-color-primary-light-9)}
+.branch{font-size:13px;color:var(--el-text-color-secondary)}
 .chooser{max-width:310px}.failed{color:var(--el-color-danger)}
 fieldset{min-width:0;border:0;padding:0}fieldset:disabled{opacity:.68;pointer-events:none}
 img{max-width:280px;width:100%;border-radius:6px}
