@@ -84,7 +84,7 @@
         <el-button link type="primary" @click="go('aiProjects')">项目中心</el-button>
         <el-button v-if="user.hasPerm('ai:resource:list')" link type="primary" @click="go('resources')">资源中心</el-button>
       </section>
-      <section class="runs">
+      <section ref="runPanel" class="runs" tabindex="-1">
         <header><h3>盒子模型训练与构建 <small>{{project.name}} · 最近 {{runs.length}} 条 · {{updated}}</small></h3><el-button @click="load()">刷新</el-button></header>
         <p>此处记录盒子模型的训练、评测和构建。<el-button link type="primary" @click="go('aiProjects',{tab:1})">查看常规项目训练</el-button></p>
         <el-empty v-if="!runs.length" description="提交后，可在这里跟踪训练、评测和芯片构建进度"/>
@@ -99,10 +99,11 @@
           <p v-if="r.error" class="error">{{r.error}}</p>
           <div v-if="r.evidence.release" class="metrics">
             <div><small>模型版本</small><b>#{{r.evidence.family}} · V{{r.evidence.version}}</b></div>
-            <div><small>验证集</small><b>{{r.evidence.images}} 张</b></div>
-            <div><small>平均精度 AP50</small><b>{{percent(r.evidence.map50)}}</b></div>
+            <div><small>验证集</small><b>{{r.plan.onnx?'未评估':r.evidence.images+' 张'}}</b></div>
+            <div><small>平均精度 mAP50</small><b>{{percent(r.evidence.map50)}}</b></div>
             <div><small>类别与解码</small><b>已校验</b></div>
           </div>
+          <p v-if="!r.plan.onnx&&r.evidence.images!=null&&r.evidence.images<10">验证样本较少，此结果仅供流程验证，请在代表性数据上复测。</p>
           <div class="actions">
             <el-button v-if="r.evidence.bmodel && user.hasPerm('ai:pipeline:query')" link type="primary"
               @click="router.push({name:'publications',query:{project:pid,model:r.evidence.release}})">用这个模型制作应用</el-button>
@@ -153,7 +154,7 @@
 import {preferredProject,rememberProject} from './projects/history.js'
 import {requestedItem,quotaHint} from './pipeline/authoring.js'
 import SampleCheck from './pipeline/SampleCheck.vue'
-import {computed, onMounted, onUnmounted, ref} from 'vue'
+import {computed, nextTick, onMounted, onUnmounted, ref} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import request from '../../api/request'
@@ -161,7 +162,7 @@ import {useUserStore} from '../../store/user'
 
 const route=useRoute(),router=useRouter(),user=useUserStore()
 const device=ref('cpu'),gpu=ref(false),weights=ref([])
-const quota=ref(),notice=ref(""),extra=ref([]),updated=ref(""),pid=ref(), projects=ref([]), datasets=ref([]), runs=ref([]), busy=ref(false)
+const runPanel=ref(),quota=ref(),notice=ref(""),extra=ref([]),updated=ref(""),pid=ref(), projects=ref([]), datasets=ref([]), runs=ref([]), busy=ref(false)
 const mode=ref('recommended'), target=ref('BM1684X'), dataset=ref(), parent=ref(null)
 const source=ref(),imports=ref([]),batch=ref(2),size=ref(640),augmentation=ref("standard")
 const epochs=ref(3),optimizer=ref('SGD'),lr=ref(.01),confidence=ref(.25),iou=ref(.45)
@@ -179,7 +180,7 @@ const parents=computed(()=>runs.value.filter(r=>r.evidence.release && datasets.v
 const states={queued:'排队中',training:'训练中',paused:'已暂停',cancelled:'已取消',evaluating:'导出与评测中',compiling:'芯片构建中',failed:'未完成',compile_failed:'芯片构建失败',ready:'ONNX 已发布'}
 const titles={initial:'初始权重',checkpoint:'训练断点',best:'最佳权重',onnx:'ONNX',bmodel:'BMODEL'}
 const actions={pause:'暂停',cancel:'取消任务',resume:'继续训练',retry:'重试'}
-const status=r=>r.command?actions[r.command]+'中':r.evidence.bmodel?'已构建 · 待实机验收':states[r.state]
+const status=r=>r.command?actions[r.command]+'中':r.evidence.bmodel?'已构建 · 可制作应用':states[r.state]
 const percent=v=>v==null?'—':(100*v).toFixed(2)+'%'
 const delta=(v,b)=>v==null||b==null?'':(v>b?'+':'')+((v-b)*100).toFixed(2)+' 个百分点'
 const go=(name,query={})=>router.push({name,query:{project:pid.value,...query}})
@@ -241,6 +242,11 @@ async function send(suffix,body){
     await request.post(path()+suffix,body)
     ElMessage.success(suffix?'操作已提交':body.onnx?'已加入构建队列':'已加入训练队列')
     await load()
+    if(!suffix){
+      await nextTick()
+      runPanel.value?.focus({preventScroll:true})
+      runPanel.value?.scrollIntoView({block:'start'})
+    }
   }finally{busy.value=false}
 }
 async function sample(){

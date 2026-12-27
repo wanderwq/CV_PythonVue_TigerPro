@@ -19,7 +19,7 @@ const dag={projectId:7,nodes:['source.rtsp','detect.yolo','logic.alert','sink.db
   edges:[['n0','n1'],['n1','n2'],['n2','n3'],['n2','n4']],custom:'retain'}
 const versions=[]
 const publication='/api/ai/projects/7/publications'
-let checked,advancedDag
+let checked,advancedDag,trainingRequest
 page.on('console',msg=>{if(msg.type()==='error') console.log(msg.text())})
 page.on('pageerror',e=>errors.push(e.message))
 await page.route('**/*',async route=>{
@@ -38,6 +38,10 @@ await page.route('**/*',async route=>{
       '/api/ai/pipeline/12/versions':versions.map(v=>({...v,dag:advancedDag||dag})),
       [publication]:{models:[model],versions,direct:false}
     }[key]??{rows:[],total:0}
+    if(key==='/api/ai/projects/7/builds'&&req.method()==='POST'){
+      trainingRequest=req.postDataJSON()
+      result=run
+    }
     if(key===publication+'/indicator'){
       const submitted=req.postDataJSON()
       assert.equal(submitted.model,4)
@@ -66,6 +70,14 @@ try{
   await page.goto(origin+'/ai/builds?project=7&dataset=404')
   await page.getByText(/所选数据版本已失效/).waitFor()
   assert.equal(await page.getByRole('button',{name:'核对并开始训练'}).isDisabled(),true)
+  await page.goto(origin+'/ai/builds?project=7&dataset=9')
+  await page.getByText('核对并开始训练').click()
+  await page.locator('.el-message-box button.el-button--primary').click()
+  await page.locator('.runs:focus').waitFor()
+  assert.equal(trainingRequest.dataset,9)
+  assert.equal(trainingRequest.device,'cpu')
+  const pos=await page.locator('.runs article').boundingBox()
+  assert.ok(pos.y>64&&pos.y+pos.height<=768)
   await page.getByText('用这个模型制作应用').click()
   await page.locator('.goals button').filter({hasText:'聚集提醒'}).click()
   await page.getByRole('button',{name:/下一步/}).click()
