@@ -40,7 +40,9 @@
         <el-form-item><el-button :loading="busy" type="primary" @click="publishProduct">发布配置 v{{product.previous+1}}</el-button></el-form-item>
       </el-form>
     </el-dialog>
-    <el-empty v-if="!boxes.length&&!binding" description="在盒端「应用与授权」复制 PAIR 注册码或导出激活申请，然后选择在线或离线激活。"/>
+    <el-empty v-if="!boxes.length&&!binding" :description="can('manage')?'安装后在盒端「应用与授权」复制注册码，或导出离线申请文件。':'项目还没有设备，请联系有设备管理权限的项目负责人激活盒子。'">
+      <router-link :to="{name:'v5Health',query:{customer,project:pid}}">还没安装？查看安装与自检步骤</router-link>
+    </el-empty>
     <div v-if="boxes.length" class="line">
       <el-select v-model="chosen" class="chooser" placeholder="选择设备">
         <el-option v-for="b in boxes" :key="b.ID" :value="b.ID" :label="b.Name+' · '+b.Group"/>
@@ -196,8 +198,8 @@
             <el-radio-button value="file">离线激活</el-radio-button>
           </el-radio-group>
           <template v-if="claimMode==='online'">
-            <p>打开盒端「应用与授权」，复制当前注册码。请保持盒子与云端连接，等设备返回激活结果。</p>
-            <el-form-item label="设备注册码"><el-input v-model.trim="form.device" type="password" show-password autocomplete="off" placeholder="粘贴 PAIR- 开头的注册码" clearable/></el-form-item>
+            <p>在盒端打开「应用与授权」，等当前注册码登记成功再复制。激活期间请保持盒子联网。</p>
+            <el-form-item label="设备注册码" :error="form.device ? onlineCodeHint(form.device) : ''"><el-input v-model.trim="form.device" type="password" show-password autocomplete="off" placeholder="粘贴 PAIR- 开头的注册码" clearable @input="claimIssue=''"/></el-form-item>
           </template>
           <template v-else>
             <p>在盒端「应用与授权」下载申请文件，生成后 24 小时内上传。云端签发离线包后，由现场人员导入并带回回执。</p>
@@ -216,11 +218,12 @@
               </div>
             </el-form-item>
           </template>
+          <el-alert v-if="claimIssue" type="warning" :title="claimIssue" :closable="false"/>
           <p>确认后预留 1 台，收到有效回执后占用设备额度。应用和模型在下发时另行分配。</p>
         </template>
         <el-select v-else-if="form.op==='move'" v-model="form.destination" placeholder="迁移空设备到同一客户的其他项目"><el-option v-for="p in projects.filter(p=>p.id!==pid&&p.manage)" :key="p.id" :value="p.id" :label="p.name"/></el-select>
         <p v-else-if="form.op!=='deploy'">{{box?.Name}} · {{box?.SN}} {{subject}}</p>
-        <el-form-item v-if="form.op==='bind'" label="名称"><el-input v-model.trim="form.Name"/></el-form-item>
+        <el-form-item v-if="form.op==='bind'" label="名称" required><el-input v-model.trim="form.Name" maxlength="90" placeholder="例如 仓库一号盒子"/></el-form-item>
         <el-form-item v-if="['bind','group'].includes(form.op)" label="设备分组"><el-input v-model.trim="form.Group"/></el-form-item>
         <template v-if="form.op==='deploy'">
           <p>当前项目 · {{projects.find(p=>p.id===pid)?.name}}　核对目标设备和路数后再下发</p>
@@ -326,7 +329,7 @@ import {computed,onMounted,onBeforeUnmount,ref,watch} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import request from '../../../api/request'
 import { nextTick } from 'vue'
-import {parseClaim,deviceUsage,taskDisplay} from './activation'
+import {parseClaim,deviceUsage,taskDisplay,onlineCodeHint,activationFailure} from './activation'
 import {key,labels,makeRequest} from './catalog'
 import {useRoute} from 'vue-router'
 import {useUserStore} from '../../../store/user'
@@ -498,11 +501,12 @@ async function loadHistory(){
  const res=await request.get(url+'/'+id+'/history')
  if(box.value?.ID===id&&node.value.online&&epoch===status.value.mediaConsent?.epoch)history.value=res.data
 }
-const claimMode=ref('online'),proof=ref(null),checkingClaim=ref(false)
+const claimMode=ref('online'),proof=ref(null),checkingClaim=ref(false),claimIssue=ref('')
 const claimExpired=computed(()=>!!proof.value&&now.value>=proof.value.localExpiry)
 let fileRead=0
 function resetClaim(){
   fileRead++
+  claimIssue.value=''
   proof.value=null
   checkingClaim.value=false
   form.value.device=''
@@ -686,6 +690,7 @@ function open(op,item={}){
   quote.value=null;changes.value=[];group.value='';onlineOnly.value=false
   allocation.value=Object.fromEntries(boxes.value.map(x=>[x.ID,x.Apps[item.ID]?.Streams||1]))
   claimMode.value='online'
+  claimIssue.value=''
   proof.value=null
   checkingClaim.value=false
   fileRead++
@@ -701,12 +706,14 @@ function open(op,item={}){
   visible.value=true
 }
 async function submit(reviewOnly=false){
+  if(busy.value)return
   const f=form.value
   if(f.op==='bind'){
+    claimIssue.value=''
     now.value=Date.now()/1000
     if(claimMode.value==='file'&&(!proof.value||claimExpired.value))return ElMessage.warning('请重新导出有效的盒端申请')
     if(claimMode.value==='file'&&!f.application)return ElMessage.warning('请先选择离线申请文件')
-    if(!/^PAIR-[0-9A-Fa-f]{32}$/.test(f.device))return ElMessage.warning('请复制盒端完整的 PAIR 注册码。套餐授权码请在“套餐与用量”激活')
+    if(claimMode.value==='online'&&onlineCodeHint(f.device))return ElMessage.warning(onlineCodeHint(f.device))
     if(!f.Name||!f.Group)return ElMessage.warning('请填写设备名称与分组')
   }
   if(f.op==='unbind'&&f.confirm!==box.value.ID)return ElMessage.warning('请核对并输入完整设备编号')
@@ -774,6 +781,9 @@ async function submit(reviewOnly=false){
           if(list.length===1){f.request=makeRequest();remember();return}
         }else{
           if(bindingDraft&&err.response?.status<500)saveDraft(bindingDraft)
+          if(f.op==='bind'&&form.value===f) {
+            claimIssue.value=activationFailure(err.response?.status,err.response?.data?.message,!!f.offline)
+          }
           return
         }
       }

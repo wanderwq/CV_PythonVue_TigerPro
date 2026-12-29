@@ -15,6 +15,7 @@
 <script setup>
 import {ref, watch} from 'vue'
 import {labels,fields} from './catalog.js'
+import {formatExpiry} from '../accountUsage.js'
 const props=defineProps({events:{type:Array,required:true}})
 const page=ref(1)
 watch(()=>props.events.length,()=>page.value=1)
@@ -22,7 +23,7 @@ function delta(row){
   if(row.Action==='activate'){
     const changes=fields.filter(([k])=>row.Added?.[k]).map(([k,name,unit])=>
       name+(row.Added[k]===-1?'无限制':' +'+row.Added[k]+unit))
-    return ['续期 '+row.Months+' 个月，至 '+new Date(row.Until*1000).toLocaleDateString('zh-CN'),...changes].join(' · ')
+    return ['续期 '+row.Months+' 个月，至 '+(formatExpiry(row.Until)||'—'),...changes].join(' · ')
   }
   return fields.filter(([k])=>row.Delta[k]).map(([k,name])=>name+' '+(row.Delta[k]>0?'+':'')+row.Delta[k]).join(' · ')||'—'
 }

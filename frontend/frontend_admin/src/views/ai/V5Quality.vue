@@ -7,11 +7,12 @@
       </el-select>
       <el-button @click="reload">刷新</el-button>
     </div>
-    <el-alert v-if="failed" type="error" title="无法读取项目列表，请检查当前组织与权限后刷新。" :closable="false"/>
+    <el-alert v-if="failed" type="error" :title="failed" :closable="false"/>
     <el-empty v-else-if="!loading&&!project" :description="projects.length?'请选择有权限的项目':'暂无可访问的项目，请先在首页选择使用方式'">
       <router-link to="/index">返回首页</router-link>
     </el-empty>
     <template v-if="project">
+      <p v-if="!roles.market&&(!route.query.tab||route.query.tab==='market')" class="q-hint">当前身份没有应用下发权限，无法查看商城。请联系管理员开通，或使用下方已授权的功能。</p>
       <el-tabs :model-value="tab" @update:model-value="name=>navigate(name,project.id)">
         <el-tab-pane v-for="t in tabs" :key="t.id" :name="t.id" :label="t.label"/>
       </el-tabs>
@@ -32,7 +33,7 @@ import Reports from './quality/Reports.vue'
 import Compatibility from './quality/Compatibility.vue'
 
 const user=useUserStore(), route=useRoute(), router=useRouter()
-const loading=ref(false),failed=ref(false),projects=ref([]),roles=ref({}),generation=ref(0)
+const loading=ref(false),failed=ref(''),projects=ref([]),roles=ref({}),generation=ref(0)
 const project=computed(()=>route.query.project==null?preferredProject(user,projects.value):
   projects.value.find(p=>String(p.id)===route.query.project))
 const tabs=computed(()=>[
@@ -49,13 +50,17 @@ async function reload(){
   const stamp=++generation.value
   loading.value=true
   projects.value=[]
-  failed.value=false
+  failed.value=''
   try{
     const {data}=await request.get('/ai/v5/quality/projects')
     if(stamp!==generation.value)return
     roles.value=data.roles
     projects.value=data.projects
-  }catch{if(stamp===generation.value)failed.value=true}
+  }catch(error){
+    if(stamp===generation.value)failed.value=error.response?.status===403
+      ?'当前身份无权访问商城与质量功能，请切换工作组织或联系管理员开通权限。'
+      :'无法读取项目列表，请检查连接后刷新。'
+  }
   finally{if(stamp===generation.value)loading.value=false}
 }
 watch(()=>user.contextRevision,reload,{immediate:true})

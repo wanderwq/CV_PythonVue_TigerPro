@@ -1,5 +1,13 @@
 <template>
   <section v-loading="loading">
+    <div v-if="section==='live'" class="shelf-entry">
+      <div>
+        <strong>使用项目已有应用</strong>
+        <div class="q-hint" v-if="shelf">到下发页选择收到的应用、标准应用或已发布版本，再选择盒子并核对额度。</div>
+        <div class="q-hint" v-else>{{ project.manage?'当前身份缺少盒子查看或应用下发权限，请联系管理员。':'请联系项目负责人选择应用并下发到盒子。' }}</div>
+      </div>
+      <router-link v-if="shelf" :to="shelf">选择已有应用</router-link>
+    </div>
     <div class="q-row">
       <el-radio-group v-model="section">
         <el-radio-button value="live">已上架 {{ live.length }}</el-radio-button>
@@ -14,8 +22,10 @@
     <p class="q-hint" v-if="section==='live'">仅展示本项目有权使用且通过实机评测审核的版本。取得应用免费，分配到盒子时再核对路数和新增模型。</p>
     <p class="q-hint" v-else-if="section==='draft'">先核对适用场景和依赖，再由项目负责人提交实测报告，平台独立审核。模型库里的权重不会直接上架。</p>
     <p class="q-hint" v-else>下架只停止新安装。请根据维护说明安排现有盒子的升级或回退。</p>
-    <el-empty v-if="!loading&&!visible.length" :description="failed?'应用清单读取失败，请刷新重试':scene||search?'没有匹配的版本':section==='live'?'当前项目还没有审核上架的应用':'暂无此类应用'">
-      <router-link v-if="!live.length&&section==='live'" :to="{name:'edgeDeploy',query:{project:project.id,customer:project.org}}">查看原有已授权应用</router-link>
+    <el-empty v-if="!loading&&!visible.length" :image-size="76"
+              :description="failed?'商城清单读取失败':scene||search?'没有匹配的版本':section==='live'?'当前项目暂无审核上架的应用':'暂无此类应用'">
+      <el-button v-if="failed" @click="load">重新加载</el-button>
+      <el-button v-else-if="scene||search" @click="scene='';search=''">清空筛选</el-button>
     </el-empty>
     <div class="q-grid">
       <article v-for="item in visible" :key="item.key" class="q-panel offer">
@@ -28,7 +38,7 @@
         <div class="q-row actions">
           <el-button @click="open(item)">查看条件与证据</el-button>
           <el-button v-if="item.entry.state==='listed'&&project.manage" type="primary" :disabled="!!item.error" @click="transition(item,'acquire')">取得应用</el-button>
-          <el-button v-if="item.entry.state==='acquired'" type="primary" :disabled="!!item.error" @click="deliver(item)">预检下发</el-button>
+          <el-button v-if="item.entry.state==='acquired'&&shelf" type="primary" :disabled="!target(item)" @click="deliver(item)">预检下发</el-button>
           <el-button v-if="roles.evaluation&&section==='draft'" @click="$emit('navigate','evaluation',item.key)">业务评测</el-button>
         </div>
       </article>
@@ -93,11 +103,16 @@ import {useRouter} from 'vue-router'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import ApplicationExample from '../edge/ApplicationExample.vue'
 import request from '../../../api/request'
+import {useUserStore} from '../../../store/user'
+import {marketDelivery} from './marketDelivery'
 import Metrics from './Metrics.vue'
 
 const props=defineProps({base:String,project:Object,roles:Object})
 defineEmits(['navigate'])
 const router=useRouter()
+const user=useUserStore()
+const target=item=>marketDelivery(user,props.project,props.roles,item)
+const shelf=computed(()=>target())
 const loading=ref(false),failed=ref(false),items=ref([]),reports=ref([]),selected=ref(),drawer=ref(false)
 const section=ref('live'),scene=ref(''),search=ref(''),form=ref({}),review=ref(''),notice=ref('')
 const entry=computed(()=>selected.value?.entry)
@@ -143,11 +158,17 @@ async function transition(item,action,extras={}){
   }catch{}finally{loading.value=false}
 }
 function deliver(item){
-  router.push({name:'edgeDeploy',query:{project:props.project.id,customer:props.project.org,app:item.app.ID,version:item.app.Version}})
+  const to=target(item)
+  if(to)router.push(to)
 }
 onMounted(load)
 </script>
 <style scoped>
+.shelf-entry{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:18px;padding:14px 16px;background:var(--el-color-primary-light-9);border-radius:10px}
+.shelf-entry>div{flex:1 1 280px;min-width:0}
+.shelf-entry a{box-sizing:border-box;color:var(--el-color-white);background:var(--el-color-primary);border-radius:6px;padding:8px 16px;text-align:center;text-decoration:none}
+.shelf-entry a:hover{background:var(--el-color-primary-dark-2)}
+@media(max-width:520px){.shelf-entry a{width:100%}}
 .offer{display:flex;flex-direction:column}
 .offer>.actions{margin:auto 0 0;padding-top:16px}
 :deep(.el-drawer__body){overflow-wrap:anywhere}

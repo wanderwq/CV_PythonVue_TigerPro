@@ -9,8 +9,14 @@
   <el-empty v-if="!pid" description="暂无可访问的项目，请先在首页激活套餐并选择项目"/>
   <template v-else-if="health">
     <section class="steps"><div><strong>首次安装 · BM1684X</strong><p>客户先安装系统与驱动，下载后解压并运行自检。保留报告，环境通过再安装。</p>
-      <p>① 环境自检　 ② 安装并设置管理员　 ③ 复制注册码　 ④ 云端激活并下发应用</p><details v-if="info.certificate"><summary>核对云端公钥证书指纹</summary><small style="overflow-wrap:anywhere">{{info.certificate}}</small></details></div>
-      <div class="row"><el-button type="primary" :disabled="!info.package" @click="download">下载安装与自检包</el-button><el-button @click="go('edgeDevices')">去激活盒子</el-button></div>
+      <p>① 环境自检　 ② 安装并设置管理员　 ③ 复制注册码　 ④ 云端激活并下发应用</p>
+      <details><summary>安装前需要准备什么？</summary>
+        <p>请现场管理员准备 BM1684X 系统和驱动、平台运行组件 bm.so 与 vocab.gz、新的可写目录和两个相邻的空闲端口。已有站点请从维护入口升级，勿重新安装。</p>
+        <p>先向服务商核对安装包摘要和云端证书指纹。解压后按 INSTALL.zh-CN.md 运行 first_install.py，检查全部通过后再安装。安装完成后在盒端「应用与授权」复制注册码，无法联网时导出申请文件。</p>
+        <small v-if="info.certificate" style="overflow-wrap:anywhere">云端证书 SHA-256　{{info.certificate}}</small>
+      </details>
+      <p v-if="info.package===false" role="status">暂时没有可下载的安装包，请联系服务商。已安装的盒子可以直接激活。</p></div>
+      <div class="row"><el-button type="primary" :disabled="!info.package" :loading="downloading" @click="download">下载安装与自检包</el-button><el-button v-if="canBind" @click="go('edgeDevices')">去激活盒子</el-button><p v-else>请由具备设备管理权限的项目负责人激活盒子。</p></div>
     </section>
     <div class="cards"><section v-for="(n,i) in deviceStats" :key="i"><small>{{['绑定盒子','在线','需要处理','待传事件'][i]}}</small><b>{{n}}</b></section></div>
     <section>
@@ -177,7 +183,9 @@ function samplesFilter(){samplePage.value=1;refresh()}
 const labelId=x=>/^[a-f0-9]{24,}$/i.test(x||'')?'编号 · '+x.slice(-6):x
 const num=n=>n??'—',date=s=>s?new Date(s*1000).toLocaleString('zh-CN',{hour12:false}):'暂无记录'
 const base=computed(()=>'/ai/projects/'+pid.value+'/operations')
-const go=name=>router.push({name,query:{project:pid.value}})
+const currentProject=computed(()=>projects.value.find(p=>p.id===pid.value))
+const canBind=computed(()=>currentProject.value?.manage&&user.hasPerm('ai:edge:manage'))
+const go=name=>router.push({name,query:{project:pid.value,customer:currentProject.value?.org}})
 let revision=0
 async function refresh(){
  if(!pid.value)return
@@ -201,6 +209,8 @@ function select(id){
  router.replace({name:route.name,query:{project:id}})
 }
 async function reset(){
+ ++revision
+ busy.value=false
  shown.value=false;reviewing.value=false;pendingCleanup.value=false;samplePage.value=1;detail.value={};sample.value={};chosen.value=[];version.value=''
  info.value={};extra.value={};hook.value={};state.value='';search.value='';conflict.value=false;mode.value='production';urgent.value=false;tab.value='events'
  const list=projects.value
@@ -209,7 +219,7 @@ async function reset(){
 }
 onMounted(async()=>{
  const {data}=await request.get('/ai/projects/accounts')
- projects.value=data.customers.flatMap(c=>c.projects.map(p=>({...p,title:c.name+' / '+p.name})))
+ projects.value=data.customers.flatMap(c=>c.projects.map(p=>({...p,org:c.id,title:c.name+' / '+p.name})))
  reset()
 })
 watch(()=>route.fullPath,reset)
@@ -268,10 +278,19 @@ async function nextBox(b){
  await ElMessageBox.confirm('确认升级尾号 '+b.targets[b.jobs.length].slice(-6)+' 的设备至 '+b.version+'？测试平台将短时重启。','确认本批维护')
  await post('/rollouts',{action:'next',id:b.id,offset:b.jobs.length})
 }
+const downloading=ref(false)
 async function download(){
- const file=await request.get(base.value+'/installer',{responseType:'blob'})
- const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download='install-bm1684x.tgz';a.click()
- setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+ if(downloading.value||!info.value.package)return
+ downloading.value=true
+ const root=base.value
+ try{
+   const file=await request.get(root+'/installer',{responseType:'blob',timeout:90000})
+   const header=new Uint8Array(await file.slice(0,2).arrayBuffer())
+   if(root!==base.value||!health.value)return
+   if(header[0]!==0x1f||header[1]!==0x8b)return ElMessage.error('未收到有效的安装压缩包，请刷新后重试。')
+   const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download='install-bm1684x.tgz';a.click()
+   setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+ }finally{downloading.value=false}
 }
 </script>
 <style scoped>

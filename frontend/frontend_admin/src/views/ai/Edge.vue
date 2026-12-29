@@ -30,7 +30,7 @@
         <section class="bar panel">
           <div>
             <h2>{{ customer.name }} <el-tag :type="valid?'success':'warning'">{{ valid?'已激活':state.Until?'套餐已到期':'待激活' }}</el-tag></h2>
-            <p>{{ state.Until?'统一到期时间 '+date(state.Until):'客户激活授权码后，主账号和子账号共享额度。' }}</p>
+            <p>{{ state.Until?'统一到期时间 '+(formatExpiry(state.Until)||'—'):'客户激活授权码后，主账号和子账号共享额度。' }}</p>
             <el-tag v-if="valid&&state.Until-state.Now<=30*86400" type="warning">套餐将在 {{Math.ceil((state.Until-state.Now)/86400)}} 天内到期，请及时续期</el-tag>
             <p v-if="state.Until && !valid">已下发应用仍可按原授权运行。续费后可继续新增交付。</p>
           </div>
@@ -208,7 +208,7 @@
         </el-form-item>
         <p v-if="action==='activate'">{{customer.name}} · 请使用服务商提供的套餐授权码。额度累加，有效期统一顺延，同一码只能使用一次。</p>
         <div v-if="action==='activate' && estimate" class="notice">
-          <b>续期 {{estimate.Months}} 个月 · 至 {{date(estimate.Until)}}</b>
+          <b>续期 {{estimate.Months}} 个月 · 至 {{formatExpiry(estimate.Until)||'—'}}</b>
           <span>本次增加 · {{describe(estimate.Added)}}</span>
           <span>激活后 · {{describe(estimate.Limits)}}</span>
         </div>
@@ -283,7 +283,7 @@
 <script setup>
 import {computed,ref,watch,onMounted,onBeforeUnmount} from 'vue'
 import UsageDetails from './UsageDetails.vue'
-import {describeMetric,quantity} from './accountUsage.js'
+import {describeMetric,quantity,formatExpiry} from './accountUsage.js'
 import {useRoute,useRouter} from 'vue-router'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import request from '../../api/request'

@@ -1,4 +1,16 @@
 // Display only. Authorization, refunds and reservations are decided by the ledger.
+const expiryClock = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', hourCycle: 'h23',
+  year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit'
+})
+
+export function formatExpiry(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return ''
+  const date = new Date(seconds * 1000)
+  return Number.isNaN(date.getTime()) ? '' : expiryClock.format(date) + '（北京时间）'
+}
+
 export function quantity(value) {
   if (!Number.isFinite(value)) return '—'
   if (value > 0 && value < 0.001) return '<0.001'

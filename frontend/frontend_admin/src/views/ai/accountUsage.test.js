@@ -1,6 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {describeMetric, matchingOrders} from './accountUsage.js'
+import {describeMetric, matchingOrders, formatExpiry} from './accountUsage.js'
+
+test('subscription expiry follows Beijing time across winter and summer', () => {
+  assert.equal(formatExpiry(Date.UTC(2026,11,29,11,9) / 1000), '2026/12/29 19:09:00（北京时间）')
+  assert.equal(formatExpiry(Date.UTC(2027,5,29,11,9) / 1000), '2027/06/29 19:09:00（北京时间）')
+})
+
+test('subscription expiry crosses the year at Beijing midnight', () => {
+  assert.equal(formatExpiry(Date.UTC(2026,11,31,16) / 1000), '2027/01/01 00:00:00（北京时间）')
+})
+
+test('missing or invalid expiry never displays the Unix epoch or a timezone', () => {
+  for (const value of [undefined, null, 0, -1, '', NaN, Infinity, 1e14]) {
+    assert.equal(formatExpiry(value), '')
+  }
+})
 
 test('quotas distinguish no limit, zero allowance, pending, invalid and overage', () => {
   const streams = (limit,used,held) => describeMetric({Limits:{Streams:limit},Used:{Streams:used},Reserved:{Streams:held}},['Streams','应用授权','路'])

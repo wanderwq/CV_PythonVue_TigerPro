@@ -8,7 +8,7 @@
         </el-tag>
       </div>
       <div class="actions">
-        <span v-if="workspace?.until">{{ expiry }} 到期</span>
+        <span v-if="expiry">{{ expiry }} 到期</span>
         <router-link :to="license()">套餐与用量</router-link>
         <el-button text :loading="busy" @click="refresh" aria-label="刷新工作区"><el-icon><Refresh /></el-icon></el-button>
       </div>
@@ -88,8 +88,10 @@
       <section v-if="project" class="panel next">
         <h3>当前项目 · {{ project.name }}</h3>
         <nav aria-label="当前项目快捷入口">
+          <router-link v-if="store.hasPerm('ai:edge:list')" :to="target('v5Health')">首次安装与设备自检</router-link>
           <router-link :to="target('edgeDevices')">激活或查看盒子</router-link>
           <router-link :to="target('edgeTasks')">查看任务状态</router-link>
+          <router-link v-if="store.hasPerm('ai:edge:operate')" :to="target('v5Events')">处理项目告警</router-link>
           <router-link v-if="canTrain" :to="target('aiBuilds')">
             训练与构建记录 {{ project.builds }} 条{{ project.failed ? ' · 未完成 ' + project.failed + ' 条' : '' }}
           </router-link>
@@ -109,6 +111,7 @@ import { useUserStore } from '../store/user'
 import { preferredProject, rememberProject } from './ai/projects/history'
 import { forgetIntent, loadIntent } from './ai/projects/resume'
 import { readDraft } from './ai/edge/delivery'
+import { formatExpiry } from './ai/accountUsage.js'
 
 const store = useUserStore()
 const route = useRoute()
@@ -127,7 +130,7 @@ function dismissIntent() {
   forgetIntent(store)
   dismissed.value = true
 }
-const expiry = computed(() => new Date(workspace.value.until * 1000).toLocaleDateString('zh-CN'))
+const expiry = computed(() => formatExpiry(workspace.value?.until))
 const draft = computed(() => project.value?.manage && store.hasPerm('ai:edge:deliver')
   ? readDraft(store, customer, pid.value) : null)
 

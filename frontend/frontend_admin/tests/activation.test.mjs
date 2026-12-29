@@ -1,6 +1,24 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {parseClaim,deviceUsage,taskDisplay} from '../src/views/ai/edge/activation.js'
+import {parseClaim,deviceUsage,taskDisplay,onlineCodeHint,activationFailure} from '../src/views/ai/edge/activation.js'
+
+test('the online activation form explains the correct destination before submitting',()=>{
+  const code='PAIR-'+'a0'.repeat(16)
+  assert.equal(onlineCodeHint(' '+code+' '),'')
+  assert.match(onlineCodeHint('C4-example'),/套餐与用量/)
+  assert.match(onlineCodeHint(JSON.stringify({code})),/离线激活/)
+  for(const input of [null,'',code.slice(0,-1),code+'x',code.toLowerCase()])assert.ok(onlineCodeHint(input))
+})
+
+test('failed binding distinguishes delayed registration, offline files and unknown order results',()=>{
+  const reason='注册码无效、已冻结或过期，请重新获取'
+  assert.match(activationFailure(400,reason,false),/登记成功/)
+  assert.match(activationFailure(400,reason,true),/重新导出/)
+  assert.match(activationFailure(403,reason,false),/权限/)
+  assert.match(activationFailure(400,'设备有未完成订单或申请已过期',true),/原订单/)
+  for(const status of [undefined,503])assert.match(activationFailure(status,reason,false),/避免重复/)
+  assert.doesNotMatch(activationFailure(400,'注册码 PAIR-secret'),/secret/)
+})
 
 test('accept a full claim but only forward the code and signed application',()=>{
   const code='PAIR-'+'a'.repeat(32)

@@ -20,7 +20,7 @@
         <header>
           <div>
             <h3>{{ data.client?.company || customer?.name }} <span v-if="data.client?.contact"> · {{ data.client.contact }}</span></h3>
-            <p>统一到期时间 {{ stamp(data.account.Until) || '尚未激活' }} · 账本修订 {{ data.account.Revision }}</p>
+            <p>统一到期时间 {{ formatExpiry(data.account.Until) || '尚未激活' }} · 账本修订 {{ data.account.Revision }}</p>
           </div>
           <div class="tools" v-if="options.writable">
             <el-button v-if="can('manage')" @click="open('client', data.client)">{{ data.client?.company ? '修改客户资料' : '登记客户' }}</el-button>
@@ -112,7 +112,7 @@
               <el-button :disabled="!report" @click="download">导出 CSV</el-button>
             </div>
             <template v-if="report">
-              <p>截至 {{stamp(report.until) || '尚未激活'}} 到期 · 账本修订 {{report.revision}} · 训练使用累计卡时，存储为当前占用。空白表示历史读数不可核实。</p>
+              <p>套餐到期时间 {{formatExpiry(report.until) || '尚未激活'}} · 账本修订 {{report.revision}} · 训练使用累计卡时，存储为当前占用。空白表示历史读数不可核实。</p>
               <el-alert v-if="report.incomplete" :closable="false" type="warning" :title="'账期历史不完整，仅可核实 ' + stamp(report.since) + ' 以后的记录。'"/>
               <el-alert v-for="item in report.problems" :key="item.revision" type="warning" :closable="false" :title="'修订 ' + item.revision + ' · ' + item.reason"/>
               <el-table :data="report.items">
@@ -228,7 +228,7 @@
           <el-form-item label="授权码"><el-input v-model="form.code" type="password" show-password maxlength="100" @input="quote=null"/></el-form-item>
           <template v-if="quote">
             <p>本次增加　{{entitlement(quote.Added)}}</p><p>激活后总额　{{entitlement(quote.Limits)}}</p>
-            <p>统一延期 {{quote.Months}} 个月，到期时间 {{stamp(quote.Until)}}。</p>
+            <p>统一延期 {{quote.Months}} 个月，到期时间 {{formatExpiry(quote.Until) || '—'}}。</p>
           </template>
         </template>
       </el-form>
@@ -251,6 +251,7 @@ import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import request from '../../api/request'
 import { useUserStore } from '../../store/user'
+import { formatExpiry } from './accountUsage.js'
 
 const route = useRoute()
 const base = '/v5/contracts'
