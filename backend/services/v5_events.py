@@ -330,6 +330,9 @@ def sample(sc, item, policy, at, names=None):
 
 def consume(sc, item, policy, at, names=None):
     kind, uid=item['kind'],item['id']
+    if kind=='sop':
+        from services.sop_cycles import ingest
+        return ingest(sc,item)
     if kind in ('event','missed'):
         fields=('task','camera','app','version','label','note','score')
         data={k:clean(item.get(k)) for k in fields}
@@ -409,5 +412,5 @@ def purge(at):
     Entry.query.filter(Entry.kind=='sample',Entry.state=='waiting',Entry.stamp<=at-SAMPLE_TTL).update(
         {Entry.content:None,Entry.size:0,Entry.state:'expired'},synchronize_session=False)
     # Bound changes to the same retention interval as events.
-    Entry.query.filter(Entry.kind.in_(('event','action','notice','change','read')),
+    Entry.query.filter(Entry.kind.in_(('event','action','notice','change','read','sop')),
                        Entry.stamp<at-90*DAY).delete(synchronize_session=False)

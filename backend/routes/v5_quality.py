@@ -145,7 +145,7 @@ def inspect(pid, vid):
     draft = publications._draft(p.org, p.id, vid)
     review = market.row_for(p, "app-review", str(vid))
     fields = publications._fields(v, pub, review, draft)
-    manifest, problems = publications.inspect_version(p, v, fields)
+    manifest, problems = publications.inspect_version(p, v, fields, publications._sop(pub, review, draft))
     if pub and manifest and market.rel.fingerprint(manifest) != pub.digest:
         problems.append("执行清单与已发布版本不一致，请重新核对")
     graph = v.dag()

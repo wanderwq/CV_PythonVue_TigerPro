@@ -23,6 +23,7 @@ export function quotaHint(state) {
 }
 
 export const presets = [
+  {id:'packing', title:'包装齐套 SOP', hint:'按件检查漏步、错序和耗时，提醒补做并保留返工记录。'},
   {id:'detect', title:'目标检测', hint:'画面出现指定目标时提醒，可在现场限定区域。'},
   {id:'crowd', title:'聚集提醒', hint:'默认同时出现 3 个及以上目标时提醒。'},
   {id:'count', title:'目标计数', hint:'统计指定区域中的目标，适合出入口和工位。'},

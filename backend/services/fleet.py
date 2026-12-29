@@ -15,7 +15,7 @@ from werkzeug.exceptions import Forbidden
 
 from extensions import db
 from models.project import AppPublication, FleetJob, FleetNode, DeviceClaim, ControlRecord, Activity
-from services import billing, enrollment
+from services import billing, enrollment, packing_sop
 from security import current_user, has_perm, permission_required
 from services import account_preview as account, builds, publications, resource_hub
 from services.hardware_envelope import identity, pack, unpack
@@ -167,6 +167,28 @@ def native_incompatibility(app_id, node, registration):
     if not version:
         return "设备平台版本不支持内置应用，请联系管理员升级后重试"
     return ""
+
+
+def runtime_issue(app, node, registration):
+    runtime = (app.get("Contract") or {}).get("Runtime")
+    if runtime == "se7-native-v1":
+        return native_incompatibility(app["ID"], node, registration)
+    if runtime == packing_sop.RUNTIME and native_version(node, registration) < (7, 7, 0):
+        return "包装齐套 SOP 需要边缘平台 7.7.0 或更高兼容版本，请升级后刷新设备状态"
+    return ""
+
+
+def check_installed_apps(state, device, version):
+    target = tuple(map(int, version.split(".")))
+    if target >= (7, 7, 0):
+        return
+    box = next((b for b in state.get("Boxes", []) if b["ID"] == device), None)
+    contracts = [(a.get("Contract") or {}) for a in (box.get("Apps") or {}).values()] if box else []
+    if any(c.get("Runtime") == packing_sop.RUNTIME for c in contracts):
+        raise ValueError("目标版本不支持包装齐套 SOP，请先卸载此设备上的 SOP 应用并确认回执后再回退")
+    if target < (6, 4, 0) and any(c.get("Advanced") or "polygon" in c.get("Region", {}).get("Options", [])
+                                    for c in contracts):
+        raise ValueError("目标版本无法执行已安装应用的现场参数")
 
 
 def delivery_manifest(app):
@@ -473,10 +495,9 @@ def submit(scope, body, *, rollout=None, link_order=None):
         removing = data.get("ID") if data["Action"] == "uninstall" else None
         if any(n for k, n in node.status.get("usage", {}).items() if removing is None or k == removing):
             raise ValueError("请在盒端停止关联任务与服务，待状态同步后重试")
-    if data.get("App", {}).get("Contract", {}).get("Runtime") == "se7-native-v1":
-        reason = native_incompatibility(data["App"]["ID"], node, registration)
-        if reason:
-            raise ValueError(reason)
+    reason = runtime_issue(data.get("App") or {}, node, registration)
+    if reason:
+        raise ValueError(reason)
     if data["Action"] in ("upgrade", "restore", "reboot") and supports_native(node,registration):
         session = node.status.get("suiteSession")
         if not session:
@@ -501,15 +522,14 @@ def submit(scope, body, *, rollout=None, link_order=None):
         if data["Action"]=="upgrade" and tuple(map(int,version.split(".")))<=tuple(map(int,node.status["version"].split("."))):
             raise ValueError("当前已是最新版本")
         extra.update(suite=True,session=session,version=version)
-        if data["Action"]!="reboot":
+    if data["Action"] in ("upgrade", "restore"):
+        version = extra["version"]
+        check_installed_apps(state, device, version)
+        if extra.get("suite"):
             f=TRUST / "suite" / (version+".tgz")
             if not f.is_file() or f.stat().st_size>16*1024**2:
                 raise ValueError("整包版本未就绪")
             extra.update(packageDigest=hashlib.sha256(f.read_bytes()).hexdigest())
-    if data["Action"] in ("upgrade","restore") and tuple(map(int,extra["version"].split(".")))<(6,4,0):
-        box=next((b for b in state["Boxes"] if b["ID"]==device),None)
-        if box and any(a.get("Contract",{}).get("Advanced") or "polygon" in a.get("Contract",{}).get("Region",{}).get("Options",[]) for a in box["Apps"].values()):
-            raise ValueError("目标版本无法执行已安装应用的现场参数")
     if data["Action"]=="unbind":
         box=next((b for b in state["Boxes"] if b["ID"]==device),None)
         if box and (box["Apps"] or node.status.get("impact")) and body.get("confirm")!=device:
@@ -811,6 +831,17 @@ def attach_fleet(bp, project_for):
                            scope,state,rows[0]["Device"],os.urandom(16).hex())
             if len({r["Device"] for r in rows})!=len(rows):
                 raise ValueError("请勿重复选择同一台设备")
+            # Exclude incompatible units before quoting the shared quota, even for
+            # re-granted offers whose ID no longer describes the underlying runtime.
+            for r in rows:
+                device = r["Device"]
+                reason = runtime_issue(data["App"], db.session.get(FleetNode,device), db.session.get(DeviceClaim,device))
+                if reason:
+                    notes[device] = reason
+            rows = [r for r in rows if r["Device"] not in notes]
+            if not rows:
+                raise ValueError("；".join(dict.fromkeys(notes.values())))
+            data.update(Device=rows[0]["Device"], Hardware=rows[0]["Device"])
             due = account.integer(body.get("due", 0), 0, now() + 86400 * 30)
             validate_schedule(due, now())
             if due and (body.get("offline") or due >= state["Until"] or
@@ -825,10 +856,6 @@ def attach_fleet(bp, project_for):
                 node=db.session.get(FleetNode,r["Device"])
                 r["Online"]=bool(node and now()-node.seen<25)
                 r["Version"]=node.status.get("version","未知") if node else ""
-                if node and data["App"]["Contract"]["Runtime"]=="se7-native-v1" and r.get("Accepted"):
-                    reason = native_incompatibility(data["App"]["ID"], node, db.session.get(DeviceClaim,r["Device"]))
-                    if reason:
-                        r.update(Accepted=False, Reason=reason)
                 b=next((b for b in state["Boxes"] if b["ID"]==r["Device"]),{})
                 r["Tasks"]=[t["Name"] for t in b.get("Tasks",{}).values()
                             if t["Running"] and body["app"] in t["Settings"]]

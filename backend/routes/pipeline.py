@@ -410,7 +410,8 @@ def application_catalog():
         tid = app.application.template_id if app.application else None
         recipe = presets.TEMPLATES.get(tid)
         rows[app.id] = dict(
-            templateName=presets.RECIPES[recipe[0]]["name"] if recipe else ("智能创建" if tid == "smart" else None),
+            templateName=presets.RECIPES[recipe[0]]["name"] if recipe else
+                {"smart": "智能创建", "packing": "包装齐套 SOP"}.get(tid),
             **app.to_dict(),
             projectId=pid,
             versionId=vid,

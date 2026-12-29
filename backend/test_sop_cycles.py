@@ -1,0 +1,41 @@
+from test_v5_ops import ctx, sync
+from services import sop_cycles as sc, v5_events as ev
+
+
+def item(**kwargs):
+    return dict(dict(kind='sop',id='3'*32,time=100,cycle='a'*32,app='p5-10',version=1,mode='trial',test=True,
+        task='4'*32,camera='5'*32,created=100,taskName='工位 A',eventId='',calibration='a'*16,
+        status='completed',elapsedMs=5000,gapMs=0,reworks=0,verdict='',revision=2,
+        steps=[dict(key=k,atMs=500,state='done',optional=False) for k in sc.STEPS],
+        issues=[],timeline=[dict(message='步骤已完成',atMs=5000)]),**kwargs)
+
+
+def test_isolation_and_replay(ctx):
+    scope=dict(org=ctx.org,project=ctx.project)
+    assert [a['result'] for a in sync(ctx,[item(),item()])['acks']]==['ok','ok']
+    data=sc.overview(scope,True,'')
+    assert data['window']==data['first']==1 and data['p95']==5000
+    assert not sc.overview(scope,False,'')['rows']
+    assert not sc.overview(dict(scope,project=2),True,'')['rows']
+    assert sync(ctx,[item(steps=[])])['acks'][0]['result']=='rejected'
+    assert sync(ctx,[item(revision=3,status='failed')])['acks'][0]['result']=='rejected'
+    assert sync(ctx,[item(revision=3,verdict='false_positive')])['acks'][0]['result']=='ok'
+    assert sync(ctx,[item()])['acks'][0]['result']=='ok'
+    assert sc.overview(scope,True,'')['first']==0
+    assert ev.Entry.query.filter_by(kind='event').count()==0
+
+
+def test_production_interruptions_and_safety(ctx):
+    scope=dict(org=ctx.org,project=ctx.project)
+    run=item(mode='live',test=False,status='running')
+    issue=dict(type='missing',step='kit',atMs=500)
+    finish=dict(run,status='corrected',reworks=1,revision=6,issues=[issue,issue])
+    stopped=dict(run,cycle='b'*32,status='interrupted',revision=4)
+    assert all(x['result']=='ok' for x in sync(ctx,[run,finish,stopped])['acks'])
+    data=sc.overview(scope,False,'4'*32)
+    assert data['closed']==1 and data['stats']['interrupted']==1 and data['byType']['missing']==1
+    assert data['first']==0 and data['pending']==2 and data['stations'][0]['taskName']=='工位 A'
+    assert not sc.overview(scope,False,'',86400)['rows']
+    bad=[item(test=False), item(timeline=[{'atMs':0,'message':'rtsp://private'}]),
+         item(task='bad'),item(gapMs=6000),item(issues=[None])]
+    assert all(a['result']=='rejected' for a in sync(ctx,bad)['acks'])

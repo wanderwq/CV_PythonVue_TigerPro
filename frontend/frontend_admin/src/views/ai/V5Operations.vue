@@ -43,12 +43,17 @@
     </section>
   </template>
   <template v-else>
-    <p>正式事件统计 · 不含验收记录 · 待复核 {{info.totals?.review||0}} 条</p>
-    <div class="cards"><section v-for="s in ['pending','claimed','processing','resolved']" :key="s"><small>{{labels[s]}}</small><b>{{info.totals?.[s]||0}}</b></section></div>
+    <template v-if="tab!=='sop'">
+      <p>正式事件统计 · 不含验收记录 · 待复核 {{info.totals?.review||0}} 条</p>
+      <div class="cards"><section v-for="s in ['pending','claimed','processing','resolved']" :key="s"><small>{{labels[s]}}</small><b>{{info.totals?.[s]||0}}</b></section></div>
+    </template>
     <section><el-tabs v-model="tab" @tab-change="refresh">
       <el-tab-pane name="events" label="项目告警"/><el-tab-pane name="notifications" :label="info.unread?'站内消息与回调（'+info.unread+' 条未读）':'站内消息与回调'"/>
+      <el-tab-pane name="sop" label="包装 SOP"/>
       <el-tab-pane v-if="info.review" name="samples" label="样本审核"/>
     </el-tabs>
+    <SopCycles v-if="tab==='sop'" :key="pid" ref="sop" :base="base" :test="route.query.mode==='test'"
+      @event="open" @deploy="go('edgeDeploy')"/>
     <template v-if="tab==='events'">
       <div class="row">
        <el-input v-model="search" placeholder="搜索相机、应用、标签或处理人" style="width:245px" clearable @change="filter"/>
@@ -154,8 +159,10 @@ import {ElMessage,ElMessageBox} from 'element-plus'
 import request from '../../api/request'
 import {useUserStore} from '../../store/user'
 import {preferredProject,rememberProject} from './projects/history'
+import SopCycles from './SopCycles.vue'
 const route=useRoute(),router=useRouter(),user=useUserStore()
 const health=computed(()=>route.name==='v5Health')
+const sop=ref()
 const projects=ref([]),pid=ref(),busy=ref(false),info=ref({}),extra=ref({}),tab=ref('events'),hook=ref({})
 const search=ref(''),state=ref(''),conflict=ref(false),page=ref(1),note=ref(''),verdict=ref('valid')
 const shown=ref(false),detail=ref({}),active=computed(()=>detail.value.case),reviewing=ref(false),sample=ref({}),dataset=ref()
@@ -189,13 +196,14 @@ const go=name=>router.push({name,query:{project:pid.value,customer:currentProjec
 let revision=0
 async function refresh(){
  if(!pid.value)return
+ if(tab.value==='sop')sop.value?.reload()
  const serial=++revision
  busy.value=true
  try{
   const {data}=await request.get(base.value+(health.value?'/devices':'/events'),{params:{search:search.value,state:state.value,conflicts:conflict.value?1:undefined,mode:mode.value,urgent:urgent.value?1:undefined,page:page.value}})
   if(serial!==revision)return
   info.value=data
-  if(!health.value&&tab.value!=='events'){
+  if(!health.value&&['samples','notifications'].includes(tab.value)){
    const result=await request.get(base.value+'/'+tab.value,{params:tab.value==='samples'?{page:samplePage.value,cleanup:pendingCleanup.value?'pending':undefined}:{}})
    if(serial!==revision)return
    extra.value=result.data
@@ -206,13 +214,14 @@ async function refresh(){
 function filter(){page.value=1;refresh()}
 function select(id){
  rememberProject(user,id)
- router.replace({name:route.name,query:{project:id}})
+ router.replace({name:route.name,query:{project:id,...(tab.value==='sop'?{tab:'sop'}:{})}})
 }
 async function reset(){
  ++revision
  busy.value=false
  shown.value=false;reviewing.value=false;pendingCleanup.value=false;samplePage.value=1;detail.value={};sample.value={};chosen.value=[];version.value=''
  info.value={};extra.value={};hook.value={};state.value='';search.value='';conflict.value=false;mode.value='production';urgent.value=false;tab.value='events'
+ if(!health.value&&route.query.tab==='sop')tab.value='sop'
  const list=projects.value
  pid.value=route.query.project?list.find(p=>p.id===Number(route.query.project))?.id:(preferredProject(user,list)||list[0])?.id
  filter()

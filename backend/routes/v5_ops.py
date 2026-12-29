@@ -566,3 +566,25 @@ def rollouts(pid):
                 raise ValueError('无效批次操作')
         db.session.commit()
         return ok(readiness(plan,boxes))
+@bp.get('/sop')
+@permission_required('ai:edge:list')
+def sop_report(pid):
+    from services.sop_cycles import overview
+    from datetime import datetime, timezone, timedelta
+    sc=scope(pid)
+    day=request.args.get('day')
+    start=None
+    if day:
+        try:
+            start=int(datetime.strptime(day,'%Y-%m-%d').replace(tzinfo=timezone(timedelta(hours=8))).timestamp())
+        except (ValueError,OverflowError):
+            raise ValueError('请选择正确的作业日期')
+    result=overview(sc,request.args.get('mode')=='test',request.args.get('station',''),start)
+    event_ids=[r['eventId'] for r in result['rows'] if r['eventId']]
+    if event_ids:
+        cases={(e.device,e.binding,e.uid):e.id for e in ev.log(sc,'event').filter(Entry.uid.in_(event_ids)).all()}
+        bindings={(e.device,e.uid):e.binding for e in ev.log(sc,'sop').filter(
+            Entry.uid.in_([r['cycle'] for r in result['rows']])).all()}
+        for r in result['rows']:
+            r['caseId']=cases.get((r['device'],bindings.get((r['device'],r['cycle'])),r['eventId']))
+    return ok(result)

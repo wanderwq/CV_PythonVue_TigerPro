@@ -39,6 +39,7 @@
         <section>
           <header>
             <div><h3>{{current.name}} · V{{current.version}}</h3>
+              <el-tag v-if="contract.sop" size="small" type="primary">包装齐套 SOP</el-tag>
               <p>{{manifest?.chip||'待核对适配设备'}}　·　摄像头在盒子上选择</p>
             </div>
             <div class="actions">
@@ -85,16 +86,17 @@
           </template>
         </section>
         <section v-if="fields">
-          <header><h3>现场参数</h3>
+          <header><h3>{{contract.sop?'工序与现场参数':'现场参数'}}</h3>
             <small v-if="!locked">{{saveStatus}}
               <el-button v-if="saveStatus.includes('失败')" link type="primary" @click="flushFields">重试</el-button>
               <el-button v-if="issue||saveStatus.includes('刷新')||saveStatus.includes('失败')" link type="primary" @click="discardLocal">放弃本地更改并刷新</el-button>
             </small>
           </header>
           <p v-if="current.review">提交人 #{{current.review.actor}} · {{pending?'待其他管理员审核':current.review.state==='approved'?'审核通过':current.review.state==='rejected'?'已退回':'已撤回'}} {{current.review.note}}</p>
+          <PackingSop v-if="contract.sop" v-model="contract.sop" :labels="sopLabels" :locked="locked"/>
           <p>可调项由每个任务单独保存。关闭开关后，盒子只能使用云端默认值。</p>
-          <p>提高置信度可减少误报，也可能漏检。告警间隔限制同一任务重复提醒的频率。自定义区域请保留常规默认值，并允许现场绘制多边形。</p>
-          <details :open="!!fields.Advanced"><summary>更多规则</summary>
+          <p v-if="!contract.sop">提高置信度可减少误报，也可能漏检。告警间隔限制同一任务重复提醒的频率。自定义区域请保留常规默认值，并允许现场绘制多边形。</p>
+          <details v-if="!contract.sop" :open="!!fields.Advanced"><summary>更多规则</summary>
           <p>勾选需要启用的规则。连续帧与持续时间同时满足才会告警，命中中断或采样间隔超过 2 秒时重新累计。</p>
           <details class="rule-help"><summary>查看规则含义和调整建议</summary>
             <p v-for="(hint,k) in tips" :key="k"><b>{{extra[k][0]}}</b>　{{hint}}</p>
@@ -105,7 +107,7 @@
             <table>
               <thead><tr><th>参数</th><th>默认值</th><th>允许范围</th><th>现场可调</th></tr></thead>
               <tbody>
-                <tr v-for="(name,k) in numeric" :key="k" :data-field="k" :class="{fault:invalidField?.key===k}" @focusin="selectFieldNode(k)"><td>{{name}}</td>
+                <tr v-for="(name,k) in allowedNumeric" :key="k" :data-field="k" :class="{fault:invalidField?.key===k}" @focusin="selectFieldNode(k)"><td>{{name}}</td>
                   <td><el-input-number v-model="fields[k].Default" :aria-label="name+'默认值'" :disabled="locked" :controls="false" :precision="0"/></td>
                   <td><el-input-number v-model="fields[k].Min" :disabled="locked" :controls="false" :precision="0"/> 至
                     <el-input-number v-model="fields[k].Max" :disabled="locked" :controls="false" :precision="0"/></td>
@@ -115,7 +117,7 @@
                   <td><el-input-number v-model="rule.Min" :disabled="locked" :min="extra[k][1]" :max="rule.Max" :controls="false" :precision="0"/> 至
                     <el-input-number v-model="rule.Max" :disabled="locked" :min="rule.Min" :max="extra[k][2]" :controls="false" :precision="0"/></td>
                   <td><el-switch v-model="rule.Editable" :disabled="locked"/></td></tr>
-                <tr data-field="Region" :class="{fault:invalidField?.key==='Region'}" @focusin="selectFieldNode('Region')"><td>检测区域</td>
+                <tr v-if="!contract.sop" data-field="Region" :class="{fault:invalidField?.key==='Region'}" @focusin="selectFieldNode('Region')"><td>检测区域</td>
                   <td><el-select v-model="fields.Region.Default" :disabled="locked" style="width:112px"><el-option v-for="k in fields.Region.Options" :key="k" :value="k" :label="regions[k]"/></el-select></td>
                   <td><el-select multiple collapse-tags collapse-tags-tooltip v-model="fields.Region.Options" :disabled="locked" style="width:200px">
                     <el-option v-for="(name,k) in regions" :key="k" :value="k" :label="name"/></el-select></td>
@@ -123,9 +125,10 @@
               </tbody>
             </table>
           </div>
-          <p v-if="issue" class="invalid" role="alert">{{issue}} <el-button type="danger" link @click="locateField">定位错误字段</el-button></p>
+          <p v-if="issue" class="invalid" role="alert">{{issue}} <el-button v-if="invalidField" type="danger" link @click="locateField">定位错误字段</el-button></p>
           <template v-if="manifest && user.hasPerm('ai:pipeline:edit')">
-            <RuleCheck v-if="!issue" :key="current.id" :project="pid" :graph="manifest.graph" :dependencies="manifest.dependencies" :titles="titles" :fields="fields"/>
+            <RuleCheck v-if="!issue&&!contract.sop" :key="current.id" :project="pid" :graph="manifest.graph" :dependencies="manifest.dependencies" :titles="titles" :fields="fields"/>
+            <p v-if="contract.sop">图片可检查模型类别和置信度。完整工序需在 7.7.0 或更新的盒端使用连续画面试跑。</p>
             <div v-for="m of manifest.dependencies" :key="m.id">
               <b>检查模型效果 · {{m.labels.join(' / ')}}</b>
               <SampleCheck v-if="!issue" :project="pid" :model="m.id" :confidence="fields.Confidence.Default"/>
@@ -156,7 +159,7 @@
       </div>
       <section v-else class="intro">
         <h3>{{canEdit?'从模型制作应用':'查看应用版本'}}</h3>
-        <p>已训练的模型可按目标检测、越线、聚集或计数模板制作应用。摄像头留到盒端配置。</p>
+        <p>已训练的模型可按包装齐套 SOP、目标检测、越线、聚集或计数模板制作应用。摄像头留到盒端配置。</p>
         <el-button v-if="!models.length&&user.hasPerm('ai:training:list')" type="primary" @click="go('aiBuilds')">去训练或构建模型</el-button>
         <el-button v-else-if="canEdit" type="primary" @click="openWizard()">选择模板与模型</el-button>
         <p v-if="!canEdit">需要制作权限时，请联系项目管理员。</p>
@@ -167,28 +170,33 @@
         <el-button v-if="wizardFailed" link @click="flushWizard">重试</el-button>
         <el-button v-if="wizardFailed" link @click="reloadWizard">重新加载草稿</el-button>
       </div>
-      <el-form v-if="models.length" label-position="top" :disabled="loading">
+      <el-form label-position="top" :disabled="loading">
         <el-form-item label="1　选择业务目标">
           <div class="goals">
             <button v-for="item in presets" :key="item.id" :aria-pressed="preset===item.id" type="button"
               @click="choosePreset(item)"><b>{{item.title}}</b><span>{{item.hint}}</span></button>
           </div>
         </el-form-item>
-        <el-form-item label="2　绑定检测模型">
+        <div v-if="preset==='packing'" class="packing-note">
+          <b>开箱入位 → 主件 → 配件和说明书 → 合盖 → 贴标 → 出件</b>
+          <p>单摄像头、单工位、一次一件。请选能区分开箱、合盖、主件、配件包、说明书、标签和空槽的同一模型。下一步可设置顺序、时限和类别对应关系。</p>
+          <p v-if="badPackingModel" class="invalid" role="alert">当前模型不足 7 个不同类别，请重新选择或补充工位样本并训练。</p>
+        </div>
+        <el-form-item v-if="models.length" label="2　绑定检测模型">
           <el-select v-model="model" filterable placeholder="选择已构建的项目模型">
             <el-option v-for="m in models" :key="m.id" :value="m.id" :label="m.labels.join(' / ')+' · V'+m.version+' · 构建 #'+m.build"/>
           </el-select>
         </el-form-item>
-        <el-form-item label="3　应用名称"><el-input v-model.trim="name" maxlength="80" placeholder="例如，仓库入口人员检测"/></el-form-item>
-        <p>保存为待发布版本，下一步可调整默认值、选择现场可改参数和测试图片。</p>
+        <el-form-item v-if="models.length" label="3　应用名称"><el-input v-model.trim="name" maxlength="80" placeholder="例如，包装一号工位"/></el-form-item>
+        <p v-if="models.length">保存为待发布版本，下一步可调整默认值、选择现场可改参数和测试图片。</p>
       </el-form>
       <el-alert v-if="notice" :title="notice" type="warning" :closable="false"/>
       <el-alert v-else-if="!models.length" title="没有可用的盒子模型，请先训练或将已有模型构建为 BM1684X 版本。" type="info" :closable="false"/>
       <template #footer><div class="actions">
         <el-button @click="createDialog=false">取消</el-button>
-        <el-button v-if="(!models.length||notice)&&user.hasPerm('ai:training:list')" @click="go('aiBuilds',{model:requestedModel})">前往构建</el-button>
-        <el-button v-if="models.length&&user.hasPerm('ai:pipeline:list')" :loading="loading" :disabled="!model||!name.trim()" @click="create(true)">保存并进入高级编排</el-button>
-        <el-button v-if="models.length" type="primary" :loading="loading" :disabled="!model||!name.trim()" @click="create(false)">下一步 · 设置规则</el-button>
+        <el-button v-if="(!models.length||notice||badPackingModel)&&user.hasPerm('ai:training:list')" @click="go('aiBuilds',{model:requestedModel})">前往构建</el-button>
+        <el-button v-if="models.length&&user.hasPerm('ai:pipeline:list')" :loading="loading" :disabled="!model||!name.trim()||badPackingModel" @click="create(true)">保存并进入高级编排</el-button>
+        <el-button v-if="models.length" type="primary" :loading="loading" :disabled="!model||!name.trim()||badPackingModel" @click="create(false)">下一步 · 设置规则</el-button>
       </div></template>
     </el-dialog>
   </main>
@@ -199,6 +207,8 @@ import {draftKey,readDraft,writeDraft,requestedItem,presets,presetFields} from '
 import {useWizardDraft} from './useWizardDraft.js'
 import RuleCheck from './RuleCheck.vue'
 import SampleCheck from './SampleCheck.vue'
+import PackingSop from './PackingSop.vue'
+import {timeIssue,versionDraft} from './packingSop.js'
 import {ref,computed,onMounted,watch} from 'vue'
 import {canPublish} from './publicationAccess.js'
 import {useRoute,useRouter,onBeforeRouteLeave,onBeforeRouteUpdate} from 'vue-router'
@@ -208,9 +218,13 @@ import {useUserStore} from '../../../store/user'
 const user=useUserStore(),router=useRouter(),route=useRoute()
 const pid=ref(),vid=ref(),projects=ref([]),models=ref([]),versions=ref([]),loading=ref(false)
 const requestedModel=ref(),saveStatus=ref(''),checking=ref(false),notice=ref(''),filter=ref(''),category=ref('all'),preset=ref('detect')
-const createDialog=ref(false),name=ref('目标检测'),model=ref(),fields=ref(),report=ref(),snapshot=ref('')
+const createDialog=ref(false),name=ref('目标检测'),model=ref(),contract=ref(),report=ref(),snapshot=ref('')
+const fields=computed(()=>contract.value?.fields)
+const badPackingModel=computed(()=>preset.value==='packing' && !!model.value &&
+  new Set(requestedItem(models.value,model.value)?.labels||[]).size<7)
 const titles={'source.rtsp':'摄像头输入','detect.yolo':'目标检测','logic.alert':'告警判断','logic.classes':'类别过滤','track.bytetrack':'目标跟踪','sink.db':'事件记录','sink.overlay':'画面叠加'}
 const numeric={Confidence:'置信度（%）',Interval:'告警间隔（秒）'}
+const allowedNumeric=computed(()=>contract.value?.sop?{Confidence:numeric.Confidence}:numeric)
 const regions={full:'全画面',left:'左半区',right:'右半区',top:'上半区',bottom:'下半区',polygon:'自定义多边形'}
 const extra={MinFrames:['连续帧（帧）',1,300,1],Duration:['持续时间（秒）',0,3600,0],MinObjects:['最少目标（个）',1,300,1],TrackAge:['轨迹保留（帧）',1,300,15],LineY:['水平线高度（%）',0,100,50],MinArea:['最小面积（%）',0,100,0],Mode:['规则模式',1,4,1]}
 const tips={
@@ -250,7 +264,7 @@ function locateField(){
   row?.scrollIntoView({behavior:'smooth',block:'center'})
   row?.querySelectorAll('input')[field.index]?.focus({preventScroll:true})
 }
-const issue=computed(()=>invalidField.value?.message||'')
+const issue=computed(()=>invalidField.value?.message||timeIssue(contract.value?.sop))
 const invalidField=computed(()=>{
   const f=fields.value
   if(!f)return ''
@@ -270,7 +284,9 @@ const direct=ref(false)
 const pending=computed(()=>current.value?.review?.state==='pending')
 const locked=computed(()=>pending.value||!!current.value?.digest||!canEdit.value)
 const manifest=computed(()=>report.value?.manifest)
-const ready=computed(()=>manifest.value&&!report.value.issues.length&&snapshot.value===JSON.stringify(fields.value))
+const sopLabels=computed(()=>manifest.value?.dependencies[0]?.labels||
+  requestedItem(models.value,current.value?.model)?.labels||[])
+const ready=computed(()=>manifest.value&&!report.value.issues.length&&snapshot.value===JSON.stringify(contract.value))
 const publishable=computed(()=>canPublish(current.value,canEdit.value,direct.value,ready.value))
 const path=()=>'/ai/projects/'+pid.value+'/publications'
 const go=(target,extra={})=>router.push({name:target,query:{project:pid.value,...extra}})
@@ -292,29 +308,29 @@ const diagram=computed(()=>{
   return {width:rows.length*166-20,height,nodes:[...positions.values()],lines}
 })
 const key=id=>draftKey(user,pid.value,id)
-const fieldStamp=r=>JSON.stringify([r.generation,r.fields,r.review?.state,r.review?.digest])
+const fieldStamp=r=>JSON.stringify([r.generation,r.fields,r.review?.state,r.review?.digest,...(r.sop?[r.sop]:[])])
 let saveTimer, saving
 async function flushFields(){
   clearTimeout(saveTimer)
   while(saving){if(!await saving)return false}
   if(locked.value||!current.value||!fields.value)return true
-  const row=current.value, value=JSON.stringify(fields.value)
-  if(value===JSON.stringify(row.fields))return true
+  const row=current.value, value=JSON.stringify(contract.value)
+  if(value===JSON.stringify(versionDraft(row)))return true
   if(issue.value){ElMessage.warning(issue.value);return false}
   const payload=JSON.parse(value)
   saveStatus.value='正在保存参数…'
-  saving=request.put(path()+'/'+row.id+'/draft',{generation:row.generation??0,fields:payload}).then(({data})=>{
+  saving=request.put(path()+'/'+row.id+'/draft',{generation:row.generation??0,...payload}).then(({data})=>{
     row.generation=data.generation
-    row.fields=payload
-    const changed=JSON.stringify(fields.value)!==value
-    writeDraft(key(row.id),changed?{stamp:fieldStamp(row),fields:fields.value}:null)
+    Object.assign(row,payload)
+    const changed=JSON.stringify(contract.value)!==value
+    writeDraft(key(row.id),changed?{stamp:fieldStamp(row),...contract.value}:null)
     saveStatus.value=changed?'参数有更改':'参数已自动保存到项目'
     return true
   }).catch(e=>{
     saveStatus.value=e.response?.status===409?'其他窗口已修改或已送审，请核对后刷新':'草稿保存失败，请检查网络后重试'
     return false
   }).finally(()=>{saving=null})
-  return await saving && (value===JSON.stringify(fields.value) || flushFields())
+  return await saving && (value===JSON.stringify(contract.value) || flushFields())
 }
 const {sync:syncWizard,flush:flushWizard,status:wizardStatus,value:unfinished,generation:wizardGeneration,
   failed:wizardFailed,reset:resetWizard}=useWizardDraft({path,key,canEdit,createDialog,name,model,preset})
@@ -330,10 +346,10 @@ async function reloadWizard(){
   await load(vid.value)
   openWizard()
 }
-watch(fields, f=>{
+watch(contract, f=>{
   if(locked.value||!f||!current.value)return
-  const changed=JSON.stringify(current.value.fields)!==JSON.stringify(f)
-  const saved=writeDraft(key(vid.value),changed?{stamp:fieldStamp(current.value),fields:f}:null)
+  const changed=JSON.stringify(versionDraft(current.value))!==JSON.stringify(f)
+  const saved=writeDraft(key(vid.value),changed?{stamp:fieldStamp(current.value),...f}:null)
   clearTimeout(saveTimer)
   saveStatus.value=!changed?'':saved?'本地草稿待同步':'浏览器未能保存草稿，请勿关闭页面'
   if(changed&&!issue.value)saveTimer=setTimeout(flushFields,600)
@@ -356,16 +372,16 @@ function openWizard(requested){
 let checkSeq=0,loadSeq=0
 async function check(){
   if(!vid.value||issue.value||!await flushFields())return
-  const value=JSON.stringify(fields.value),id=vid.value,seq=++checkSeq
+  const value=JSON.stringify(contract.value),id=vid.value,seq=++checkSeq
   checking.value=true;report.value=null
   try{
-    const {data}=await request.post(path()+'/'+id+'/check',{fields:JSON.parse(value)},{timeout:40000})
+    const {data}=await request.post(path()+'/'+id+'/check',JSON.parse(value),{timeout:40000})
     if(seq===checkSeq&&id===vid.value){snapshot.value=value;report.value=data}
   }finally{if(seq===checkSeq)checking.value=false}
 }
 async function discardLocal(){
   if(!await ElMessageBox.confirm('保留云端最新参数，放弃此标签页尚未同步的调整？','刷新应用版本').catch(()=>false))return
-  fields.value=JSON.parse(JSON.stringify(current.value.fields))
+  contract.value=JSON.parse(JSON.stringify(versionDraft(current.value)))
   writeDraft(key(vid.value),null)
   await load(vid.value)
 }
@@ -378,9 +394,10 @@ async function pick(r,loaded=false){
   const f=saved?.fields
   const origin=r&&saved?.fromVersion&&versions.value.find(other=>other.id===saved.fromVersion&&other.app===r.app)
   const valid=f?.Confidence&&f.Interval&&Array.isArray(f.Region?.Options)&&
+    !!saved.sop===!!r.sop&&(!saved.sop||saved.sop.labels)&&
     Object.keys(f.Advanced||{}).every(k=>Object.hasOwn(extra,k))&&
     (saved.stamp===fieldStamp(r)||(origin&&!r.review&&!r.generation))
-  fields.value=r?JSON.parse(JSON.stringify(valid?f:r.fields)):null
+  contract.value=r?JSON.parse(JSON.stringify(versionDraft(valid?saved:r))):null
   report.value=null
   if(r){
     if(route.name==='publications')router.replace({name:'publications',query:{project:pid.value,version:r.id}})
@@ -406,7 +423,7 @@ async function load(id){
 async function changeProject(next){
   if(!await flushWizard()||!await flushFields())return
   pid.value=next
-  versions.value=[];models.value=[];report.value=null;fields.value=null
+  versions.value=[];models.value=[];report.value=null;contract.value=null
   filter.value='';category.value='all'
   rememberProject(user,pid.value,0)
   const creating=route.query.create==='1'
@@ -418,7 +435,7 @@ async function advanced(node=focusNode.value){
   return go('aiPipeline',{app:current.value.app,version:vid.value,from:'wizard',node})
 }
 async function create(openAdvanced){
-  if(!requestedItem(models.value,model.value)||!canEdit.value||loading.value)return
+  if(!requestedItem(models.value,model.value)||!canEdit.value||loading.value||badPackingModel.value)return
   if(!await flushWizard()||!await flushFields())return
   loading.value=true
   try{
@@ -428,7 +445,7 @@ async function create(openAdvanced){
     await load(data)
     if(data!==vid.value)return
     if(!current.value?.generation&&preset.value!=='detect'){
-      fields.value=presetFields(fields.value,preset.value)
+      contract.value.fields=presetFields(fields.value,preset.value)
       await check()
     }
     if(openAdvanced)await advanced()
@@ -440,7 +457,7 @@ async function decide(action){
   const body={action,digest:current.value.review?.digest}
   if(action==='submit'){
     if(!await flushFields()||!ready.value||vid.value!==id)return
-    Object.assign(body,{fields:fields.value,digest:report.value.digest,generation:current.value.generation})
+    Object.assign(body,{...contract.value,digest:report.value.digest,generation:current.value.generation})
   }else{
     body.note=(await ElMessageBox.prompt('请填写原因',action==='reject'?'退回修改':'撤回送审').catch(()=>null))?.value
     if(!body.note?.trim())return
@@ -463,7 +480,7 @@ async function publish(){
   }
   loading.value=true
   try{
-    await request.post(path()+'/'+versionId+'/publish',{fields:fields.value,digest,generation:current.value.generation},{timeout:40000})
+    await request.post(path()+'/'+versionId+'/publish',{...contract.value,digest,generation:current.value.generation},{timeout:40000})
     writeDraft(key(versionId),null);category.value='all'
     ElMessage.success('应用版本已发布，可以下发到盒子')
     await load(vid.value)
@@ -510,6 +527,8 @@ details{margin:12px 0}summary{font-size:14px;color:var(--el-color-primary);curso
 aside .el-radio-group{display:flex;margin:10px 0}aside :deep(.el-radio-button__inner){padding:7px}
 .invalid{color:var(--el-color-danger)}
 .goals{display:grid;grid-template-columns:1fr 1fr;gap:10px;width:100%}
+.goals button:first-child{grid-column:1/-1}
+.packing-note{margin:0 0 14px;background:var(--el-fill-color-light);padding:13px;border-radius:8px;font-size:13px;line-height:1.6}
 .goals button{font:inherit;line-height:1.5;cursor:pointer;text-align:left;color:inherit;border:1px solid var(--el-border-color);padding:12px;border-radius:8px;background:transparent}
 .goals button[aria-pressed=true]{border-color:var(--el-color-primary);background:var(--el-color-primary-light-9)}
 .goals span{display:block;font-size:13px;color:var(--el-text-color-secondary)}

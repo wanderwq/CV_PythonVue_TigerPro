@@ -9,7 +9,7 @@ from extensions import db
 from models.pipeline import AiApplicationInfo, AiPipeline, AiPipelineVersion
 from models.project import Activity, AppPublication, BuildRun, Project, ControlRecord
 from security import current_user, permission_required, has_perm
-from services import builds, releases as rel, resource_hub
+from services import builds, packing_sop, releases as rel, resource_hub
 from services.account_preview import model_identity
 from services.pipeline_schema import validate_dag
 
@@ -52,14 +52,18 @@ def validate_fields(fields):
                 raise ValueError("默认值必须在许可的整数范围内")
 
 
-PRESETS = {"detect": "目标检测", "line": "越线提醒", "crowd": "聚集提醒", "count": "目标计数"}
+PRESETS = {"detect": "目标检测", "line": "越线提醒", "crowd": "聚集提醒", "count": "目标计数",
+           "packing": "包装齐套 SOP"}
 
 
 def template_fields(preset):
     if not isinstance(preset, str) or preset not in PRESETS:
         raise ValueError("请选择有效模板")
     fields = defaults()
-    if preset != "detect":
+    if preset == "packing":
+        fields["Region"] = dict(Default="full", Editable=False, Options=["full"])
+        fields["Interval"] = dict(Default=0, Editable=False, Min=0, Max=0)
+    elif preset != "detect":
         mode = {"line": 2, "crowd": 3, "count": 4}[preset]
         advanced = dict(Mode=dict(Min=1, Max=4, Default=mode, Editable=True))
         if preset == "line":
@@ -74,10 +78,22 @@ def _draft(org, pid, vid):
     return ControlRecord.query.filter_by(org=org, project=pid, kind="app-draft", subject=str(vid)).first()
 
 
-def _new_draft(org, pid, vid, fields):
+def _new_draft(org, pid, vid, fields, sop=None):
     validate_fields(fields)
     db.session.add(ControlRecord(org=org, project=pid, kind="app-draft", subject=str(vid),
-                                 actor=current_user().id, data=dict(fields=fields, generation=1)))
+                                 actor=current_user().id, data=dict(fields=fields, generation=1, sop=sop)))
+
+
+def _sop(pub, review, draft):
+    if pub:
+        return pub.manifest.get("sop")
+    if review and (review.data.get("state") == "pending" or not draft):
+        return review.data.get("sop")
+    return draft.data.get("sop") if draft else None
+
+
+def _packing(v):
+    return getattr(v.pipeline.application, "template_id", None) == "packing"
 
 
 def _fields(v, pub, review, draft):
@@ -108,7 +124,8 @@ def inherit_fields(source, target, original, source_id):
     db.session.flush()
     pub = AppPublication.query.filter_by(org=org, project=pid, revision=source.id).first()
     review = ControlRecord.query.filter_by(org=org, project=pid, kind="app-review", subject=str(source.id)).first()
-    _new_draft(org, pid, target.id, _fields(source, pub, review, _draft(org, pid, source.id)))
+    draft = _draft(org, pid, source.id)
+    _new_draft(org, pid, target.id, _fields(source, pub, review, draft), _sop(pub, review, draft))
 
 
 def dependency(pid, org, rid):
@@ -150,7 +167,7 @@ def indicator(pid, rid):
                                                 ["event","overlay"],["event","record"]])
 
 
-def inspect_version(p, v, fields):
+def inspect_version(p, v, fields, sop=None):
     app, graph = v.pipeline, v.dag()
     issues, deps, nodes = [], {}, []
     if app.status != "0" or v.version < 1:
@@ -196,18 +213,30 @@ def inspect_version(p, v, fields):
     if not deps:
         issues.append("至少需要一个已校验的 YOLO11 检测模型")
     validate_fields(fields)
+    if _packing(v) and not issues:
+        try:
+            packing_sop.verify_graph(sop, fields, nodes, deps)
+        except ValueError as exc:
+            issues.append(str(exc))
+    elif not _packing(v) and sop is not None:
+        issues.append("当前应用未使用包装齐套模板")
     if not issues:
         from services.v5_execution import diagnose
         issues.extend(diagnose(nodes, norm["edges"], deps.values(), fields))
     if issues:
         return None, issues
-    return dict(schema=1, app=f"p5-{app.id}", name=app.name, version=v.version, project=p.id, org=p.org,
+    manifest = dict(schema=1, app=f"p5-{app.id}", name=app.name, version=v.version, project=p.id, org=p.org,
                 revision=v.id, chip="BM1684X", runtime=RUNTIME, camera="task", fields=fields,
                 parameters=dict(Confidence=dict(type="integer",unit="%",description="保留达到此置信度的检测结果"),
                                 Interval=dict(type="integer",unit="s",description="同一任务的最短告警间隔"),
                                 Region=dict(type="enum",description="在所选画面区域检测目标")),
                 graphDigest=rel.fingerprint(graph), graph=dict(nodes=nodes,edges=[list(e) for e in norm["edges"]]),
-                dependencies=list(deps.values()), models=sorted({d["model"] for d in deps.values()})), []
+                dependencies=list(deps.values()), models=sorted({d["model"] for d in deps.values()}))
+    if _packing(v):
+        manifest.update(runtime=packing_sop.RUNTIME, sop=sop)
+        manifest["parameters"]["Interval"]["description"] = "工序异常独立提醒"
+        manifest["parameters"]["Region"]["description"] = "在盒端按工位标定"
+    return manifest, []
 
 
 def checked(pub):
@@ -347,23 +376,29 @@ def attach_publications(bp, project_for):
         db.session.commit()
         return resource_hub.ok(data)
 
-    def verify_generation(p, vid, body):
-        if "generation" not in body:
+    def verify_generation(p, v, body):
+        if "generation" not in body and not _packing(v):
             return  # Legacy clients submit the explicit, preflighted field contract.
-        draft = _draft(p.org, p.id, vid)
+        draft = _draft(p.org, p.id, v.id)
         if (type(body["generation"]) != int or body["generation"] != (draft.data["generation"] if draft else 0)
-                or draft and body.get("fields") != draft.data["fields"]):
+                or draft and (body.get("fields") != draft.data["fields"]
+                              or body.get("sop") != draft.data.get("sop"))):
             raise Conflict("草稿已更改，请刷新后重新预检")
 
     @bp.put("/<int:pid>/publications/<int:vid>/draft")
     @permission_required("ai:pipeline:edit")
     def save_draft(pid, vid):
         p = scope(pid, True)
-        revision(p, vid)
+        v = revision(p, vid)
         body = request.get_json(silent=True)
         if not isinstance(body, dict) or type(body.get("generation")) != int:
             raise ValueError("请提供草稿版本")
         validate_fields(body.get("fields"))
+        sop = body.get("sop")
+        if _packing(v):
+            packing_sop.validate(sop, body["fields"], draft=True)
+        elif sop is not None:
+            raise ValueError("当前应用未使用包装齐套模板")
         review = review_for(p, vid)
         if AppPublication.query.filter_by(revision=vid).first() or review and review.data["state"] == "pending":
             raise Conflict("该版本已发布或送审，请刷新查看")
@@ -374,12 +409,12 @@ def attach_publications(bp, project_for):
             raise Conflict(stale)
         try:
             if row:
-                data = dict(fields=body["fields"], generation=generation + 1)
+                data = dict(fields=body["fields"], generation=generation + 1, sop=sop)
                 if ControlRecord.query.filter_by(id=row.id, data=row.data).update(
                         dict(data=data, actor=current_user().id), synchronize_session=False) != 1:
                     raise Conflict(stale)
             else:
-                _new_draft(p.org, pid, vid, body["fields"])
+                _new_draft(p.org, pid, vid, body["fields"], sop)
             db.session.commit()
         except IntegrityError:
             db.session.rollback()
@@ -402,15 +437,15 @@ def attach_publications(bp, project_for):
         if action=="submit":
             if row and row.data["state"]=="pending":
                 raise ValueError("此版本已送审")
-            verify_generation(p, vid, body)
-            manifest,issues=inspect_version(p,v,body.get("fields"))
+            verify_generation(p, v, body)
+            manifest,issues=inspect_version(p,v,body.get("fields"),body.get("sop"))
             if issues or rel.fingerprint(manifest)!=body.get("digest"):
                 raise ValueError("请重新预检后送审")
             if not row:
                 row=ControlRecord(org=p.org,project=pid,kind="app-review",subject=str(vid))
                 db.session.add(row)
             row.actor=actor
-            row.data=dict(fields=body["fields"],digest=body["digest"],state="pending")
+            row.data=dict(fields=body["fields"],digest=body["digest"],state="pending",sop=body.get("sop"))
         elif action in ("withdraw","reject"):
             if not row or row.data["state"]!="pending" or body.get("digest")!=row.data["digest"]:
                 raise ValueError("送审记录已变化")
@@ -463,9 +498,12 @@ def attach_publications(bp, project_for):
             pub = AppPublication.query.filter_by(revision=v.id,project=pid,org=p.org).first()
             draft = _draft(p.org, pid, v.id)
             review=review_for(p,v.id)
+            detectors = [n.get("config", {}).get("releaseId") for n in dag.get("nodes", [])
+                         if n.get("type") == "detect.yolo"]
             rows.append(dict(review=dict(review.data,actor=review.actor,mine=review.actor==current_user().id) if review else None,id=v.id, app=v.pipeline_id,name=pub.manifest["name"] if pub else v.pipeline.name,
                              version=v.version, active=v.pipeline.status=="0",
                              digest=pub.digest if pub else None,
+                             sop=_sop(pub,review,draft), model=detectors[0] if len(detectors)==1 else None,
                              generation=draft.data["generation"] if draft else 0, fields=_fields(v,pub,review,draft)))
         own = wizard_for(p) if has_perm(current_user(), "ai:pipeline:edit") else None
         return resource_hub.ok(dict(versions=rows, models=models, direct=resource_hub.platform(),
@@ -482,9 +520,16 @@ def attach_publications(bp, project_for):
             write_wizard(p, body["wizardGeneration"], None)
         name = resource_hub.text(body.get("name"),80)
         rid = body.get("model")
-        dependency(pid,p.org,rid)
+        dep = dependency(pid,p.org,rid)
         preset = body.get("preset", "detect")
         fields = template_fields(preset)
+        sop = body.get("sop")
+        if preset == "packing":
+            if sop is None:
+                sop = packing_sop.initial(dep["labels"])
+            packing_sop.validate(sop, fields, draft=True, classes=dep["labels"])
+        elif sop is not None:
+            raise ValueError("请先选择包装齐套模板")
         graph = indicator(pid,rid)
         validate_dag(graph,phase=3)
         app = AiPipeline(name=name,current_version=1,work_org=p.org,create_by=current_user().id)
@@ -493,7 +538,7 @@ def attach_publications(bp, project_for):
         app.versions.append(v)
         db.session.add(app)
         db.session.flush()
-        _new_draft(p.org, pid, v.id, fields)
+        _new_draft(p.org, pid, v.id, fields, sop)
         db.session.commit()
         return resource_hub.ok(v.id)
 
@@ -523,7 +568,9 @@ def attach_publications(bp, project_for):
                         detail = str(exc) if isinstance(exc, ValueError) else "模型不可访问或授权无效"
                         issues.append(f"{node.get('id')} · {detail}")
         else:
-            m, issues = inspect_version(p,v,body.get("fields") if isinstance(body,dict) else None)
+            if not isinstance(body, dict):
+                raise ValueError("请提供应用参数")
+            m, issues = inspect_version(p,v,body.get("fields"),body.get("sop"))
         return resource_hub.ok(dict(issues=issues,manifest=m,digest=rel.fingerprint(m) if m else None,
                                     actions=preflight_actions(p,v,issues)))
 
@@ -533,10 +580,10 @@ def attach_publications(bp, project_for):
         p = scope(pid,True)
         v = revision(p,vid)
         body = request.get_json(silent=True)
-        if not isinstance(body,dict) or body.keys()-{"generation"}!={"fields","digest"}:
+        if not isinstance(body,dict) or body.keys()-{"generation", "sop"}!={"fields","digest"}:
             raise ValueError("请先预检应用")
-        verify_generation(p, vid, body)
-        m, issues = inspect_version(p,v,body["fields"])
+        verify_generation(p, v, body)
+        m, issues = inspect_version(p,v,body["fields"],body.get("sop"))
         if issues or rel.fingerprint(m)!=body["digest"]:
             raise ValueError("预检未通过或清单已变化，请重新预检")
         if AppPublication.query.filter_by(revision=vid).first():
