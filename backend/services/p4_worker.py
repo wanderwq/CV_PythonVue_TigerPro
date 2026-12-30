@@ -1,6 +1,7 @@
 """Project build queue, with one active run per customer on a shared host."""
 import json
 from types import SimpleNamespace
+from services import edge_grid
 from services.training_meter import TrainingMeter
 import os
 import shutil
@@ -203,6 +204,10 @@ def compile_chip(row, root):
     update(row, chipStage="verify")
     asset = db.session.get(Release, row.evidence["release"])
     onnx = verified(rel.verify(asset),row.evidence["onnx"])
+    if row.evidence.get("grid"):
+        if not asset.info.get("publicId") or row.evidence["sourceHash"] != asset.digest:
+            raise ValueError("公共模型来源不一致")
+        onnx = verified(root/"square.onnx", row.evidence["compileHash"])
     env = dict(os.environ, PYTHONPATH="/compiler:/compiler/tpu_mlir/python", OMP_NUM_THREADS="1")
     with tempfile.TemporaryDirectory(dir=root) as work:
         shutil.copyfile(onnx,Path(work)/"det.onnx")
@@ -239,8 +244,18 @@ def inspect_import(row):
     update(row)
     env=dict(PATH=os.defpath,PYTHONPATH="/cpu",OPENBLAS_NUM_THREADS="1",OMP_NUM_THREADS="1",CUDA_VISIBLE_DEVICES="")
     with tempfile.TemporaryDirectory() as work:
+        export = Path(work)/"square.onnx"
+        adapt = asset.info.get("publicId") and edge_grid.supported(asset.digest)
         info=json.loads(subprocess.check_output(["/venv/bin/python","-B",str(Path(__file__).with_name("onnx_probe.py")),
-                        str(rel.verify(asset))],cwd=work,env=env,timeout=40))
+                        str(rel.verify(asset)), *([str(export)] if adapt else [])],cwd=work,env=env,timeout=40))
+        if adapt:
+            if info["sourceHash"] != asset.digest:
+                raise ValueError("公共模型已变化")
+            target = builds.folder(row.id)/"square.onnx"
+            with tempfile.TemporaryDirectory(dir=target.parent) as stage_dir:
+                staged = Path(stage_dir)/target.name
+                shutil.copyfile(export, staged)
+                verified(staged, info["compileHash"]).replace(target)
     labels=info.pop("classes")
     if asset.info.get("classes") and labels!=asset.info["classes"]:
         raise ValueError("模型标签元数据不一致")
