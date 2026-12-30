@@ -4,11 +4,11 @@
       <el-button @click="$router.push({ path:'/ai/projects', query:{ project: route.query.project } })">返回项目 #{{ route.query.project }}</el-button>
       <span>这里管理上传和标注草稿，已发布的数据版本可在项目中查看。</span>
       <el-button type="primary" plain @click="openProject()">查看或发布数据版本</el-button>
-      <el-button @click="router.push({name:'aiBuilds',query:{project:route.query.project}})">盒子模型训练与构建</el-button>
+      <el-button v-if="hasFeature('train')" @click="router.push({name:'aiBuilds',query:{project:route.query.project}})">盒子模型训练与构建</el-button>
       <span v-if="activeTab==='job'">下表仅列出常规训练，盒子训练记录请在“盒子模型训练与构建”查看。</span>
     </div>
     <el-tabs v-model="activeTab" type="border-card" :before-leave="beforeLeave">
-      <el-tab-pane label="训练向导" name="guide" lazy>
+      <el-tab-pane v-if="hasFeature('train')" label="训练向导" name="guide" lazy>
         <el-empty v-if="route.query.project" description="项目训练使用固定版本。先上传和标注数据，再到项目中心选择数据版本。">
           <el-button @click="activeTab = 'dataset'">上传与标注</el-button>
           <el-button type="primary" @click="openProject()">选择项目数据版本</el-button>
@@ -25,7 +25,7 @@
         <div class="toolbar">
           <el-input v-model="dsQuery.name" placeholder="数据集名称" clearable style="width:200px" @keyup.enter="searchDatasets" @clear="searchDatasets" />
           <el-button @click="searchDatasets">查询</el-button>
-          <el-button type="primary" :icon="Plus" @click="openDsDialog()">新建数据集</el-button>
+          <el-button v-if="hasFeature('data')" type="primary" :icon="Plus" @click="openDsDialog()">新建数据集</el-button>
           <el-button @click="openProject()">项目版本管理</el-button>
           <el-button v-if="!route.query.project" type="warning" plain @click="applyBadmintonPreset">羽毛球自训预设</el-button>
           <el-button :icon="Refresh" @click="loadDatasets">刷新</el-button>
@@ -112,7 +112,7 @@
       </el-tab-pane>
 
       <!-- ── 数据标注 ── -->
-      <el-tab-pane label="数据标注" name="annotate" lazy>
+      <el-tab-pane v-if="hasFeature('annotate')" label="数据标注" name="annotate" lazy>
         <div v-if="route.query.repairFrom&&Number(route.query.datasetId)===annotateDatasetId" class="row-actions">
           <span>修复草稿 #{{annotateDatasetId}} · 原版本 #{{route.query.repairFrom}} 保留。修改测试标注后请另建数据系列。</span>
           <el-button type="primary" plain @click="publishRepair">保存标注后去发布</el-button>
@@ -131,7 +131,7 @@
       </el-tab-pane>
 
       <!-- ── 训练任务 ── -->
-      <el-tab-pane label="训练任务" name="job">
+      <el-tab-pane v-if="hasFeature('train')" label="训练任务" name="job">
         <div class="toolbar">
           <el-select v-model="jobQuery.status" placeholder="状态" clearable style="width:130px" @change="loadJobs">
             <el-option label="待训练" value="pending" />
@@ -1134,6 +1134,7 @@ const jobForm = reactive(defaultJobForm())
 const series = ref(null)
 const seriesOptions = ref([])
 const user = useUserStore()
+const hasFeature = key => !user.customer || user.customer.features.includes(key)
 
 async function loadSeries() {
   if (!user.hasPerm('ai:model:query') || !user.hasPerm('ai:training:query')) return
@@ -1777,7 +1778,8 @@ watch(detailOpen, (v) => {
 })
 
 watch(() => route.query.tab, tab => {
-  if (['guide', 'dataset', 'annotate', 'job', 'formats'].includes(tab)) activeTab.value = tab
+  if ((['guide','job'].includes(tab) && !hasFeature('train')) || (tab==='annotate' && !hasFeature('annotate'))) activeTab.value='dataset'
+  else if (['guide', 'dataset', 'annotate', 'job', 'formats'].includes(tab)) activeTab.value = tab
   else if (!tab) activeTab.value = 'dataset'
 }, { immediate: true })
 
@@ -1814,9 +1816,9 @@ watch(() => route.query.tab === 'job' ? route.query.jobId : undefined, async (id
 
 onMounted(async () => {
   loadFormats()
-  loadBaseModels()
+  if(hasFeature('train'))loadBaseModels()
   const datasetLoad = loadDatasets()
-  loadJobs()
+  if(hasFeature('train'))loadJobs()
   const { tab, datasetId, series: family, parent } = route.query
   if (tab === 'job' && /^[1-9][0-9]*$/.test(family)) {
     await loadSeries()

@@ -109,6 +109,13 @@ def check_request(user):
             raise Forbidden("请联系企业管理员开通相应功能")
     if endpoint in {"edge_projects","devices","license_requests"} and request.blueprint != "v5_ops":
         raise Forbidden("请使用盒子管理")
+    if endpoint in {"members","member_options","create"} and request.blueprint=="projects":
+        raise Forbidden("请在企业管理维护项目与成员")
+    if endpoint in {"plan_job","register","create_job","export_job","deploy_job"} and (
+            "train" not in f or endpoint in {"create_job","export_job","deploy_job"}):
+        raise Forbidden("请使用已授权的项目训练和发布入口")
+    if endpoint in {"freeze","fork"} and "data" not in f:
+        raise Forbidden("未开通数据集管理")
     if endpoint in {"usage_page","occupancy","change_v4","members","member_options","create"} and not p["manager"]:
         raise Forbidden("仅企业管理员可办理")
     if endpoint == "state_v4" and not p["manager"] and not f.intersection({"devices","deliver"}):
@@ -144,4 +151,4 @@ def project_write(p):
         return "train" in f
     if action in {"fleet","fleet_quote","claim_preview","fleet_file","retry_fleet"}:
         return bool(f.intersection({"devices","deliver"}))
-    return action in {"freeze","fork"} and bool(f.intersection({"data","train"}))
+    return action in {"freeze","fork"} and "data" in f

@@ -103,7 +103,7 @@ const routes = [
       { path: 'ai/resources', name: 'resources', component: () => import('../views/ai/Resources.vue'), meta: { title: '资源中心' } },
       { path: 'ai/edge-licenses', name: 'edgeLicenses', component: () => import('../views/ai/Edge.vue'), meta: { title: '套餐与用量' } },
       { path: 'ai/projects', name: 'aiProjects', component: () => import('../views/ai/projects/index.vue'), meta: { title: '项目中心' } },
-      { path: 'ai/training', name: 'aiTraining', component: () => import('../views/ai/training/index.vue'), meta: { title: '模型训练' } }
+      { path: 'ai/training', name: 'aiTraining', component: () => import('../views/ai/training/Entry.vue'), meta: { title: '模型训练' } }
     ]
   },
   { path: '/:pathMatch(.*)*', redirect: '/index' }

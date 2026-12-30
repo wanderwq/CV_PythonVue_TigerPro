@@ -83,6 +83,8 @@ def audit(pid, action, aid=None, **info):
 
 
 def project_detail(p):
+    from services.customer_policy import profile
+    policy = profile()
     return dict(
         id=p.id,
         name=p.name,
@@ -90,7 +92,8 @@ def project_detail(p):
         owner=p.owner,
         org=p.org,
         manage=(p.owner_ref == access.bridge_owner() if access.bridge_owner()
-                else current_user().is_admin or p.owner == current_user().id),
+                else bool(policy["manager"] or set(policy["features"]).intersection({"data","train"}))
+                if policy else current_user().is_admin or p.owner == current_user().id),
     )
 
 

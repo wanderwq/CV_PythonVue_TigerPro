@@ -9,7 +9,7 @@
         <el-button v-if="pid && user.hasPerm('ai:edge:list')" @click="go('edgeLicenses')">套餐与用量</el-button>
       </div>
     </header>
-    <el-empty v-if="!pid" :description="!projects.length?'暂无可访问的客户项目，请联系管理员':'请在上方选择项目，链接中的项目可能已失效或没有权限'" />
+    <el-empty v-if="!pid" :description="!projects.length?'暂无可访问的客户项目，请联系管理员':$route.query.project?'链接中的项目不可用，请重新选择项目':'请在右上角选择训练项目'" />
     <div v-else class="workspace">
       <section>
         <h3>准备训练数据</h3>

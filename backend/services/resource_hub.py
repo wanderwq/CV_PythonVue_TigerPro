@@ -61,6 +61,17 @@ def public_path(m):
     return path
 
 
+def project_members(p):
+    from models import User
+    from services.customer_policy import allowed
+    config=ControlRecord.query.filter_by(org=p.org,project=0,kind="customer-config",subject="company").first()
+    if not config:
+        return sorted(set(p.members+[p.owner]))
+    ids=[int(r.subject) for r in ControlRecord.query.filter_by(org=p.org,project=0,kind="customer-member")
+         if r.data["enabled"] and allowed(r.data,p.id)]
+    return [u.id for u in User.query.filter(User.id.in_(ids),User.dept_id==p.org,User.status=="0",User.del_flag=="0")]
+
+
 def recipients(row):
     policy=ControlRecord.query.filter_by(org=row.customer,project=row.target,kind="audience",subject=str(row.id)).first()
     return policy.data["members"] if policy else []
@@ -275,7 +286,7 @@ def attach_resources(bp, project_for):
                 project_for(p.id)
             except Forbidden:
                 continue
-            projects.append(dict(id=p.id, name=p.name, customer=p.org, company=org_map()[p.org].dept_name,members=sorted(set(p.members+[p.owner])) if admin else [],
+            projects.append(dict(id=p.id, name=p.name, customer=p.org, company=org_map()[p.org].dept_name,members=project_members(p) if admin else [],
                                  manage=user.is_admin or p.owner == user.id or customer_policy.manager()))
         ids = {p["id"]:p["customer"] for p in projects}
         rows = ResourceDelivery.query.filter(ResourceDelivery.target.in_(ids)).order_by(ResourceDelivery.id.desc())
@@ -297,7 +308,7 @@ def attach_resources(bp, project_for):
         if not p.org or p.org != d["customer"] or not active_org(p.org):
             raise Forbidden("客户与接收项目不匹配")
         members=d.get("members",[])
-        if not isinstance(members,list) or not all(type(v)==int and v in p.members+[p.owner] for v in members):
+        if not isinstance(members,list) or not all(type(v)==int and v in project_members(p) for v in members):
             raise ValueError("接收人必须是接收项目的成员")
         days = d.get("days")
         if type(days) is not int or not 1 <= days <= 3650:

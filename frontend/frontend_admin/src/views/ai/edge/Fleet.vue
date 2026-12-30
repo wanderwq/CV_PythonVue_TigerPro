@@ -89,8 +89,8 @@
           </span>
           <div v-if="can('deliver')">
             <el-button text :disabled="!valid" @click="open('deploy',a)">增配或升级</el-button>
-            <el-button text v-if="box.Previous?.[a.ID]" @click="open('rollback',a)">回滚</el-button>
-            <small v-if="slots(a.ID)">卸载前请先在盒端停止使用</small><el-button text type="danger" :disabled="!!slots(a.ID)" @click="open('uninstall',a)">卸载</el-button>
+            <el-button text v-if="(!store.customer||store.customer.manager)&&box.Previous?.[a.ID]" @click="open('rollback',a)">回滚</el-button>
+            <small v-if="slots(a.ID)">卸载前请先在盒端停止使用</small><el-button v-if="!store.customer||store.customer.manager" text type="danger" :disabled="!!slots(a.ID)" @click="open('uninstall',a)">卸载</el-button>
           </div>
         </div>
         </template>
@@ -130,7 +130,7 @@
         </template>
         <div class="line" v-if="mode==='devices'&&can('manage')">
           <h3>设备维护</h3>
-          <div><el-button text @click="open('move')">迁移项目</el-button><el-button text @click="open('group')">调整分组</el-button>
+          <div><el-button v-if="!store.customer||store.customer.manager" text @click="open('move')">迁移项目</el-button><el-button text @click="open('group')">调整分组</el-button>
             <template v-if="status.version?.startsWith('7.')">
               <span class="muted">现场修订 {{node.localRevision||0}}</span>
               <template v-if="status.suiteSession&&data.admin">
@@ -145,7 +145,7 @@
               <el-button text @click="open('restore')">回退平台</el-button>
               <el-button text @click="open('reboot')">重启设备</el-button>
             </template>
-            <el-button text type="danger" @click="open('unbind')">解绑</el-button>
+            <el-button v-if="!store.customer||store.customer.manager" text type="danger" @click="open('unbind')">解绑</el-button>
           </div>
         </div>
       </fieldset>

@@ -273,7 +273,9 @@ def attach_builds(bp, project_for):
         p = scope(pid, True)
         q = BuildRun.query.filter_by(org=p.org, project=pid, id=rid)
         row = q.first()
-        if not row:
+        from services.customer_policy import profile
+        policy = profile()
+        if not row or (policy and not policy["manager"] and row.author != current_user().id):
             raise Forbidden("无任务权限")
         body = request.get_json(silent=True)
         action = body.get("action") if isinstance(body, dict) else None

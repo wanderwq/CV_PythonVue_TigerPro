@@ -117,6 +117,12 @@ def test_customer_journey(cloud):
     assert available(worker)==[]
     api(base+"/members",admin,dict(api(base,admin)["members"][-1],enabled=False))
     api("auth/info",worker,status=401)
+    api(base+"/status",root,dict(enabled=False,confirm="甲公司",version=1))
+    api("auth/info",admin,status=401)
+    api(base+"/status",root,dict(enabled=True,confirm="甲公司",version=2))
+    api("auth/info",admin,status=401)
+    api("auth/login",body=dict(username="watch1",password="long-test-only"),status=403)
+    admin=login("customerA","long-test-only")
     with app.app_context():
         assert db.session.get(Project,first["project"]).owner==api(base,admin)["company"]["administrator"]
         assert all(result["code"] not in str(r.data) for r in ControlRecord.query.all())

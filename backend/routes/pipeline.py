@@ -12,6 +12,7 @@ from extensions import db
 from services.eva_catalog import MODELS
 from services import application_templates as presets
 from models.pipeline import AiApplicationInfo, AiPipeline, AiPipelineRun, AiPipelineVersion
+from werkzeug.exceptions import Forbidden
 from services import customer_policy
 from security import permission_required
 from services import pipeline_preview, pipeline_runtime
@@ -40,6 +41,8 @@ def _check_access(pl):
     from routes.projects import project_for
 
     pid = _project_id(pl)
+    if customer_policy.profile() and not pid:
+        raise Forbidden("该应用未归属企业项目")
     if pid:
         project_for(pid)
     return pid
@@ -73,6 +76,8 @@ def _project_dag(dag):
     from services.releases import require
 
     pid = dag.get("projectId")
+    if customer_policy.profile() and not pid:
+        raise Forbidden("请先选择项目")
     if pid is not None and (type(pid) is not int or pid < 1):
         raise ValueError("项目编号无效")
     if pid:
@@ -331,6 +336,8 @@ def create_application():
         return jsonify(code=400, message="缺少应用信息"), 400
     name, chip, tid = data.get("name"), data.get("chip"), data.get("templateId")
     project_id = data.get("projectId")
+    if customer_policy.profile() and not project_id:
+        raise Forbidden("请先选择项目")
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 128:
         return jsonify(code=400, message="应用名称须为 1 到 128 字"), 400
     if chip not in presets.CHIPS:
@@ -405,7 +412,7 @@ def application_catalog():
     for app, vid, raw in current:
         dag = json.loads(raw)
         pid = dag.get("projectId")
-        if pid and pid not in projects:
+        if (pid or customer_policy.profile()) and pid not in projects:
             continue
         nodes = dag.get("nodes") or []
         tid = app.application.template_id if app.application else None

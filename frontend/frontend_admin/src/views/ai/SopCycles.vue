@@ -73,7 +73,7 @@
             <div role="cell"><span class="compact">现场复核</span>{{verdict(r)}}<span class="attention" v-if="r.conflict"> · 待裁定</span><span v-else-if="r.resolution"> · 已裁定</span></div>
             <div role="cell">
               <el-button link type="primary" @click="show(r)">时间线</el-button>
-              <el-button v-if="r.caseId" link type="primary" @click="openEvent(r)">关联告警</el-button>
+              <el-button v-if="r.caseId && (!user.customer||user.customer.features.includes('events'))" link type="primary" @click="openEvent(r)">关联告警</el-button>
             </div>
           </div>
         </div>
@@ -84,7 +84,7 @@
         <p>先向盒子下发包装齐套应用，在盒端创建任务，完成工位标定后启动。请确认设备已联网同步。</p>
         <el-button v-if="station||day" @click="clear">查看全部工位和日期</el-button>
         <el-button v-else-if="mode==='production'" @click="mode='test'">查看试跑与验收</el-button>
-        <el-button type="primary" link @click="emit('deploy')">前往应用下发</el-button>
+        <el-button v-if="user.hasPerm('ai:edge:deliver')" type="primary" link @click="emit('deploy')">前往应用下发</el-button>
       </el-empty>
     </template>
     <el-drawer v-model="shown" title="包装作业详情" size="min(550px, 100%)" destroy-on-close>
@@ -138,6 +138,8 @@
 
 <script setup>
 import {computed,ref,watch,onBeforeUnmount} from 'vue'
+import {useUserStore} from '../../store/user'
+const user=useUserStore()
 import request from '../../api/request'
 
 const props=defineProps({base:{type:String,required:true},test:Boolean})

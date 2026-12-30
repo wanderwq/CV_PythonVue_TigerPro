@@ -88,6 +88,17 @@ def duty_members(pid):
         return []
     org=org_map().get(p.org)
     result=[]
+    config=ControlRecord.query.filter_by(org=p.org,project=0,kind="customer-config",subject="company").first()
+    if config:
+        from services.customer_policy import describe, allowed
+        entries=ControlRecord.query.filter_by(org=p.org,project=0,kind="customer-member")
+        for entry in entries:
+            rights=describe(entry,config)
+            u=db.session.get(User,int(entry.subject))
+            if (u and u.id!=current_user().id and u.status==u.del_flag=='0' and not rights['reset']
+                    and rights['enabled'] and allowed(rights,pid) and 'events' in rights['features']):
+                result.append(dict(id=u.id,name=u.nickname or u.username))
+        return result
     members=_eligible_members(p.org).filter(User.id.in_(ids)).order_by(User.id)
     for u in members:
         if u.id==current_user().id:

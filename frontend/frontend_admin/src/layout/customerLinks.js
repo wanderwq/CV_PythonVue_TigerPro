@@ -11,6 +11,7 @@ export function customerLinks(p) {
     add('applications','应用管理','Grid')
   }
   if(['data','annotate','train'].some(has))add('training','训练与数据','FolderOpened',{tab:has('data')?'dataset':has('annotate')?'annotate':'job'})
+  if(has('data')||has('train'))add('projects','项目与数据版本','FolderOpened')
   if(has('train'))add('builds','模型训练与构建','TrendCharts')
   if(['pt','onnx','train','data','apps','deliver'].some(has))add('resources','资源中心','Files')
   if(has('devices'))add('edge-devices','盒子管理','Monitor')

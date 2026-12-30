@@ -13,7 +13,7 @@
             :label="p.name + ' · #' + p.id"
             :value="p.id"
           /> </el-select
-        ><el-button v-if="store.hasPerm('ai:training:add')" @click="create">新建项目</el-button
+        ><el-button v-if="!store.customer&&store.hasPerm('ai:training:add')" @click="create">新建项目</el-button
         ><el-button v-if="state.project?.org" @click="router.push({name:'aiBuilds',query:{project:pid}})">模型训练与构建</el-button>
         <el-button :disabled="!pid" @click="load">刷新</el-button>
       </div>
@@ -194,7 +194,7 @@
       <template v-if="tab === 4">
         <div class="tools">
           <h3>版本授权</h3>
-          <el-button v-if="canEdit" @click="members">设置项目成员</el-button>
+          <el-button v-if="canEdit&&!store.customer" @click="members">设置项目成员</el-button>
         </div>
         <p>
           仅覆盖选中的版本。复制允许派生独立副本及微调，已导出文件无法收回。再授权不能超出上游权限或期限。
