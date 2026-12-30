@@ -29,6 +29,7 @@
         <h3>{{detail.Name}} · V{{detail.Version}}</h3>
         <p>{{summary(detail)}}</p>
         <p v-if="detail.Contract.Runtime==='se7-review-v1'">需盒端 7.10.0 或以上版本。现场人员授权后，命中告警规则的画面才会送往指定节点。断网或超时无法完成复核。</p>
+        <p v-if="detail.Contract.Runtime==='se7-review-v2'">每个任务可选不同条件。核对完整问题并在现场授权后，画面才会送往指定节点。断网或超时无法完成复核。</p>
         <p v-if="detail.Mix">复核条件为“{{detail.Mix.question}}”。仅在盒端现场授权后向指定节点发送候选帧。模型按账号去重。</p>
         <p>{{origin(detail)}}　·　适配 {{detail.Chip}}　·　{{detail.Models.join('、')}}</p>
         <ApplicationExample :key="pid+':'+key(detail)" :pid="pid" :app="detail">

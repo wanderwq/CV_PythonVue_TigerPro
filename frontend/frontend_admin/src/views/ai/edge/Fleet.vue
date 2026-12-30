@@ -52,7 +52,7 @@
                 <el-option v-for="word in policy.options" :key="word" :value="word" :label="word"/>
               </el-select>
               <el-checkbox v-model="editable">允许现场按任务选择列表内的 1 至 5 个目标</el-checkbox>
-              <small v-if="!editable">已锁定，现场必须原样使用默认目标。</small>
+              <small v-if="!editable" style="flex-basis:100%;line-height:1.6">已锁定，现场必须原样使用默认目标。</small>
             </el-form-item>
             <el-alert :title="policy.issue||'限定目标版本要求盒端 7.10.1 或以上，不能用于原三模型组合。发布不会变更已有任务。'"
               :type="policy.issue?'warning':'info'" :closable="false"/>

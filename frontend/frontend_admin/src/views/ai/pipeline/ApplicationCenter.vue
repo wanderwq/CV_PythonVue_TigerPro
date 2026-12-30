@@ -46,6 +46,10 @@
               <p>计量模型 · {{r.deploy.Models.map(modelName).join('、')}}</p>
               <p v-if="r.deploy.Targets">默认目标 · {{r.deploy.Targets.default}}。{{r.deploy.Targets.editable?'现场可选 1 至 5 个目标，限于 '+r.deploy.Targets.allowed.join('、'):'已锁定，现场不可更改。'}}</p>
               <p v-if="r.deploy.Mix">任一模型命中后复核 · {{r.deploy.Mix.question}}</p>
+              <template v-else-if="r.source?.verification?.variables">
+                <p>默认复核问题 · {{previewQuestion(r.source.verification)}}（现场仅可选择下列选项）</p>
+                <p v-for="field in r.source.verification.variables" :key="field.name">{{field.name}} · {{field.options.join('、')}}</p>
+              </template>
               <p v-else-if="r.source?.verification">触发告警后复核 · {{r.source.verification.question}}（{{r.source.verification.editable?'现场可调':'云端已锁定'}}）</p>
               <p v-if="r.deploy.Contract.Confidence&&!r.deploy.ID.startsWith('p5-native-vlm')">置信度 {{r.deploy.Contract.Confidence.Default}}% · {{r.deploy.Contract.Confidence.Editable?'现场可调':'云端已锁定'}}</p>
               <small>版本摘要 · {{r.deploy.Contract.Digest}}</small>
@@ -67,6 +71,7 @@ import {computed,ref,onMounted,watch} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
 import {useUserStore} from '../../../store/user'
 import request from '../../../api/request'
+import {previewQuestion} from './reviewQuestion.js'
 import Applications from './Applications.vue'
 import NativeComposition from '../edge/NativeComposition.vue'
 import {preferredProject,rememberProject} from '../projects/history.js'

@@ -9,7 +9,9 @@ TARGETS = "se7-targets-v1"
 NATIVE_RUNTIMES = (NATIVE, TARGETS)
 SAM3_IDS = ("p5-native-sam3", "p5-native-sam3-seg")
 REVIEW = "se7-review-v1"
-GRAPH_RUNTIMES = (YOLO, REVIEW, packing_sop.RUNTIME, packing_sop.CUSTOM)
+TEMPLATE_REVIEW = "se7-review-v2"
+REVIEW_RUNTIMES = (REVIEW, TEMPLATE_REVIEW)
+GRAPH_RUNTIMES = (YOLO, *REVIEW_RUNTIMES, packing_sop.RUNTIME, packing_sop.CUSTOM)
 RUNTIMES = (*GRAPH_RUNTIMES, *NATIVE_RUNTIMES)
 
 
@@ -42,8 +44,9 @@ def describe(app):
         name = "工位 SOP"
         minimum = "7.8.0" if runtime == packing_sop.CUSTOM else "7.7.0"
         uses = ["工位摄像头", "现场标定"]
-    elif runtime == REVIEW:
-        name, minimum, external = "专用检测 + VLM 复核", "7.10.0", True
+    elif runtime in REVIEW_RUNTIMES:
+        name, external = "专用检测 + VLM 复核", True
+        minimum = "7.10.1" if runtime == TEMPLATE_REVIEW else "7.10.0"
     elif runtime in NATIVE_RUNTIMES:
         if runtime == TARGETS and aid not in SAM3_IDS:
             raise ValueError("当前内置应用不支持目标词限制")
@@ -91,14 +94,47 @@ def choices(org, pid):
     return result
 
 
+def _validate_variables(question, variables):
+    """Require bounded, literal substitutions. The first choice is the task default."""
+    if not isinstance(variables, list) or not 1 <= len(variables) <= 3:
+        raise ValueError("复核问题需设置 1 至 3 个变量")
+    names = set()
+    longest = len(question)
+    for item in variables:
+        if (not isinstance(item, dict) or set(item) != {"name", "options"}
+                or not isinstance(item["name"], str)
+                or not re.fullmatch(r"[\u4e00-\u9fffA-Za-z0-9_]{1,12}", item["name"])
+                or item["name"] in names):
+            raise ValueError("变量名不可重复，限 1 至 12 位中英文、数字或下划线")
+        name, options = item["name"], item["options"]
+        if (not isinstance(options, list) or not 2 <= len(options) <= 12
+                or any(not isinstance(v, str) or not re.fullmatch(r"[\u4e00-\u9fffA-Za-z0-9_ -]{1,24}", v)
+                       or v.strip() != v or "  " in v for v in options)
+                or len(set(options)) != len(options)):
+            raise ValueError("每个变量需给出 2 至 12 个不同选项，每项限 1 至 24 位中英文、数字、下划线、连字符或词间单空格")
+        names.add(name)
+        longest += max(map(len, options)) - len(name) - 2
+    tokens = re.findall(r"\{([^{}]+)\}", question)
+    if (len(tokens) != len(names) or set(tokens) != names
+            or question.count("{") != len(names) or question.count("}") != len(names)):
+        raise ValueError("问题中每个变量须恰好使用一次，例如 {区域}，请勿加入其他花括号")
+    if longest > 240 or "://" in question:
+        raise ValueError("替换变量后的问题不能超过 240 字，模板不可包含网络地址")
+
+
 def verifier(org, pid, value):
-    if (not isinstance(value, dict) or set(value) != {"app", "version", "digest", "vlm", "question", "editable"}
+    fields = {"app", "version", "digest", "vlm", "question", "editable"}
+    if (not isinstance(value, dict) or set(value) not in (fields, fields | {"variables"})
             or type(value["version"]) != int or type(value["editable"]) != bool):
         raise ValueError("请核对复核模型、版本和现场编辑权限")
     question = value["question"]
     if (not isinstance(question, str) or not question.strip() or len(question) > 240
             or not question.isprintable() or "rtsp://" in question.lower()):
         raise ValueError("复核问题须为 1 至 240 字的单行文本，不可包含摄像头地址")
+    if "variables" in value:
+        if not value["editable"]:
+            raise ValueError("复核问题包含变量时须允许现场选择")
+        _validate_variables(question, value["variables"])
     if not any(all(value[k] == v for k, v in choice.items()) for choice in choices(org, pid)):
         raise ValueError("复核模型未授权或版本已变更，请重新选择")
     return "native-" + value["vlm"] if value["app"] == "p5-native-vlm" else "native-vlm-" + value["vlm"]
@@ -113,14 +149,17 @@ def bind_review(manifest, review):
     if not inputs or any(n != "logic.alert" for n in inputs):
         raise ValueError("开启视觉复核时，事件输出必须由告警节点直接连接")
     family = verifier(manifest["org"], manifest["project"], review)
-    manifest.update(runtime=REVIEW, review=review, models=sorted(set(manifest["models"]) | {family}))
+    runtime = TEMPLATE_REVIEW if "variables" in review else REVIEW
+    manifest.update(runtime=runtime, review=review, models=sorted(set(manifest["models"]) | {family}))
 
 
 def validate_manifest(m):
     if m.get("runtime") not in GRAPH_RUNTIMES:
         raise ValueError("运行类型不适用于已编排版本")
-    if m["runtime"] == REVIEW:
+    if m["runtime"] in REVIEW_RUNTIMES:
         family = verifier(m["org"], m["project"], m.get("review"))
+        if (m["runtime"] == TEMPLATE_REVIEW) != ("variables" in m["review"]):
+            raise ValueError("运行类型与复核问题模板不匹配")
         if sorted({d["model"] for d in m["dependencies"]} | {family}) != m["models"]:
             raise ValueError("复核模型依赖已变化")
     elif "review" in m:

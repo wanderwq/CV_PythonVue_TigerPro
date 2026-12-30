@@ -179,6 +179,8 @@ def runtime_issue(app, node, registration):
         return ""
     if runtime not in caps.RUNTIMES:
         return "未知运行类型，请重新发布兼容版本"
+    if runtime == caps.TEMPLATE_REVIEW and native_version(node, registration) < (7, 10, 1):
+        return "包含复核问题变量的应用需要边缘平台 7.10.1 或更高版本"
     if runtime == caps.REVIEW and native_version(node, registration) < (7, 10, 0):
         return "专用检测与视觉复核需要边缘平台 7.10.0 或更高版本"
     if runtime == caps.TARGETS:
@@ -199,6 +201,8 @@ def check_installed_apps(state, device, version):
     target = tuple(map(int, version.split(".")))
     box = next((b for b in state.get("Boxes", []) if b["ID"] == device), None)
     contracts = [(a.get("Contract") or {}) for a in (box.get("Apps") or {}).values()] if box else []
+    if target < (7, 10, 1) and any(c.get("Runtime") == caps.TEMPLATE_REVIEW for c in contracts):
+        raise ValueError("请先卸载包含复核问题变量的应用并确认回执后再回退")
     if target < (7, 10, 1) and any(c.get("Runtime") == caps.TARGETS for c in contracts):
         raise ValueError("请先卸载限定目标词的 SAM3 应用并确认回执后再回退")
     if target < (7, 10, 0) and any(c.get("Runtime") == caps.REVIEW for c in contracts):
@@ -511,7 +515,7 @@ def submit(scope, body, *, rollout=None, link_order=None):
     if body["op"] in MAINTENANCE and requires_site_window(node,registration) and not supports_native(node,registration):
         raise ValueError("设备维护版本未知，请先恢复完整心跳")
     data, extra = prepare(body, scope, state, device, rid, supports_native(node,registration))
-    if (body["op"] == "deploy" and data["App"].get("Contract", {}).get("Runtime") in (caps.REVIEW, caps.TARGETS)
+    if (body["op"] == "deploy" and data["App"].get("Contract", {}).get("Runtime") in (*caps.REVIEW_RUNTIMES, caps.TARGETS)
             and (not body.get("reviewedDigest") or
                  any(type(body.get(k)) != int for k in ("quoteRevision", "seq", "localRevision")))):
         if data["App"]["Contract"]["Runtime"] == caps.TARGETS:

@@ -181,6 +181,7 @@ export function targetPolicy(text, defaults, editable){
 }
 export function describeRelease(a){
   const f=a.Contract||{}, native=a.ID.split('p5-native-')[1]
+  if(f.Runtime==='se7-review-v2')return '本地检测命中规则后经 VLM 复核。问题模板已锁定，现场仅可从预设选项中选择。需盒端 7.10.1 及以上。'
   if(f.Runtime==='se7-review-v1')return '本地检测命中规则后经 VLM 复核。须在现场授权向指定节点发图。'
   if(native?.startsWith('mix-'))return 'YOLOv5 或 SAM3 命中后经 VLM 复核。须在现场授权向指定节点发图。'
   if(a.Targets)return (native==='sam3-seg'?'分割轮廓':'检测目标')+' · 默认 '+a.Targets.default+'。'+

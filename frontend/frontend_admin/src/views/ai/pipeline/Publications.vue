@@ -96,12 +96,11 @@
           <div v-if="!contract.sop && (reviewers.length || contract.verification)" class="visual-review">
             <el-switch :model-value="!!contract.verification" :disabled="locked" active-text="用 VLM 复核候选告警" @change="toggleReview"/>
             <template v-if="contract.verification">
-              <p>专用模型先在盒端检测。命中告警规则后，现场须明确授权，才能向指定节点发送画面。需盒端 7.10.0 及以上。断网或超时无法完成复核。</p>
+              <p>专用模型先在盒端检测。命中告警规则后，现场须明确授权，才能向指定节点发送画面。需盒端 {{contract.verification.variables?'7.10.1':'7.10.0'}} 及以上。断网或超时无法完成复核。</p>
               <el-select :model-value="contract.verification.digest" :disabled="locked" aria-label="复核模型" @change="setReviewer">
                 <el-option v-for="item in reviewers" :key="item.digest" :value="item.digest" :label="item.vlm+' · V'+item.version"/>
               </el-select>
-              <el-input v-model="contract.verification.question" aria-label="复核问题" :disabled="locked" maxlength="240" show-word-limit placeholder="例如，画面中是否有人进入警戒区？"/>
-              <el-checkbox v-model="contract.verification.editable" :disabled="locked">允许现场按任务修改复核问题</el-checkbox>
+              <ReviewQuestion v-model="contract.verification" :locked="locked"/>
               <p>图片试验只验证本地检测和告警规则，视觉复核请在已授权的现场任务中验证。</p>
             </template>
           </div>
@@ -217,6 +216,8 @@
 import {preferredProject, rememberProject} from '../projects/history.js'
 import {draftKey,readDraft,writeDraft,requestedItem,presets,presetFields} from './authoring.js'
 import {useWizardDraft} from './useWizardDraft.js'
+import ReviewQuestion from './ReviewQuestion.vue'
+import {questionIssue} from './reviewQuestion.js'
 import RuleCheck from './RuleCheck.vue'
 import SampleCheck from './SampleCheck.vue'
 import PackingSop from './PackingSop.vue'
@@ -245,8 +246,7 @@ const reviewIssue=computed(()=>{
   const v=contract.value?.verification
   if(!v)return ''
   if(!reviewers.value.some(item=>item.digest===v.digest))return '复核模型不可用，请重新选择或关闭复核。'
-  if(!v.question?.trim()||v.question.length>240||/[\r\n]/.test(v.question))return '复核问题须为 1 至 240 字的单行文本。'
-  return ''
+  return questionIssue(v)
 })
 const badPackingModel=computed(()=>preset.value==='packing' && !!model.value &&
   new Set(requestedItem(models.value,model.value)?.labels||[]).size<7)
