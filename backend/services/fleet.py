@@ -173,6 +173,8 @@ def runtime_issue(app, node, registration):
     runtime = (app.get("Contract") or {}).get("Runtime")
     if runtime == "se7-native-v1":
         return native_incompatibility(app["ID"], node, registration)
+    if runtime == packing_sop.CUSTOM and native_version(node,registration)<(7,8,0):
+        return "自定义包装工序需要边缘平台 7.8.0 或更高版本"
     if runtime == packing_sop.RUNTIME and native_version(node, registration) < (7, 7, 0):
         return "包装齐套 SOP 需要边缘平台 7.7.0 或更高兼容版本，请升级后刷新设备状态"
     return ""
@@ -180,11 +182,13 @@ def runtime_issue(app, node, registration):
 
 def check_installed_apps(state, device, version):
     target = tuple(map(int, version.split(".")))
-    if target >= (7, 7, 0):
+    if target >= (7, 8, 0):
         return
     box = next((b for b in state.get("Boxes", []) if b["ID"] == device), None)
     contracts = [(a.get("Contract") or {}) for a in (box.get("Apps") or {}).values()] if box else []
-    if any(c.get("Runtime") == packing_sop.RUNTIME for c in contracts):
+    if any(c.get("Runtime")==packing_sop.CUSTOM for c in contracts):
+        raise ValueError("请先卸载此设备上的自定义包装应用并确认回执后再回退")
+    if target < (7,7,0) and any(c.get("Runtime") == packing_sop.RUNTIME for c in contracts):
         raise ValueError("目标版本不支持包装齐套 SOP，请先卸载此设备上的 SOP 应用并确认回执后再回退")
     if target < (6, 4, 0) and any(c.get("Advanced") or "polygon" in c.get("Region", {}).get("Options", [])
                                     for c in contracts):

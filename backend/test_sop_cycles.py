@@ -39,3 +39,28 @@ def test_production_interruptions_and_safety(ctx):
     bad=[item(test=False), item(timeline=[{'atMs':0,'message':'rtsp://private'}]),
          item(task='bad'),item(gapMs=6000),item(issues=[None])]
     assert all(a['result']=='rejected' for a in sync(ctx,bad)['acks'])
+
+
+def test_extended_metrics_and_conflict(ctx):
+    scope=dict(org=ctx.org,project=ctx.project)
+    rows=[]
+    for i in range(12):
+        record=item(cycle='%032x'%(i+1),id='%032x'%(i+41),created=80000+i,
+            eventId='c'*32,references=['c'*32],paused=False,pauseMs=100,
+            steps=[dict(s,name=s['key']) for s in item()['steps']],
+            attempts=[dict(step='main',number=1,atMs=3000,waitMs=1200,revoked=None)],
+            controls=[dict(op='pause',atMs=100),dict(op='resume',atMs=200)],verdict='corrected')
+        rows.append(record)
+    assert all(i['result']=='ok' for i in sync(ctx,rows)['acks'])
+    data=sc.overview(scope,True,'',79000,3600,page=2,size=10)
+    assert data['matches']==12 and len(data['rows'])==2
+    assert data['waits']==[dict(step='main',count=12,average=1200)]
+    r=ev.log(scope,'sop').first()
+    ev.row(ev.context(r),'event','c'*32,dict(revision=3,verdict='false_positive'))
+    ev.db.session.flush()
+    outcome=sc.decision(r)
+    assert outcome['conflict']
+    ev.row(ev.context(r),'sop-resolution',outcome['signature'],dict(verdict='confirmed'))
+    ev.db.session.flush()
+    assert not sc.decision(r)['conflict']
+    assert sync(ctx,[dict(rows[0],pauseMs=6000)])['acks'][0]['result']=='rejected'

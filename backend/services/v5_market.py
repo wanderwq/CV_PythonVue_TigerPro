@@ -241,6 +241,12 @@ def inventory(p, operator, can_evaluate):
                 entry.pop(name, None)
         try:
             execution = plan(app)
+            if execution['runtime'].startswith('se7-sop-'):
+                from services import fleet
+                spec=fleet.delivery_manifest(app)['sop']
+                entry['packing']=dict(minimum='7.8.0' if spec['schema']==2 else '7.7.0',
+                                      rate=spec['minFps'],parts=[p['name']+' × '+str(p['qty'])+('（选放）' if p['optional'] else '')
+                                            for p in spec.get('parts',[])] or ['主件','配件包','说明书（选放）' if spec['optionalManual'] else '说明书'])
             error = ""
         except (ValueError, Forbidden, OSError):
             error, execution = "运行清单或产物无效，须重新检查版本", None

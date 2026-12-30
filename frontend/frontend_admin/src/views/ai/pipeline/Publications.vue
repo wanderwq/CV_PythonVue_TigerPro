@@ -93,7 +93,7 @@
             </small>
           </header>
           <p v-if="current.review">提交人 #{{current.review.actor}} · {{pending?'待其他管理员审核':current.review.state==='approved'?'审核通过':current.review.state==='rejected'?'已退回':'已撤回'}} {{current.review.note}}</p>
-          <PackingSop v-if="contract.sop" v-model="contract.sop" :labels="sopLabels" :locked="locked"/>
+          <PackingSop v-if="contract.sop" v-model="contract.sop" :project="pid" :sources="manifest?.dependencies||models.filter(m=>current?.detectors?.includes(m.id))" :labels="sopLabels" :locked="locked"/>
           <p>可调项由每个任务单独保存。关闭开关后，盒子只能使用云端默认值。</p>
           <p v-if="!contract.sop">提高置信度可减少误报，也可能漏检。告警间隔限制同一任务重复提醒的频率。自定义区域请保留常规默认值，并允许现场绘制多边形。</p>
           <details v-if="!contract.sop" :open="!!fields.Advanced"><summary>更多规则</summary>

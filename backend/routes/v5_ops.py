@@ -571,7 +571,8 @@ def rollouts(pid):
 def sop_report(pid):
     from services.sop_cycles import overview
     from datetime import datetime, timezone, timedelta
-    sc=scope(pid)
+    from services.sop_cycles import decision
+    sc=scope(pid,'ai:edge:list')
     day=request.args.get('day')
     start=None
     if day:
@@ -579,12 +580,50 @@ def sop_report(pid):
             start=int(datetime.strptime(day,'%Y-%m-%d').replace(tzinfo=timezone(timedelta(hours=8))).timestamp())
         except (ValueError,OverflowError):
             raise ValueError('请选择正确的作业日期')
-    result=overview(sc,request.args.get('mode')=='test',request.args.get('station',''),start)
-    event_ids=[r['eventId'] for r in result['rows'] if r['eventId']]
-    if event_ids:
-        cases={(e.device,e.binding,e.uid):e.id for e in ev.log(sc,'event').filter(Entry.uid.in_(event_ids)).all()}
-        bindings={(e.device,e.uid):e.binding for e in ev.log(sc,'sop').filter(
-            Entry.uid.in_([r['cycle'] for r in result['rows']])).all()}
-        for r in result['rows']:
-            r['caseId']=cases.get((r['device'],bindings.get((r['device'],r['cycle'])),r['eventId']))
+    hour=request.args.get('hour',0,type=int)
+    hours=request.args.get('hours',24,type=int)
+    page=request.args.get('page',1,type=int)
+    if not (0<=hour<=23 and 1<=hours<=24 and page>=1):
+        raise ValueError('请核对班次日期、开始时间和班长')
+    if start is not None:
+        start+=hour*3600
+    result=overview(sc,request.args.get('mode')=='test',request.args.get('station',''),start,
+                    hours*3600,page,request.args.get('status'),request.args.get('issue'),10 if 'page' in request.args else 100)
+    result['operate']=has_perm(current_user(),'ai:edge:operate')
+    result['arbitrate']=result['operate'] and supervisor(pid)
+    if result['operate']:
+        for row in result['rows']:
+            if row['eventId']:
+                row.update(decision(ev.log(sc,'sop').filter_by(id=row['record']).one()))
     return ok(result)
+
+
+@bp.post('/sop/<int:record>/resolve')
+@permission_required('ai:edge:operate')
+def resolve_sop(pid,record):
+    from services.sop_cycles import decision
+    sc=scope(pid)
+    if not supervisor(pid):
+        raise Forbidden('仅项目负责人或管理员可裁定')
+    d=body()
+    row=ev.log(sc,'sop').filter_by(id=record).with_for_update().first_or_404()
+    current=decision(row)
+    if not current['conflict'] or d.get('signature')!=current['signature'] or row.state=='running':
+        raise ValueError('复核状态已变化或本轮未结束，请刷新后重试')
+    note=ev.clean(d.get('note'))
+    if d.get('verdict') not in ('confirmed','false_positive','hold') or not note:
+        raise ValueError('请选择结论并填写原因')
+    ev.row(ev.context(row),'sop-resolution',current['signature'],
+           dict(record=record,verdict=d['verdict'],note=note,actor=current_user().id,
+                at=fleet.now(),revision=row.data['revision'],events=current['cases']),'done')
+    db.session.commit()
+    return ok(dict(saved=True))
+
+@bp.post('/sop/replay')
+@permission_required('ai:edge:list')
+def sop_replay(pid):
+    from services.sop_replay import replay
+    scope(pid,'ai:edge:list')
+    if not request.content_length or request.content_length>131072:
+        raise ValueError('请导入 128 KB 内的结构化标注')
+    return ok(replay(body()))

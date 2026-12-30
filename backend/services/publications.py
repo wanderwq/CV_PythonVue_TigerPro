@@ -233,7 +233,7 @@ def inspect_version(p, v, fields, sop=None):
                 graphDigest=rel.fingerprint(graph), graph=dict(nodes=nodes,edges=[list(e) for e in norm["edges"]]),
                 dependencies=list(deps.values()), models=sorted({d["model"] for d in deps.values()}))
     if _packing(v):
-        manifest.update(runtime=packing_sop.RUNTIME, sop=sop)
+        manifest.update(runtime=packing_sop.CUSTOM if sop["schema"]==2 else packing_sop.RUNTIME, sop=sop)
         manifest["parameters"]["Interval"]["description"] = "工序异常独立提醒"
         manifest["parameters"]["Region"]["description"] = "在盒端按工位标定"
     return manifest, []
@@ -503,7 +503,7 @@ def attach_publications(bp, project_for):
             rows.append(dict(review=dict(review.data,actor=review.actor,mine=review.actor==current_user().id) if review else None,id=v.id, app=v.pipeline_id,name=pub.manifest["name"] if pub else v.pipeline.name,
                              version=v.version, active=v.pipeline.status=="0",
                              digest=pub.digest if pub else None,
-                             sop=_sop(pub,review,draft), model=detectors[0] if len(detectors)==1 else None,
+                             sop=_sop(pub,review,draft), detectors=detectors, model=detectors[0] if len(detectors)==1 else None,
                              generation=draft.data["generation"] if draft else 0, fields=_fields(v,pub,review,draft)))
         own = wizard_for(p) if has_perm(current_user(), "ai:pipeline:edit") else None
         return resource_hub.ok(dict(versions=rows, models=models, direct=resource_hub.platform(),

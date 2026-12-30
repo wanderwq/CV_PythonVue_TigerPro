@@ -33,6 +33,7 @@
           <small>{{ item.source }} · {{ item.entry.scene||'待确定场景' }}</small></div>
         <h3>{{ item.app.Name }} · V{{ item.app.Version }}</h3>
         <div>{{ item.entry.use||item.app.Chip+' · '+item.app.Models.length+' 个依赖模型' }}</div>
+        <p v-if="item.entry.packing" class="q-hint">包装齐套 · 盒端 ≥ {{item.entry.packing.minimum}} · 最低 {{item.entry.packing.rate}} 帧/秒<br>{{item.entry.packing.parts.join('、')}} · 先标定试跑</p>
         <p v-if="item.entry.limits" class="q-hint">不适用情形　{{ item.entry.limits }}</p>
         <p v-if="item.error||item.entry.notice" class="q-warn">{{ item.error||item.entry.notice }}</p>
         <div class="q-row actions">

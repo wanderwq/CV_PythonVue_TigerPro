@@ -9,6 +9,12 @@
         <el-option v-for="s in stations" :key="s.task" :value="s.task" :label="stationName(s)"/>
       </el-select>
       <el-date-picker v-model="day" type="date" value-format="YYYY-MM-DD" placeholder="作业日期（北京时间）" aria-label="作业日期"/>
+      <template v-if="day">
+        <label>起班 <el-input-number v-model="hour" :min="0" :max="23" :precision="0" size="small"/> 时</label>
+        <label>持续 <el-input-number v-model="hours" :min="1" :max="24" :precision="0" size="small"/> 小时</label>
+        <el-button link type="primary" @click="saveShift">保存常用班次</el-button>
+        <el-button v-for="s in shifts" :key="s.name" text @click="hour=s.hour;hours=s.hours">{{s.name}} · {{s.hour}} 时起 {{s.hours}}h</el-button>
+      </template>
       <el-button v-if="day||station" link type="primary" @click="clear">清除筛选</el-button>
     </div>
     <el-alert v-if="error" type="error" :closable="false" title="工位数据加载失败">
@@ -24,6 +30,10 @@
           <div><small>整轮耗时 P95</small><strong>{{duration(report.p95)}}</strong><small>95% 的已结束轮次不超过此值</small></div>
         </div>
         <p>按盒端作业开始时间筛选。一次通过率和耗时只统计已结束轮次，排除进行中和中断记录。{{mode==='test'?'试跑与验收数据独立展示。':''}}</p>
+        <details v-if="report.waits?.length"><summary>各步骤平均等待时间（含重做，不含暂停和断流）</summary>
+          <p>可并行步骤单独计时，不能相加作为整轮用时。</p>
+          <div class="breakdown"><span v-for="r in report.waits" :key="r.step">{{r.step}} · {{r.count}} 次 <b>{{duration(r.average)}}</b></span></div>
+        </details>
         <el-alert v-if="report.capped" type="warning" :closable="false" title="本次统计仅覆盖最近同步的 1,000 轮，建议选择工位或日期缩小范围。"/>
         <div class="summary">
           <div>
@@ -48,7 +58,7 @@
             <el-option v-for="(text,key) in issues" :key="key" :value="key" :label="text"/>
           </el-select>
         </div>
-        <p>明细展示最近同步的 {{report.rows.length}} 轮，列表筛选不改变上方统计。点击轮次可查看每一步的确认时间和补做经过。</p>
+        <p>共匹配 {{report.matches}} 轮，列表筛选不改变上方统计。点击轮次可查看每一步的确认时间和补做经过。</p>
         <div class="list" role="table" aria-label="工位轮次明细">
           <div class="head" role="row"><span v-for="text in headers" :key="text" role="columnheader">{{text}}</span></div>
           <div v-for="r in visible" :key="r.device+r.cycle" class="item" role="row">
@@ -66,7 +76,7 @@
           </div>
         </div>
         <el-empty v-if="!filtered.length" description="最近明细中没有匹配记录，请修改筛选条件。"/>
-        <el-pagination v-if="filtered.length>10" v-model:current-page="page" layout="prev,pager,next" :page-size="10" :pager-count="5" :total="filtered.length"/>
+        <el-pagination v-if="report.matches>10" v-model:current-page="page" layout="prev,pager,next" :page-size="10" :pager-count="5" :total="report.matches"/>
       </div>
       <el-empty v-else :description="station||day?'所选工位或日期暂无匹配记录。':mode==='test'?'暂无试跑或验收记录。':'暂无正式包装作业记录。'">
         <p>先向盒子下发包装齐套应用，在盒端创建任务，完成工位标定后启动。请确认设备已联网同步。</p>
@@ -86,20 +96,33 @@
           <div><small>现场复核</small><strong>{{verdict(selected)}}</strong></div>
         </div>
         <p>复核意见原文留在现场。云端处置关联告警时，机器判断和现场复核记录均保留。</p>
-        <el-button v-if="selected.caseId" type="primary" @click="openEvent(selected)">查看关联告警</el-button>
+        <p>暂停 {{duration(selected.pauseMs||0)}} · 有效作业 {{duration(selected.elapsedMs-selected.gapMs-(selected.pauseMs||0))}}</p>
+        <div v-if="selected.cases?.length" class="filters">
+          <el-button v-for="(c,i) in selected.cases" :key="c.id" @click="openEvent({caseId:c.id})">查看关联告警 {{i+1}} · {{cloudVerdicts[c.verdict]||'待判定'}}</el-button>
+        </div>
         <p v-else-if="selected.eventId">尚未收到关联告警，请稍后刷新。</p>
+        <el-alert v-if="selected.conflict" type="warning" :closable="false" title="复核有分歧，请项目负责人或管理员核对后裁定"/>
+        <p v-if="selected.resolution">裁定 · {{verdicts[selected.resolution.verdict]}} · {{selected.resolution.note}}（#{{selected.resolution.actor}}，{{date(selected.resolution.at)}}）</p>
+        <div class="filters" v-if="report?.arbitrate&&selected.conflict&&selected.status!=='running'">
+          <el-select v-model="finalVerdict" style="width:152px" placeholder="选择结论"><el-option v-for="k in ['confirmed','false_positive','hold']" :key="k" :value="k" :label="verdicts[k]"/></el-select>
+          <el-input v-model="reason" maxlength="100" placeholder="填写裁定理由，保留两端原记录"/>
+          <el-button :disabled="!reason.trim()||!finalVerdict" @click="resolve">提交裁定</el-button>
+        </div>
         <h3>步骤确认 <small>时刻从本轮开始计算</small></h3>
         <div class="step" v-for="s in selected.steps" :key="s.key">
-          <span>{{steps[s.key]}}{{s.optional?'（可选）':''}}</span>
+          <span>{{s.name||steps[s.key]}}{{s.optional?'（可选）':''}}</span>
           <span :class="{attention:['unknown','error'].includes(s.state)}">{{states[s.state]}}</span>
           <span>{{duration(s.atMs)}}</span>
         </div>
         <template v-if="selected.issues.length">
           <h3>异常记录</h3>
           <div v-for="(x,i) in selected.issues" :key="i" class="step">
-            <span>{{steps[x.step]}}</span><span class="attention">{{issues[x.type]}}</span><span>{{duration(x.atMs)}}</span>
+            <span>{{selected.steps.find(s=>s.key===x.step)?.name||steps[x.step]}}</span><span class="attention">{{issues[x.type]}}</span><span>{{duration(x.atMs)}}</span>
           </div>
         </template>
+        <details v-if="selected.attempts?.length"><summary>逐次确认与撤销记录</summary>
+          <p v-for="a in selected.attempts" :key="a.step+a.number">{{selected.steps.find(s=>s.key===a.step)?.name}} · 第 {{a.number}} 次 · 等待 {{duration(a.waitMs)}} · {{a.revoked==null?'有效':'已于 '+duration(a.revoked)+' 撤销'}}</p>
+        </details>
         <h3>工序时间线</h3>
         <ol v-if="selected.timeline.length">
           <li v-for="(e,i) in selected.timeline" :key="i"><time>{{duration(e.atMs)}}</time><span>{{e.message}}</span></li>
@@ -133,11 +156,25 @@ const types=r=>[...new Set(r.issues.map(i=>issues[i.type]))].join('、')
 const date=s=>new Date(s*1000).toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})
 const duration=ms=>Number.isFinite(ms)?Number((ms/1000).toFixed(3))+' 秒':'—'
 const rate=computed(()=>report.value?.closed?(report.value.first/report.value.closed*100).toFixed(1)+'%':'—')
-const filtered=computed(()=>(report.value?.rows||[]).filter(r=>
-  (!status.value||r.status===status.value)&&(!issue.value||r.issues.some(i=>i.type===issue.value))))
-const visible=computed(()=>filtered.value.slice((page.value-1)*10,page.value*10))
+const filtered=computed(()=>report.value?.rows||[])
+const visible=filtered
+const hour=ref(0),hours=ref(24),reason=ref(''),finalVerdict=ref(''),shifts=ref([])
+const cloudVerdicts={valid:'有效',false_positive:'误报',unknown:'未知',uncertain:'不确定'}
+const shiftKey='packing-shifts:'+props.base
+try{const v=JSON.parse(localStorage.getItem(shiftKey));if(Array.isArray(v))shifts.value=v.filter(s=>s?.name).slice(0,8)}catch{}
+function saveShift(){
+  const name=prompt('常用班次名称（保存在本机浏览器，同名覆盖，最多 8 个）')?.trim().slice(0,16)
+  if(!name||hours.value==null||hour.value==null)return
+  shifts.value=[{name,hour:hour.value,hours:hours.value},...shifts.value.filter(x=>x.name!==name)].slice(0,8)
+  localStorage.setItem(shiftKey,JSON.stringify(shifts.value))
+}
+async function resolve(){
+  const {record,signature}=selected.value
+  await request.post(props.base+'/sop/'+record+'/resolve',{signature,note:reason.value,verdict:finalVerdict.value})
+  await reload()
+}
 function clear(){station.value=day.value=''}
-function show(r){selected.value=r;shown.value=true}
+function show(r){reason.value=finalVerdict.value='';selected.value=r;shown.value=true}
 function openEvent(r){shown.value=false;emit('event',r.caseId)}
 let serial=0
 async function reload(){
@@ -146,7 +183,7 @@ async function reload(){
   loading.value=true
   shown.value=false
   try{
-    const params={mode:mode.value,station:station.value||undefined,day:day.value||undefined}
+    const params={hour:hour.value??0,hours:hours.value??24,status:status.value,issue:issue.value,page:page.value,mode:mode.value,station:station.value||undefined,day:day.value||undefined}
     const {data}=await request.get(props.base+'/sop',{params})
     if(id!==serial)return
     report.value=data
@@ -154,16 +191,17 @@ async function reload(){
     const choices=new Map((station.value||day.value?stations.value:[]).map(r=>[r.task,r]))
     for(const row of list)choices.set(row.task,row)
     stations.value=[...choices.values()]
-    page.value=1
   }catch{
     if(id!==serial)return
     report.value=null
     error.value=true
   }finally{if(id===serial)loading.value=false}
 }
-watch([status,issue],()=>{page.value=1})
+watch([status,issue,hour,hours],()=>{if(page.value===1)reload();else page.value=1})
+watch(page,()=>reload())
 watch(mode,()=>{station.value='';stations.value=[]})
 watch([mode,day,station],()=>{
+  page.value=1
   status.value=issue.value=''
   report.value=null
   reload()

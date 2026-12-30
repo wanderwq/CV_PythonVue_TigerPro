@@ -40,15 +40,40 @@ def ingest(sc,item):
     check(payload['revision'] and payload['version'] and payload['gapMs']<=payload['elapsedMs'])
     payload.update(taskName=ev.alias_name(item.get('taskName')),steps=[],issues=[],timeline=[])
     check(all(isinstance(item[k],list) for k in ('steps','issues','timeline')))
-    check(len(item['steps'])==6 and len(item['issues'])<=32 and len(item['timeline'])<=64)
-    for key,step in zip(STEPS,item['steps']):
+    check(4<=len(item['steps'])<=11 and len(item['issues'])<=48 and len(item['timeline'])<=64)
+    extended='attempts' in item
+    steps=tuple(x.get('key') if isinstance(x,dict) else None for x in item['steps'])
+    check(all(isinstance(k,str) for k in steps) and len(set(steps))==len(steps))
+    check(steps==STEPS or (extended and steps[0]=='box' and steps[-2:]==('closed','label')
+          and 'main' in steps and all(re.fullmatch('main|kit|manual|part[1-8]',k) for k in steps[1:-2])))
+    if extended:
+        check(type(item['paused'])==bool and integer(item['pauseMs'])+payload['gapMs']<=payload['elapsedMs'])
+        payload.update(paused=item['paused'],pauseMs=item['pauseMs'],controls=[],attempts=[])
+        for key,limit in [('attempts',96),('controls',32),('references',48)]:
+            check(isinstance(item[key],list) and len(item[key])<=limit)
+        refs=item['references']
+        check(all(isinstance(v,str) and ev.HEX.fullmatch(v) for v in refs)
+              and len(set(refs))==len(refs) and (not refs or refs[0]==item['eventId']))
+        payload['references']=refs
+        for a in item['attempts']:
+            check(isinstance(a,dict) and a['step'] in steps and integer(a['number'])>0
+                  and integer(a['waitMs'])<=integer(a['atMs'])<=payload['elapsedMs']
+                  and (a['revoked'] is None or a['atMs']<=integer(a['revoked'])<=payload['elapsedMs']))
+            payload['attempts'].append({k:a[k] for k in ('step','number','atMs','waitMs','revoked')})
+        for c in item['controls']:
+            check(isinstance(c,dict) and c['op'] in ('pause','resume','abort')
+                  and integer(c['atMs'])<=payload['elapsedMs'])
+            payload['controls'].append(dict(op=c['op'],atMs=c['atMs']))
+    for key,step in zip(steps,item['steps']):
         check(isinstance(step,dict) and step['key']==key and step['state'] in ('waiting','done','error','unknown'))
         at=step.get('atMs')
         check(at is None or integer(at)<=payload['elapsedMs'])
         payload['steps'].append(dict(key=key,state=step['state'],atMs=at,optional=step.get('optional') is True))
+        if extended:
+            payload['steps'][-1]['name']=text(step['name'])
     for issue in item['issues']:
         check(isinstance(issue,dict) and issue['type'] in ('missing','order','timeout','unknown')
-              and issue['step'] in (*STEPS,'cycle'))
+              and issue['step'] in (*steps,'cycle'))
         payload['issues'].append(dict(type=issue['type'],step=issue['step'],atMs=integer(issue['atMs'])))
     for rec in item['timeline']:
         check(isinstance(rec,dict))
@@ -74,33 +99,69 @@ def ingest(sc,item):
     return 'ok'
 
 
-def overview(sc,trial,station,day_start=None):
+def overview(sc,trial,station,day_start=None,span=86400,page=1,status='',issue='',size=100):
     q=ev.log(sc,'sop')
     entry=ev.Entry
     q=q.filter(entry.data['test'].as_boolean().is_(trial))
     if day_start is not None:
         q=q.filter(entry.data['created'].as_integer()>=day_start,
-                   entry.data['created'].as_integer()<day_start+86400)
+                   entry.data['created'].as_integer()<day_start+span)
     stations={}
     for key,name,device in q.with_entities(entry.data['task'].as_string(),entry.data['taskName'].as_string(),
-                                          entry.device).distinct().limit(1000):
+                                          entry.device).distinct():
         stations[key]=dict(task=key,taskName=name,device=device)
     if station:
         q=q.filter(entry.data['task'].as_string()==station)
-    # Report the exact window we aggregated, with an explicit cap on each request.
-    rows=q.order_by(entry.id.desc()).limit(1001).all()
-    data=[r.data for r in rows[:1000]]
-    stats=Counter(r['status'] for r in data)
-    closed=[r for r in data if r['status'] not in ('running','interrupted')]
-    lengths=sorted(r['elapsedMs'] for r in closed)
+    # Keep only the requested page and scalar durations for exact percentiles.
+    rows=[]
+    stats,by_type=Counter(),Counter()
+    lengths=[]
+    first=pending=matches=0
+    totals=Counter()
+    counts=Counter()
+    for row in q.order_by(entry.data['created'].as_integer().desc(),entry.id.desc()).yield_per(200):
+        r=row.data
+        kinds={i['type'] for i in r['issues']}
+        stats[r['status']]+=1
+        by_type.update(kinds)
+        pending+=int(r['verdict'] in ('requested','hold') or
+                     ((r['status'] in ('review','failed','interrupted') or bool(kinds)) and not r['verdict']))
+        if r['status'] not in ('running','interrupted'):
+            lengths.append(r['elapsedMs'])
+            first+=int(r['status']=='completed' and not kinds and not r['reworks'] and not r['verdict'])
+            names={s['key']:s.get('name',s['key']) for s in r['steps']}
+            for a in r.get('attempts',[]):
+                key=names[a['step']]
+                counts[key]+=1
+                totals[key]+=a['waitMs']
+        if (status and r['status']!=status) or (issue and issue not in kinds):
+            continue
+        if (page-1)*size<=matches<page*size:
+            rows.append(dict({k:v for k,v in r.items() if not k.startswith('_')},
+                             device=row.device,record=row.id,caseId=None))
+        matches+=1
+    lengths.sort()
     def percentile(p):
         return lengths[math.ceil(len(lengths)*p)-1] if lengths else None
-    first=sum(r['status']=='completed' and not r['issues'] and not r['reworks']
-              and not r['verdict'] for r in closed)
-    by_type=Counter(k for r in data for k in {i['type'] for i in r['issues']})
-    return dict(stations=list(stations.values()),stats=stats,closed=len(closed),first=first,byType=by_type,
-                p50=percentile(.5),p95=percentile(.95),window=len(data),capped=len(rows)>1000,
-                pending=sum(r['verdict'] in ('requested','hold') or
-                            ((r['status'] in ('review','failed','interrupted') or bool(r['issues'])) and not r['verdict']) for r in data),
-                rows=[dict({k:v for k,v in r.data.items() if not k.startswith('_')},device=r.device,
-                         caseId=None) for r in rows[:100]])
+    return dict(stations=list(stations.values()),stats=stats,closed=len(lengths),first=first,byType=by_type,
+                p50=percentile(.5),p95=percentile(.95),window=sum(stats.values()),capped=False,
+                pending=pending,rows=rows,matches=matches,page=page,
+                waits=[dict(step=k,count=counts[k],average=round(v/counts[k])) for k,v in totals.items()])
+
+
+def decision(record):
+    sc=ev.context(record)
+    data=record.data
+    ids=data.get('references') or [data.get('eventId')]
+    events=ev.log(sc,'event').filter(ev.Entry.uid.in_(ids)).order_by(ev.Entry.id).all()
+    verdict=data['verdict']
+    conflict=any(e.data.get('conflict') or
+                 (verdict in ('false_positive','confirmed','corrected') and
+                  e.data.get('verdict') in ('valid','false_positive') and
+                  (verdict=='false_positive')!=(e.data['verdict']=='false_positive')) for e in events)
+    signature=ev.fingerprint([record.id,data['revision'],[(e.id,e.data['revision']) for e in events]])
+    previous=ev.log(sc,'sop-resolution').filter_by(uid=signature).first()
+    return dict(cases=[dict(id=e.id,verdict=e.data.get('verdict','')) for e in events],
+                caseId=next((e.id for e in events if e.uid==data['eventId']),None),
+                signature=signature,conflict=conflict and not previous,
+                resolution=previous.data if previous else None)

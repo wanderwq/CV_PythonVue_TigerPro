@@ -230,13 +230,13 @@
           <p>当前项目 · {{projects.find(p=>p.id===pid)?.name}}　核对目标设备和路数后再下发</p>
           <el-form-item label="发布版本">
             <el-select v-model="release" placeholder="从应用发布中选择已构建版本">
-              <el-option v-for="a in choices" :key="key(a)" :value="key(a)" :label="(a.Contract.Runtime==='se7-native-v1'?'内置 · ':a.Contract.Runtime==='se7-sop-v1'?'SOP · ':'')+a.Name+' · v'+a.Version"/>
+              <el-option v-for="a in choices" :key="key(a)" :value="key(a)" :label="(a.Contract.Runtime==='se7-native-v1'?'内置 · ':a.Contract.Runtime?.startsWith('se7-sop-')?'SOP · ':'')+a.Name+' · v'+a.Version"/>
             </el-select>
           </el-form-item>
           <el-alert v-if="selected?.Contract?.Runtime==='se7-native-v1'" type="info" :closable="false"
             :title="selected.ID.startsWith('p5-native-vlm')?'外接 VLM 按模型编号计量，需在盒端确认发送节点。':'需要支持该应用的边缘平台。重复使用同一模型不重复扣减。'"/>
-          <el-alert v-if="selected?.Contract?.Runtime==='se7-sop-v1'" type="info" :closable="false"
-            title="包装齐套需要边缘平台 7.7.0 及以上。每个工位一台相机，安装后请在盒端标定槽位及出件区。按应用路数计量，工序不额外占路。"/>
+          <el-alert v-if="selected?.Contract?.Runtime?.startsWith('se7-sop-')" type="info" :closable="false"
+            :title="'包装齐套需要边缘平台 '+(selected.Contract.Runtime==='se7-sop-v2'?'7.8.0':'7.7.0')+' 及以上。每个工位一台相机，安装后请在盒端标定槽位及出件区。按应用路数计量，工序不额外占路。'"/>
           <el-form-item label="筛选设备">
             <el-select v-model="group" clearable placeholder="全部分组"><el-option v-for="g in groups" :key="g" :label="g" :value="g"/></el-select>
             <el-checkbox v-model="onlineOnly">仅在线 · {{selected?.Chip||'全部芯片'}}</el-checkbox>
@@ -387,7 +387,7 @@ const node=computed(()=>data.value.nodes[box.value?.ID]||{})
 const status=computed(()=>node.value.status||{})
 const sopBlocksRestore=computed(()=>{
   const prior=/^7\.(\d+)\.\d+$/.exec(status.value.previousSuite||'')
-  return !!prior&&Number(prior[1])<7&&Object.values(box.value?.Apps||{}).some(a=>a.Contract?.Runtime==='se7-sop-v1')
+  return !!prior&&Object.values(box.value?.Apps||{}).some(a=>Number(prior[1])<(a.Contract?.Runtime==='se7-sop-v2'?8:7)&&a.Contract?.Runtime?.startsWith('se7-sop-'))
 })
 const removing=computed(()=>Object.values(box.value?.Apps||{}).filter(a=>form.value?.op==='unbind'||a.ID===form.value?.ID))
 const refund=computed(()=>releaseEstimate(removing.value,props.state.ModelRefs||props.state.Refs))

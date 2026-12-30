@@ -1,4 +1,6 @@
 """Versioned, declarative packing process. No user code or camera coordinates."""
+from services import sop_runtime
+CUSTOM = "se7-sop-v2"
 RUNTIME = "se7-sop-v1"
 ROLES = {
     "open": ("open_box", "开箱"), "closed": ("closed_box", "合盖"),
@@ -24,6 +26,11 @@ def initial(classes):
 
 
 def validate(spec, fields, *, draft=False, classes=None):
+    if isinstance(spec,dict) and spec.get("schema")==2:
+        if draft and isinstance(spec.get('labels'),dict):
+            spec=dict(spec,labels={k:(v if v!='' else 'unassigned/'+k) for k,v in spec['labels'].items()})
+        sop_runtime.validate(spec)
+        return check_fields(fields)
     keys = {"schema", "kind", "order", "optionalManual", "minFps", "stableMs", "stepSeconds",
             "cycleSeconds", "labels"}
     if (not isinstance(spec, dict) or set(spec) != keys or type(spec["schema"]) is not int
@@ -55,6 +62,10 @@ def validate(spec, fields, *, draft=False, classes=None):
         if classes is not None and classes.count(value) != 1:
             raise ValueError(f"“{title}”对应的类别在当前模型中不存在或有重名，请重新选择")
         seen.add(value)
+    check_fields(fields)
+
+
+def check_fields(fields):
     if (fields["Region"] != dict(Default="full", Editable=False, Options=["full"])
             or fields["Interval"] != dict(Default=0, Editable=False, Min=0, Max=0)
             or "Advanced" in fields):
@@ -63,12 +74,23 @@ def validate(spec, fields, *, draft=False, classes=None):
 
 def verify_graph(spec, fields, nodes, dependencies):
     detectors = [n for n in nodes if n["type"] == "detect.yolo"]
-    if (len(detectors) != 1 or len(dependencies) != 1 or
+    custom=isinstance(spec,dict) and spec.get("schema")==2
+    if (len(detectors)!=len(dependencies) or not 1<=len(detectors)<=(4 if custom else 1) or
             sum(n["type"] == "source.rtsp" for n in nodes) != 1):
+        if custom:
+            raise ValueError("自定义包装须一路输入、1 至 4 个不同模型的检测节点")
         raise ValueError("包装齐套需要一路输入和一个 YOLO11 检测节点")
     if any(n["type"] == "logic.classes" or n["type"] == "logic.alert" and
            (n["config"].get("classes") or n["config"].get("region")) for n in nodes):
         raise ValueError("包装齐套不能在编排中提前过滤类别或区域，请在盒端标定")
+    if custom:
+        validate(spec,fields)
+        sop_runtime.check_sources(spec,list(dependencies.values()))
+        if any(n['config'].get('sampleFps',5)<spec['minFps'] for n in detectors):
+            raise ValueError("每个模型的采样频率均须达到包装工序下限")
+        from services.sop_replay import preflight
+        preflight(spec)
+        return
     model = dependencies[detectors[0]["config"]["releaseId"]]
     validate(spec, fields, classes=model["labels"])
     fps = detectors[0]["config"].get("sampleFps", 5)

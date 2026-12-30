@@ -5,6 +5,8 @@
       <el-tag :type="locked ? 'info' : 'primary'" effect="plain">{{locked ? '只读' : '工序配置'}}</el-tag>
     </header>
     <p>单相机、单工位，每轮处理一件。槽位和出件区在盒端标定。补做保留原异常，无法确认时交班组长复核。</p>
+    <RecipeSteps :model-value="modelValue" :sources="sources" :locked="locked" @update:model-value="emit('update:modelValue',$event)"/>
+    <template v-if="!modelValue.parts">
     <ol aria-label="工序预览">
       <li v-for="step in flow" :key="step">{{step}}</li>
     </ol>
@@ -33,6 +35,7 @@
       </label>
     </div>
     <p v-if="mappingError" role="alert" class="fault">{{mappingError}} 可先保存草稿，映射完整后再预检。</p>
+    </template>
     <h4>采样与提醒</h4>
     <div class="timing">
       <label>最低帧率（帧/秒）
@@ -47,7 +50,8 @@
       </label>
     </div>
     <p>盒端须满足最低帧率。请根据最短可见动作调整稳定时长，单步或整轮超时均会提醒。</p>
-    <details>
+    <TraceReview :project="project" :spec="modelValue"/>
+    <details v-if="!modelValue.parts">
       <summary>核对现场处理方式</summary>
       <ul>
         <li>{{modelValue.order==='either' ? '主件放好后，配件和说明书可任意先后放入。' :
@@ -60,11 +64,14 @@
 </template>
 
 <script setup>
+import RecipeSteps from './RecipeSteps.vue'
+import TraceReview from './TraceReview.vue'
 import {computed} from 'vue'
 import {mapIssue, roles, sequence, timeFields} from './packingSop.js'
 const props = defineProps({
   modelValue: {type: Object, required: true},
   labels: {type: Array, required: true},
+  project: [String,Number], sources: Array,
   locked: Boolean
 })
 const emit = defineEmits(['update:modelValue'])

@@ -144,3 +144,38 @@ def test_rollback_requires_confirmed_uninstall_on_that_box():
     fleet.check_installed_apps(state, "B", "7.6.2")
     state["Boxes"][0]["Apps"].clear()
     fleet.check_installed_apps(state, "A", "7.6.2")
+
+
+def custom(row):
+    spec=deepcopy(row['sop'])
+    spec.update(schema=2,labels={k:str(row['model'])+'/'+v for k,v in spec['labels'].items()},
+                parts=[dict(key=k,name=k,optional=False,repeat=False,qty=1,
+                            requires=[] if k=='main' else ['main'],stableMs=400,seconds=15)
+                       for k in ('main','kit','manual')])
+    return spec
+
+
+def test_custom_rules_and_replay(packed):
+    from services import sop_replay, sop_runtime
+    client, a, b, admin, row, prefix=packed
+    spec=custom(row)
+    spec['parts'][1]['qty']=2
+    body=dict(fields=row['fields'],sop=spec,generation=row['generation'])
+    result=client.put(prefix+'/draft',headers=a,json=body).json
+    body.update(generation=result['data']['generation'])
+    checked=client.post(prefix+'/check',headers=a,json=body).json['data']
+    assert not checked['issues']
+    assert checked['manifest']['runtime']=='se7-sop-v2'
+    for sample in sop_replay.replay(dict(spec=spec)).values():
+        assert sop_replay.run(spec,sample)['match']
+    app=dict(Contract=dict(Runtime='se7-sop-v2'))
+    with pytest.raises(ValueError):
+        fleet.check_installed_apps(dict(Boxes=[dict(ID='a',Apps={'x':app})]),'a','7.7.0')
+    spec['labels']['kit']='999/kit'
+    deps=[dict(id=row['model'],labels=CLASSES),dict(id=999,labels=['kit'])]
+    sop_runtime.check_sources(spec,deps)
+    with pytest.raises(ValueError):
+        sop_runtime.check_sources(spec,deps[:1])
+    spec['parts'][0]['requires']=['kit']
+    with pytest.raises(ValueError):
+        sop_runtime.validate(spec)
