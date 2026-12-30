@@ -64,3 +64,31 @@ def test_extended_metrics_and_conflict(ctx):
     ev.db.session.flush()
     assert not sc.decision(r)['conflict']
     assert sync(ctx,[dict(rows[0],pauseMs=6000)])['acks'][0]['result']=='rejected'
+
+
+def test_project_shift_save_with_expired_actor(ctx,monkeypatch,tmp_path):
+    import importlib.util
+    import sys
+    import pytest
+    from pathlib import Path
+    from flask import current_app
+    from types import SimpleNamespace
+    from models.project import ControlRecord
+    monkeypatch.setitem(sys.modules,'routes.projects',SimpleNamespace(project_for=lambda pid:None))
+    spec=importlib.util.spec_from_file_location('shift_ops',Path(__file__).parent/'routes'/'v5_ops.py')
+    ops=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ops)
+    actor=ControlRecord(org=ctx.org,project=1,actor=1,kind='fixture',subject='operator',data={})
+    ev.db.session.add(actor)
+    ev.db.session.commit()
+    monkeypatch.setattr(ops,'current_user',lambda:actor)
+    monkeypatch.setattr(ops,'supervisor',lambda pid:True)
+    monkeypatch.setattr(ops,'scope',lambda pid:dict(org=ctx.org,project=pid))
+    monkeypatch.setattr(ops.fleet,'folder',lambda:tmp_path)
+    payload=dict(revision=0,items=[dict(name='跨日',hour=20,minute=30,hours=12)])
+    with current_app.test_request_context(json=payload):
+        result=ops.schedule_sop.__wrapped__(1)
+        assert result.json['data']==dict(payload,revision=1)
+        with pytest.raises(ValueError):
+            ops.schedule_sop.__wrapped__(1)
+        assert ops.schedule_sop.__wrapped__(2).json['data']['revision']==1

@@ -656,10 +656,11 @@ def schedule_sop(pid):
         revision=row.data['revision'] if row else 0
         if type(d.get('revision'))!=int or d['revision']!=revision:
             raise ValueError('班次已更新，请刷新后重试')
+        actor=current_user().id
         if not row:
             row=ControlRecord(**sc,kind='sop-shifts',subject='project')
-            db.session.add(row)
-        row.actor=current_user().id
+        row.actor=actor
         row.data=dict(revision=revision+1,items=items)
+        db.session.add(row)
         db.session.commit()
         return ok(row.data)
