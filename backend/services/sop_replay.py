@@ -17,8 +17,14 @@ def example(spec,case):
         stages.append(dict(box=box,ms=hold,counts={k:p.parts.get(k,{}).get('qty',1) for k in parts},label=tag))
     add('blank')
     add('open')
-    for i in range(1,len(order)):
-        add('open',order[:i])
+    if case=='order':
+        child=next(k for k in order if p.parents[k])
+        add('open',[child])
+        for i in range(1,len(order)):
+            add('open',order[:i]+[child])
+    else:
+        for i in range(1,len(order)):
+            add('open',order[:i])
     if case=='repair':
         add('closed')
         add('open')
@@ -31,7 +37,7 @@ def example(spec,case):
     add('exit')
     add('blank')
     return dict(stages=stages,expected={'normal':'completed','missing':'failed',
-                'repair':'corrected','early':'failed'}[case])
+                'repair':'corrected','early':'failed','order':'failed'}[case])
 
 
 def run(spec,sample):
@@ -102,5 +108,9 @@ def replay(data):
     validate(spec)
     sample=data.get('sample')
     if sample is None:
-        return {case:example(spec,case) for case in ('normal','missing','repair','early')}
+        cases=['normal','missing','repair','early']
+        p=Packing(spec,regions_for(spec))
+        if any(p.parents[k] for k in p.required):
+            cases.append('order')
+        return {case:example(spec,case) for case in cases}
     return run(spec,sample)

@@ -11,8 +11,8 @@
         </select>
       </label>
     </div>
-    <article v-for="(r,i) in spec.parts" :key="r.key">
-      <header><b>物料 {{i+1}}</b>
+    <article v-for="(r,i) in spec.parts" :key="r.key" @dragover.prevent @drop.prevent="move(dragging,i)">
+      <header><b :draggable="!locked" @dragstart="dragging=i" @dragend="dragging=null" title="拖动调整顺序">{{locked?'':'⠿ '}}物料 {{i+1}}</b>
         <button type="button" :disabled="!i||r.requires.includes(spec.parts[i-1]?.key)" @click="move(i)">上移</button>
         <button v-if="r.key!=='main'" type="button" :disabled="used(r)" @click="remove(i)">删除</button>
       </header>
@@ -40,7 +40,8 @@
   </fieldset>
 </template>
 <script setup>
-import {computed} from 'vue'
+import {ElMessage} from 'element-plus'
+import {computed,ref} from 'vue'
 const props=defineProps({modelValue:Object,locked:Boolean,sources:Array})
 const spec=computed(()=>props.modelValue)
 const emit=defineEmits(['update:modelValue'])
@@ -61,9 +62,16 @@ function convert(){
 }
 function patch(i,x){set({parts:spec.value.parts.map((p,j)=>j===i?{...p,...x}:p)})}
 function assign(k,v){set({labels:{...spec.value.labels,[k]:v}})}
-function move(i){
+const dragging=ref(null)
+function move(i,target=i-1){
+  if(props.locked||i==null||i===target||target<0)return
   const parts=[...spec.value.parts]
-  parts.splice(i-1,0,...parts.splice(i,1))
+  parts.splice(target,0,...parts.splice(i,1))
+  const prior=new Set()
+  for(const p of parts){
+    if(p.requires.some(k=>!prior.has(k)))return ElMessage.warning('请先调整前置条件，不能把物料放到它依赖的步骤之前。')
+    prior.add(p.key)
+  }
   set({parts})
 }
 function remove(i){
@@ -86,5 +94,5 @@ legend{font-weight:600}article{padding:12px;background:var(--el-fill-color-light
 .grid label{display:grid;min-width:0;gap:5px}
 select,input:not([type=checkbox]),button{min-width:0;background:var(--el-bg-color);color:var(--el-text-color-primary);border:1px solid var(--el-border-color);border-radius:4px;padding:7px}
 header,.line{display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin:7px 0}
-b{margin-right:auto}button:disabled{opacity:.55}p{line-height:1.65;color:var(--el-text-color-secondary)}
+b{margin-right:auto}b[draggable=true]{cursor:grab}button:disabled{opacity:.55}p{line-height:1.65;color:var(--el-text-color-secondary)}
 </style>

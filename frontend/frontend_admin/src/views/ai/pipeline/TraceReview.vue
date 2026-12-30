@@ -27,7 +27,7 @@
 import {ref,watch,onBeforeUnmount} from 'vue'
 import request from '../../../api/request'
 const props=defineProps({project:[String,Number],spec:Object})
-const cases={normal:'正常装箱',missing:'漏装',repair:'补做',early:'提前贴标'}
+const cases={normal:'正常装箱',missing:'漏装',repair:'补做',order:'错序',early:'提前贴标'}
 const names={completed:'完成',corrected:'补做完成',failed:'异常',review:'待复核',interrupted:'中止'}
 const url=ref(''),player=ref(),raw=ref(''),error=ref(''),result=ref(null),busy=ref(false)
 function video(e){
@@ -64,7 +64,8 @@ async function example(k){
     }
     const {data}=await request.post('/ai/projects/'+props.project+'/operations/sop/replay',body)
     if(epoch!==id)return
-    if(k)raw.value=JSON.stringify(data[k],null,2)
+    if(k&&!data[k])error.value='此工序没有必做物料之间的先后要求，无对应错序样例。'
+    else if(k)raw.value=JSON.stringify(data[k],null,2)
     else result.value=data
   }catch(e){error.value=e instanceof SyntaxError||e instanceof TypeError?'请核对 JSON 标注格式':e.message}
   finally{busy.value=false}
