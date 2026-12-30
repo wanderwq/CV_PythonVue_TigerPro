@@ -26,7 +26,9 @@
     <el-dialog v-model="showProducts" title="标准应用目录" width="min(780px,94vw)" destroy-on-close>
       <p>版本按逻辑模型编号计量。发布新配置不会更新已安装的应用。</p>
       <el-table :data="catalogEntries" max-height="310">
-        <el-table-column label="应用" prop="name" min-width="160"/>
+        <el-table-column label="应用" min-width="160"><template #default="{row}">
+          {{row.name}} <el-tag v-if="row.targets" size="small">{{row.targets.editable?'限定词库':'目标已锁定'}}</el-tag>
+        </template></el-table-column>
         <el-table-column label="模型编号" min-width="180"><template #default="{row}">{{row.models.join('、')}}</template></el-table-column>
         <el-table-column label="版本" prop="version" width="65"/>
         <el-table-column label="组件"><template #default="{row}">{{row.size?Math.ceil(row.size/1048576)+' MiB':'外接'}}</template></el-table-column>
@@ -37,7 +39,26 @@
         <el-form-item label="显示名称"><el-input v-model="product.name" maxlength="48"/></el-form-item>
         <el-form-item v-if="product.engine==='vlm'" label="模型编号"><el-input v-model="product.model" :disabled="!!product.previous" maxlength="48"/></el-form-item>
         <el-form-item v-else label="默认置信度"><el-input-number :min="1" :max="100" v-model="product.confidence"/> %</el-form-item>
-        <el-form-item><el-button :loading="busy" type="primary" @click="publishProduct">发布配置 v{{product.previous+1}}</el-button></el-form-item>
+        <template v-if="isSam">
+          <el-form-item label="目标词范围">
+            <el-switch v-model="restrictTargets" active-text="由云端限定" inactive-text="现场自定义"/>
+          </el-form-item>
+          <template v-if="restrictTargets">
+            <el-form-item label="允许列表">
+              <el-input v-model="terms" type="textarea" :autosize="{minRows:2,maxRows:4}" placeholder="例如 person,bus,fire truck。每行一个，或用逗号分隔。"/>
+            </el-form-item>
+            <el-form-item label="默认目标">
+              <el-select v-model="defaults" multiple filterable :multiple-limit="5" placeholder="选择 1 至 5 个目标">
+                <el-option v-for="word in policy.options" :key="word" :value="word" :label="word"/>
+              </el-select>
+              <el-checkbox v-model="editable">允许现场按任务选择列表内的 1 至 5 个目标</el-checkbox>
+              <small v-if="!editable">已锁定，现场必须原样使用默认目标。</small>
+            </el-form-item>
+            <el-alert :title="policy.issue||'限定目标版本要求盒端 7.10.1 或以上，不能用于原三模型组合。发布不会变更已有任务。'"
+              :type="policy.issue?'warning':'info'" :closable="false"/>
+          </template>
+        </template>
+        <el-form-item><el-button :loading="busy" :disabled="isSam&&restrictTargets&&!!policy.issue" type="primary" @click="publishProduct">发布配置 v{{product.previous+1}}</el-button></el-form-item>
       </el-form>
     </el-dialog>
     <el-empty v-if="!boxes.length&&!binding" :description="can('manage')?'安装后在盒端「应用与授权」复制注册码，或导出离线申请文件。':'项目还没有设备，请联系有设备管理权限的项目负责人激活盒子。'">
@@ -230,9 +251,11 @@
           <p>当前项目 · {{projects.find(p=>p.id===pid)?.name}}　核对目标设备和路数后再下发</p>
           <el-form-item label="发布版本">
             <el-select v-model="release" placeholder="从应用发布中选择已构建版本">
-              <el-option v-for="a in choices" :key="key(a)" :value="key(a)" :label="(a.Contract.Runtime==='se7-native-v1'?'内置 · ':a.Contract.Runtime?.startsWith('se7-sop-')?'SOP · ':'')+a.Name+' · v'+a.Version"/>
+              <el-option v-for="a in choices" :key="key(a)" :value="key(a)" :label="(['se7-native-v1','se7-targets-v1'].includes(a.Contract.Runtime)?'内置 · ':a.Contract.Runtime?.startsWith('se7-sop-')?'SOP · ':'')+a.Name+' · v'+a.Version"/>
             </el-select>
           </el-form-item>
+          <el-alert v-if="selected?.Targets" type="info" :closable="false" :title="'需盒端 7.10.1 · 默认目标 '+selected.Targets.default"
+            :description="selected.Targets.editable?'现场可选 1 至 5 个目标，限于 '+selected.Targets.allowed.join('、'):'目标已锁定，现场不能更改。'"/>
           <el-alert v-if="selected?.Contract?.Runtime==='se7-native-v1'" type="info" :closable="false"
             :title="selected.ID.startsWith('p5-native-vlm')?'外接 VLM 按模型编号计量，需在盒端确认发送节点。':'需要支持该应用的边缘平台。重复使用同一模型不重复扣减。'"/>
           <el-alert v-if="selected?.Contract?.Runtime?.startsWith('se7-sop-')" type="info" :closable="false"
@@ -255,6 +278,7 @@
           <section v-if="quote" ref="summary" class="quote">
             <h3>本次新增 {{quote.Delta.Streams}} 路应用、{{quote.Delta.Models}} 个模型</h3>
             <p v-if="quote.Capabilities">{{quote.Capabilities.name}} · {{quote.Capabilities.chip}} · {{quote.Capabilities.uses.join(' / ')}} <template v-if="quote.Capabilities.minimum">· 盒端 ≥ {{quote.Capabilities.minimum}}</template></p>
+            <p v-if="quote.TargetPolicy">默认目标 {{quote.TargetPolicy.default}} · {{quote.TargetPolicy.editable?'允许从指定列表选 1 至 5 个目标':'已锁定，现场不可更改'}}</p>
             <el-alert v-if="quote.Capabilities?.external" type="warning" :closable="false" title="安装不会自动授权发图。请在现场确认目标节点和画面授权，断网或超时无法完成复核。"/>
             <p>预计剩余应用 {{balance('Streams')}} 路，模型 {{balance('Models')}} 个。已包含在途预留。</p>
             <p>交付方式 · {{form.offline?'离线包':scheduled?'在线预约 '+stamp(scheduled):'在线立即下发'}}</p>
@@ -339,7 +363,7 @@ import {key,labels,makeRequest} from './catalog'
 import {useRoute} from 'vue-router'
 import {useUserStore} from '../../../store/user'
 import ApplicationShelf from './ApplicationShelf.vue'
-import {readDraft,writeDraft,matchRelease,resumeDelivery,scheduleBlocked,
+import {targetPolicy,readDraft,writeDraft,matchRelease,resumeDelivery,scheduleBlocked,
   matchingOrders,remainingDraft,retryDraft,continueBinding,reservationText,orderHelp,resourceWarnings,releaseEstimate,impactLabel,quoteChanges} from './delivery'
 const route=useRoute(),store=useUserStore()
 const props=defineProps({customer:Number,valid:Boolean,state:Object,pid:Number,can:Function,mode:String,projects:Array})
@@ -369,6 +393,9 @@ const url='/ai/projects/'+props.pid+'/fleet'
 const boxes=computed(()=>props.state.Boxes.filter(b=>b.Real))
 const box=computed(()=>boxes.value.find(b=>b.ID===chosen.value)||boxes.value[0])
 const showProducts=ref(false),catalogEntries=ref([]),product=ref(null)
+const isSam=computed(()=>['sam3','sam3_seg'].includes(product.value?.engine))
+const restrictTargets=ref(false),terms=ref(''),defaults=ref([]),editable=ref(false)
+const policy=computed(()=>targetPolicy(terms.value,defaults.value,editable.value))
 async function products(){
  const r=await request.get(url+'/products')
  catalogEntries.value=r.data
@@ -376,14 +403,24 @@ async function products(){
  showProducts.value=true
 }
 function editProduct(row){
+ restrictTargets.value=!!row.targets
+ terms.value=row.targets?.allowed.join(',')||''
+ defaults.value=row.targets?.default.split(',')||[]
+ editable.value=row.targets?.editable??false
  const previous=Math.max(...catalogEntries.value.filter(v=>v.id===row.id).map(v=>v.version))
  product.value={name:row.name,confidence:row.confidence,engine:row.engine,previous,
   model:row.models[0].replace(/^native-(vlm-)?/,'')}
 }
 async function publishProduct(){
- await ElMessageBox.confirm('将向有权限的项目开放这个配置版本，已安装应用保持原状。','确认发布')
+ const payload={...product.value}
+ if(isSam.value&&restrictTargets.value){
+   if(policy.value.issue)return ElMessage.warning(policy.value.issue)
+   payload.targets=policy.value.targets
+ }
+ const note=!isSam.value?'':payload.targets?'默认目标 '+payload.targets.default+'，'+(payload.targets.editable?'仅可在列表中选择。':'现场不可更改。'):'新版本不限制现场目标词。'
+ if(!await ElMessageBox.confirm(note+'将向有权限的项目开放这个配置版本，已安装应用保持原状。','确认发布').catch(()=>false))return
  busy.value=true
- try{await request.post(url+'/products',product.value);await products();emit('refresh')}finally{busy.value=false}
+ try{await request.post(url+'/products',payload);await products();emit('refresh')}finally{busy.value=false}
 }
 const node=computed(()=>data.value.nodes[box.value?.ID]||{})
 const status=computed(()=>node.value.status||{})

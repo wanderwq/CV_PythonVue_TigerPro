@@ -44,6 +44,7 @@
               <summary>版本清单 · {{r.deploy.Contract.Digest.slice(0,8)}}</summary>
               <p>来源 · {{r.deploy.Policy?'项目定向授权':r.deploy.Mix||r.source?'企业自建':'平台提供'}}</p>
               <p>计量模型 · {{r.deploy.Models.map(modelName).join('、')}}</p>
+              <p v-if="r.deploy.Targets">默认目标 · {{r.deploy.Targets.default}}。{{r.deploy.Targets.editable?'现场可选 1 至 5 个目标，限于 '+r.deploy.Targets.allowed.join('、'):'已锁定，现场不可更改。'}}</p>
               <p v-if="r.deploy.Mix">任一模型命中后复核 · {{r.deploy.Mix.question}}</p>
               <p v-else-if="r.source?.verification">触发告警后复核 · {{r.source.verification.question}}（{{r.source.verification.editable?'现场可调':'云端已锁定'}}）</p>
               <p v-if="r.deploy.Contract.Confidence&&!r.deploy.ID.startsWith('p5-native-vlm')">置信度 {{r.deploy.Contract.Confidence.Default}}% · {{r.deploy.Contract.Confidence.Editable?'现场可调':'云端已锁定'}}</p>

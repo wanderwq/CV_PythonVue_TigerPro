@@ -181,7 +181,12 @@ def runtime_issue(app, node, registration):
         return "未知运行类型，请重新发布兼容版本"
     if runtime == caps.REVIEW and native_version(node, registration) < (7, 10, 0):
         return "专用检测与视觉复核需要边缘平台 7.10.0 或更高版本"
-    if runtime == "se7-native-v1":
+    if runtime == caps.TARGETS:
+        if app["ID"] not in caps.SAM3_IDS:
+            return "只有 SAM3 检测或分割应用支持目标词限制"
+        if native_version(node, registration) < (7, 10, 1):
+            return "限定目标词的 SAM3 应用需要边缘平台 7.10.1 或更高版本"
+    if runtime in caps.NATIVE_RUNTIMES:
         return native_incompatibility(app["ID"], node, registration)
     if runtime == packing_sop.CUSTOM and native_version(node,registration)<(7,8,0):
         return "自定义包装工序需要边缘平台 7.8.0 或更高版本"
@@ -194,6 +199,8 @@ def check_installed_apps(state, device, version):
     target = tuple(map(int, version.split(".")))
     box = next((b for b in state.get("Boxes", []) if b["ID"] == device), None)
     contracts = [(a.get("Contract") or {}) for a in (box.get("Apps") or {}).values()] if box else []
+    if target < (7, 10, 1) and any(c.get("Runtime") == caps.TARGETS for c in contracts):
+        raise ValueError("请先卸载限定目标词的 SAM3 应用并确认回执后再回退")
     if target < (7, 10, 0) and any(c.get("Runtime") == caps.REVIEW for c in contracts):
         raise ValueError("请先卸载此设备上的专用检测复核应用并确认回执后再回退")
     if target < (7, 8, 0) and any(c.get("Runtime")==packing_sop.CUSTOM for c in contracts):
@@ -206,7 +213,7 @@ def check_installed_apps(state, device, version):
 
 
 def delivery_manifest(app):
-    if app["Contract"]["Runtime"] == "se7-native-v1":
+    if app["Contract"]["Runtime"] in caps.NATIVE_RUNTIMES:
         return publications.native_checked(app)
     pub = AppPublication.query.filter_by(digest=app["Contract"]["Digest"]).first()
     manifest = publications.checked(pub)
@@ -504,9 +511,11 @@ def submit(scope, body, *, rollout=None, link_order=None):
     if body["op"] in MAINTENANCE and requires_site_window(node,registration) and not supports_native(node,registration):
         raise ValueError("设备维护版本未知，请先恢复完整心跳")
     data, extra = prepare(body, scope, state, device, rid, supports_native(node,registration))
-    if (body["op"] == "deploy" and data["App"].get("Contract", {}).get("Runtime") == caps.REVIEW
+    if (body["op"] == "deploy" and data["App"].get("Contract", {}).get("Runtime") in (caps.REVIEW, caps.TARGETS)
             and (not body.get("reviewedDigest") or
                  any(type(body.get(k)) != int for k in ("quoteRevision", "seq", "localRevision")))):
+        if data["App"]["Contract"]["Runtime"] == caps.TARGETS:
+            raise ValueError("请先核对目标词限制和设备后再下发")
         raise ValueError("请先核对复核模型、发图条件和目标设备后再下发")
     if body.get("reviewedDigest") and body["reviewedDigest"] != data.get("App",{}).get("Contract",{}).get("Digest"):
         raise ValueError("应用依赖已变化，请重新选择版本并核对")
@@ -693,7 +702,7 @@ CHUNK = 2 * 1024**2
 
 def components(job):
     app = job.detail["order"].get("App") or {}
-    if (app.get("Contract") or {}).get("Runtime") != "se7-native-v1":
+    if (app.get("Contract") or {}).get("Runtime") not in caps.NATIVE_RUNTIMES:
         return []
     return publications.native_checked(app)["components"]
 
@@ -738,6 +747,7 @@ def attach_fleet(bp, project_for):
                 return jsonify(code=0,data=publications.release_native(request.get_json(),scope["Actor"]))
         return jsonify(code=0,data=[dict(name=m["name"],engine=m["engine"],id=m["app"],
             version=m["version"],models=m["models"],confidence=m["fields"]["Confidence"]["Default"],
+            targets=m.get("targets"),
             size=sum(c["size"] for c in m["components"])) for m in publications.product_versions()])
 
     @bp.post("/<int:pid>/fleet/claim-preview")
@@ -876,6 +886,8 @@ def attach_fleet(bp, project_for):
             quote=account.call(data)
             quote["Digest"] = data["App"]["Contract"]["Digest"]
             quote["Capabilities"] = caps.describe(data["App"])
+            if data["App"]["Contract"]["Runtime"] == caps.TARGETS:
+                quote["TargetPolicy"] = publications.native_checked(data["App"])["targets"]
             quote["Rows"].extend(dict(Device=k,Accepted=False,Reason=v) for k,v in notes.items())
             for r in quote["Rows"]:
                 node=db.session.get(FleetNode,r["Device"])

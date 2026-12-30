@@ -3,6 +3,7 @@
   <el-dialog v-model="visible" title="组合检测与复核" width="min(590px,95vw)" append-to-body :close-on-click-modal="false">
     <div v-loading="loading" class="composer">
       <p>YOLO 和 SAM3 在盒子上检测。任一模型检测到目标后，可由 VLM 复核。只有现场人员明确同意发图并开启告警后，盒子才会向指定节点发送画面。</p>
+      <p v-if="apps.some(a=>a.Contract?.Runtime==='se7-targets-v1')">当前组合无法继承目标词限制，仅列出未限定目标词的 SAM3 版本。</p>
       <p>此组合需要盒端 7.5.2 及以上。若需使用自己构建的检测模型，请从应用中心点「制作应用」，在现场参数中开启 VLM 复核。</p>
       <el-alert type="info" :closable="false" title="每个任务运行此应用占 1 路。下发按指定路数和 3 个依赖模型试算，已授权的模型不重复扣减。"/>
       <el-form v-if="data.edit" label-position="top" @submit.prevent="submit">
@@ -45,7 +46,7 @@ const states={pending:'等待另一位审核人',approved:'已发布',rejected:'
 const path=()=>'/ai/projects/'+props.pid+'/compositions'
 const slots=computed(()=>['yolov5','sam3','vlm'].map((engine,i)=>({
   name:['高速检测 · YOLO','开放词汇检测 · SAM3','视觉复核 · VLM'][i],
-  apps:props.apps.filter(a=>a.ID==='p5-native-'+engine||engine==='vlm'&&a.ID.startsWith('p5-native-vlm-')).sort((a,b)=>b.Version-a.Version)
+  apps:props.apps.filter(a=>a.Contract?.Runtime==='se7-native-v1'&&(a.ID==='p5-native-'+engine||engine==='vlm'&&a.ID.startsWith('p5-native-vlm-'))).sort((a,b)=>b.Version-a.Version)
 })))
 const choices=computed(()=>slots.value.map((slot,i)=>slot.apps.find(a=>key(a)===selection.value[i])))
 const complete=computed(()=>!!(name.value.trim()&&question.value.trim()&&choices.value.every(Boolean)))

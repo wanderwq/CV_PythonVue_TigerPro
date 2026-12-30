@@ -168,10 +168,23 @@ export function quoteChanges(old,next){
   if(next.Digest!==old.Digest)changes.push('应用发布内容已更新')
   return changes
 }
+export function targetPolicy(text, defaults, editable){
+  const allowed=text.split(/[,，、\n]/)
+  if(allowed.length>80||new Set(allowed).size!==allowed.length||allowed.some(term=>
+    !/^[a-z0-9 -]{1,40}$/.test(term)||!/[a-z0-9]/.test(term)||term!==term.trim()||term.includes('  '))){
+    return {options:[],issue:'允许 1 至 80 个不同的英文目标词。每项 1 至 40 位，可含小写字母、数字、单个空格或连字符，不能有首尾空格。'}
+  }
+  if(!defaults.length||defaults.length>5||new Set(defaults).size!==defaults.length||!defaults.every(d=>allowed.includes(d))){
+    return {options:allowed,issue:'请从允许列表中选择 1 至 5 个不同的默认目标。'}
+  }
+  return {options:allowed,targets:{allowed,default:defaults.join(','),editable}}
+}
 export function describeRelease(a){
   const f=a.Contract||{}, native=a.ID.split('p5-native-')[1]
   if(f.Runtime==='se7-review-v1')return '本地检测命中规则后经 VLM 复核。须在现场授权向指定节点发图。'
   if(native?.startsWith('mix-'))return 'YOLOv5 或 SAM3 命中后经 VLM 复核。须在现场授权向指定节点发图。'
+  if(a.Targets)return (native==='sam3-seg'?'分割轮廓':'检测目标')+' · 默认 '+a.Targets.default+'。'+
+    (a.Targets.editable?'允许现场从 '+a.Targets.allowed.length+' 个词中选 1 至 5 个。':'默认目标已锁定。')+'需盒端 7.10.1。'
   if(native==='sam3-seg')return '按目标词分割物体轮廓，适合区分相邻目标。'
   if(native==='sam3')return '按现场输入的目标词查找物体，用检测框标出位置。'
   if(native==='yolov5')return '快速定位常见目标，适合入口人员、车辆等实时检测。'
@@ -189,6 +202,8 @@ export function versionChanges(a,b){
     const value=v=>v?.Default??'未设置'
     return [labels[i]+(next?.Default!==prev?.Default?' '+value(prev)+' → '+value(next):'已调整')]
   })
+  if(JSON.stringify(a.Targets)!==JSON.stringify(b.Targets))rows.push(a.Targets?
+    '已调整目标词范围，默认 '+a.Targets.default+'，'+(a.Targets.editable?'仅允许现场选用清单内目标':'现场锁定'):'已取消目标词限制')
   if(a.Chip!==b.Chip)rows.push('适配芯片 '+b.Chip+' → '+a.Chip)
   if(JSON.stringify(a.Models)!==JSON.stringify(b.Models))rows.push('模型依赖已变化')
   if(!rows.length)rows.push(a.Contract.Digest===b.Contract.Digest?'主要配置一致':'发布内容已更新，模型编号和开放参数保持一致')

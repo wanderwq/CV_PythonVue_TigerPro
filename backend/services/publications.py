@@ -688,7 +688,7 @@ def native_manifest(engine):
     fields = defaults()
     fields["Region"].update(Editable=False, Options=["full"])
     return dict(app="p5-native-" + engine.replace("_", "-"), name=name, version=1,
-                chip="BM1684X", engine=engine, runtime="se7-native-v1", fields=fields,
+                chip="BM1684X", engine=engine, runtime=caps.NATIVE, fields=fields,
                 dependencies=[], models=["native-" + identity],
                 components=[dict(name=k, size=n, sha256=h) for k, n, h in parts])
 
@@ -704,9 +704,12 @@ def product_versions():
 
 def native_catalog():
     for m in product_versions():
-        yield dict(ID=m["app"], Name=m["name"], Version=m["version"], Models=m["models"],
-                   Chip=m["chip"], Sample=False, Contract=dict(Digest=rel.fingerprint(m),
-                                                              Runtime=m["runtime"], **m["fields"]))
+        item = dict(ID=m["app"], Name=m["name"], Version=m["version"], Models=m["models"],
+                    Chip=m["chip"], Sample=False, Contract=dict(Digest=rel.fingerprint(m),
+                                                               Runtime=m["runtime"], **m["fields"]))
+        if m["runtime"] == caps.TARGETS:
+            item["Targets"] = m["targets"]
+        yield item
 
 
 def native_checked(app):
@@ -715,7 +718,14 @@ def native_checked(app):
         return composition.checked(app)
     for m in product_versions():
         if (m["app"] == app["ID"] and m["version"] == app["Version"]
-                and rel.fingerprint(m) == app["Contract"]["Digest"]):
+                and rel.fingerprint(m) == app["Contract"]["Digest"]
+                and m["runtime"] == app["Contract"].get("Runtime")):
+            if m["runtime"] == caps.TARGETS:
+                caps.validate_targets(m["engine"], m.get("targets"))
+                if (app.get("Models") != m["models"] or app.get("Targets", m["targets"]) != m["targets"]):
+                    raise ValueError("目标词或计量模型已变化，请重新预检")
+            elif m["runtime"] != caps.NATIVE or "targets" in m:
+                raise ValueError("内置应用与目标词协议不一致")
             return m
     raise ValueError("内置应用清单已变更，请重新预检")
 
@@ -734,6 +744,9 @@ def release_native(body, actor):
         raise ValueError("请核对名称和默认置信度")
     m["name"]=name.strip()
     m["fields"]["Confidence"]["Default"]=confidence
+    if "targets" in body:
+        caps.validate_targets(m["engine"], body["targets"])
+        m.update(runtime=caps.TARGETS, targets=body["targets"])
     if m["engine"]=="vlm":
         code=body.get("model")
         if not isinstance(code,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,47}",code):
@@ -742,7 +755,7 @@ def release_native(body, actor):
             m["app"]+="-"+hashlib.sha256(code.encode()).hexdigest()[:16]
             m["models"]=["native-vlm-"+code]
     previous=max((v["version"] for v in product_versions() if v["app"]==m["app"]),default=0)
-    if body.get("previous")!=previous:
+    if type(body.get("previous")) != int or body["previous"] != previous:
         raise ValueError("目录版本已变化，请重新核对")
     m["version"]=previous+1
     db.session.add(ControlRecord(org=0,project=0,actor=actor,kind="native-release",

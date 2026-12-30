@@ -101,3 +101,66 @@ def test_project_review_contract_lifecycle(tenants, tmp_path):
         db.session.commit()
     access = client.get(url + "/available", headers=a).json["data"]
     assert all(r["Contract"]["Digest"] != check["digest"] for r in access)
+
+
+@pytest.mark.parametrize("engine,editable", [("sam3", True), ("sam3_seg", False)])
+def test_sam3_standard_release_scope_and_relay(tenants, tmp_path, monkeypatch, engine, editable):
+    from services import composition
+    client, user, _, admin = resource_setup(tenants)
+    client.application.config.update(EDGE_P5_PREVIEW=True, EDGE_P6_PREVIEW=True)
+    monkeypatch.setattr(fleet, "folder", lambda: tmp_path)
+    old = pub.native_manifest(engine)
+    old_digest = pub.rel.fingerprint(old)
+    policy = dict(default="person,bus", allowed=["person", "bus", "fire-truck", "blue car"], editable=editable)
+    payload = dict(name="检测目标组", engine=engine, confidence=60, previous=1, targets=policy)
+    path = "/api/ai/projects/10/fleet/products"
+    assert client.post(path, json=payload, headers=user).status_code == 403
+    assert client.post(path, json=dict(payload, targets=None), headers=admin).status_code == 400
+    assert client.post(path, json=dict(payload, engine="vlm"), headers=admin).status_code == 400
+    assert client.post(path, json=payload, headers=admin).json["data"] == 2
+    assert client.post(path, json=payload, headers=admin).status_code == 400
+    entries = client.get(path, headers=admin).json["data"]
+    assert entries[-1]["targets"] == policy
+    with client.application.app_context():
+        legacy, item = [a for a in pub.native_catalog() if a["ID"] == old["app"]]
+        assert legacy["Contract"]["Digest"] == old_digest
+        assert pub.native_checked(legacy) == old and "Targets" not in legacy
+        assert item["Models"] == legacy["Models"] and item["Targets"] == policy
+        assert item["Contract"]["Runtime"] == caps.TARGETS
+        assert caps.describe(item)["minimum"] == "7.10.1"
+        assert "7.10.1" in fleet.runtime_issue(item, SimpleNamespace(status={"version": "7.10.0"}), None)
+        assert not fleet.runtime_issue(item, SimpleNamespace(status={"version": "7.10.1"}), None)
+        with pytest.raises(ValueError, match="目标词"):
+            fleet.check_installed_apps({"Boxes": [{"ID":"b","Apps":{"x":item}}]}, "b", "7.10.0")
+        # The ledger carries a digest, not a second editable policy copy.
+        order = {k:v for k,v in item.items() if k not in ("Targets", "Sample")}
+        manifest = fleet.delivery_manifest(order)
+        assert manifest["targets"] == policy and manifest["components"] == old["components"]
+        assert fleet.components(SimpleNamespace(detail=dict(order={"App": order}))) == old["components"]
+        assert fleet.download_size(order) == sum(part["size"] for part in old["components"])
+        with pytest.raises(ValueError):
+            pub.native_checked(dict(item, Contract=dict(item["Contract"], Runtime=caps.NATIVE)))
+        with pytest.raises(ValueError):
+            pub.native_checked(dict(item, Targets=dict(policy, editable=not editable)))
+        if engine == "sam3":
+            pins = [composition.pin(pub.native_manifest(e)) for e in composition.ENGINES]
+            pins[1] = composition.pin(manifest)
+            assert not composition.granted({"mix":{"components":pins}}, caps.authorized_versions(10,10))
+            with pytest.raises(ValueError, match="目标词"):
+                composition.compose(dict(components=pins, name="测试", question="是否有人？"), "test")
+
+
+def test_target_contract_is_canonical():
+    policy = dict(default="a", allowed=["a"], editable=False)
+    for bad in [[], ["a"]*2, ["a "], [" a"], ["a  b"], ["A"], ["---"], ["中文"], ["x"*41],
+                ["a\nb"], [False], [{}], ["a,b"], ["a"]+[str(i) for i in range(80)]]:
+        with pytest.raises(ValueError):
+            caps.validate_targets("sam3", dict(policy, allowed=bad, default=bad[0] if bad else ""))
+    for bad in ["", "a,", "z", "a,a", "a,b,c,d,e,f", 12, None]:
+        with pytest.raises(ValueError):
+            caps.validate_targets("sam3_seg", dict(policy, allowed=list("abcdef"), default=bad))
+    for bad in [dict(policy, editable=1), dict(policy, extra=True), None]:
+        with pytest.raises(ValueError):
+            caps.validate_targets("sam3", bad)
+    words = [str(i).zfill(40) for i in range(80)]
+    caps.validate_targets("sam3", dict(policy, allowed=words, default=",".join(words[:5])))

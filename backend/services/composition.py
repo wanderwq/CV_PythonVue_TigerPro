@@ -33,12 +33,14 @@ def compose(body, app):
         selected = next((m for m in versions if m["engine"] == engine and pin(m) == ref), None)
         if not selected or type(ref["version"]) is not int:
             raise ValueError("组成应用版本已变更，请重新选择")
+        if selected["runtime"] != app_capabilities.NATIVE or "targets" in selected:
+            raise ValueError("当前组合不能继承目标词限制，请选择不限定目标词的版本")
         parts.append(selected)
     models = [m["models"][0] for m in parts]
     model = (models[2].removeprefix("native-vlm-") if parts[2]["app"] != "p5-native-vlm"
              else publications.NATIVE["vlm"][1])
     return dict(app=app, name=hub.text(body["name"], 48), version=1, chip="BM1684X",
-                engine="mixed", runtime="se7-native-v1", fields=parts[0]["fields"],
+                engine="mixed", runtime=app_capabilities.NATIVE, fields=parts[0]["fields"],
                 dependencies=[], models=models, components=[c for m in parts for c in m["components"]],
                 mix=dict(vlm=model, question=hub.text(body["question"], 240), components=pins))
 
