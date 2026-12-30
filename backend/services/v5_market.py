@@ -94,12 +94,14 @@ def plan(app):
         issues = diagnose(m["graph"]["nodes"], m["graph"]["edges"], m["dependencies"], m["fields"])
         if issues:
             raise ValueError(issues[0])
+    if m.get("review"):
+        nodes.append(dict(id="review", type="native.vlm"))
     sizes = {c["sha256"]: c["size"] for c in m.get("components", [])}
     for dep in m["dependencies"]:
         sizes[dep["bmodel"]] = (publications.builds.folder(dep["build"]) / "det.bmodel").stat().st_size
     return dict(digest=digest(app), runtime=m["runtime"], graph=m.get("graphDigest"),
                 fields=m["fields"], models=sorted(set(m["models"])), nodes=nodes,
-                external=engine in ("vlm", "mixed"), chip=m["chip"],
+                external=engine in ("vlm", "mixed") or bool(m.get("review")), chip=m["chip"],
                 bytes=sum(sizes.values()),
                 versions=[{k: d[k] for k in ("model", "version", "digest", "bmodel", "precision")}
                           for d in m["dependencies"]])

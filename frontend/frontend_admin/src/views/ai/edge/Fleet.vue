@@ -254,6 +254,8 @@
           <el-alert v-if="changes.length" type="warning" title="核对结果有变化，请确认最新结果" :description="changes.join('；')" :closable="false"/>
           <section v-if="quote" ref="summary" class="quote">
             <h3>本次新增 {{quote.Delta.Streams}} 路应用、{{quote.Delta.Models}} 个模型</h3>
+            <p v-if="quote.Capabilities">{{quote.Capabilities.name}} · {{quote.Capabilities.chip}} · {{quote.Capabilities.uses.join(' / ')}} <template v-if="quote.Capabilities.minimum">· 盒端 ≥ {{quote.Capabilities.minimum}}</template></p>
+            <el-alert v-if="quote.Capabilities?.external" type="warning" :closable="false" title="安装不会自动授权发图。请在现场确认目标节点和画面授权，断网或超时无法完成复核。"/>
             <p>预计剩余应用 {{balance('Streams')}} 路，模型 {{balance('Models')}} 个。已包含在途预留。</p>
             <p>交付方式 · {{form.offline?'离线包':scheduled?'在线预约 '+stamp(scheduled):'在线立即下发'}}</p>
             <p>分配的是授权路数。运行负载仅供参考，增加授权不会增加硬件容量。实际能否启动由盒端检查。</p>

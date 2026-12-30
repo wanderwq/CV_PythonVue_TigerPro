@@ -2,7 +2,7 @@
   <section class="shelf">
     <div class="filters">
       <h2>选择应用</h2>
-      <NativeComposition v-if="apps.some(a=>a.ID==='p5-native-vlm')" :key="pid" :pid="pid" :apps="apps" :disabled="disabled" @refresh="$emit('refresh')"/>
+      <NativeComposition v-if="apps.some(a=>a.ID.startsWith('p5-native-vlm'))" :key="pid" :pid="pid" :apps="apps" :disabled="disabled" @refresh="$emit('refresh')"/>
       <el-input v-model="text" clearable aria-label="搜索应用" placeholder="按名称搜索"/>
       <el-select v-model="source" aria-label="选择来源">
         <el-option v-for="s in ['全部来源','收到的应用','自己发布','标准应用']" :key="s" :value="s"/>
@@ -28,6 +28,7 @@
       <div v-if="detail" class="description">
         <h3>{{detail.Name}} · V{{detail.Version}}</h3>
         <p>{{summary(detail)}}</p>
+        <p v-if="detail.Contract.Runtime==='se7-review-v1'">需盒端 7.10.0 或以上版本。现场人员授权后，命中告警规则的画面才会送往指定节点。断网或超时无法完成复核。</p>
         <p v-if="detail.Mix">复核条件为“{{detail.Mix.question}}”。仅在盒端现场授权后向指定节点发送候选帧。模型按账号去重。</p>
         <p>{{origin(detail)}}　·　适配 {{detail.Chip}}　·　{{detail.Models.join('、')}}</p>
         <ApplicationExample :key="pid+':'+key(detail)" :pid="pid" :app="detail">

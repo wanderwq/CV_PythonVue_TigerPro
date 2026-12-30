@@ -119,7 +119,7 @@ def test_missing_health_is_not_a_legacy_override(env):
 
 
 def test_app_delivery_remains_independent_of_maintenance(env,monkeypatch):
-    app=dict(ID="p5-x",Version=1,Streams=1,Contract=dict(Runtime="se7"))
+    app=dict(ID="p5-x",Version=1,Streams=1,Contract=dict(Runtime="se7-yolo11-v1"))
     monkeypatch.setattr(fleet.account,"validated",lambda d,s:dict(d,App=app))
     monkeypatch.setattr(fleet,"delivery_manifest",lambda a:dict(dependencies=[]))
     assert submit(env,"deploy",App=app)["state"]=="queued"

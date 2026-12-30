@@ -1,6 +1,8 @@
 // Keep the SOP beside the field contract. The preview digest and saved draft cover both.
 export function versionDraft(row) {
-  return row.sop ? {fields: row.fields, sop: row.sop} : {fields: row.fields}
+  if(row.sop)return {fields: row.fields, sop: row.sop}
+  if(row.verification)return {fields:row.fields, verification:row.verification}
+  return {fields: row.fields}
 }
 
 export const roles = [

@@ -57,7 +57,7 @@ export function buildNavigation(routers, canListModels, canManageApps = true, ca
   const train = take('/ai/training')
   if (available.has('/ai/pipeline')) {
     if (canManageApps) available.set('/ai/publications', {path:'/ai/publications',name:'应用发布',icon:'Promotion'})
-    if (canManageApps) available.set('/ai/applications', { path: '/ai/applications', name: '应用管理', icon: 'Grid' })
+    if (canManageApps) available.set('/ai/applications', { path: '/ai/applications', name: '应用中心', alias: '应用管理', icon: 'Grid' })
     available.set('/ai/pipeline', { ...available.get('/ai/pipeline'), name: '应用编排', alias: '视频分析流水线' })
   }
   const submenu = (key, name, icon, items) => {

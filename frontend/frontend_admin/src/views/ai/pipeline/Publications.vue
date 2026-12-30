@@ -6,7 +6,7 @@
         <el-select :model-value="pid" aria-label="客户项目" placeholder="选择客户项目" style="width:220px" @change="changeProject">
           <el-option v-for="p in projects" :key="p.id" :value="p.id" :label="p.name"/>
         </el-select>
-        <el-button v-if="canDeliver" @click="go('edgeDeploy',{customer:project.org})">使用现成应用</el-button>
+        <el-button @click="go('aiApplications')">返回应用中心</el-button>
         <el-button v-if="canEdit" type="primary" @click="openWizard()">用模板制作</el-button>
       </div>
     </header>
@@ -30,9 +30,8 @@
           <strong>{{r.name}}</strong>
           <span><b>V{{r.version}} · #{{r.app}}</b><el-tag size="small" :type="r.digest&&r.active?'success':'info'">{{!r.active?'已停用':r.digest?'已发布':r.review?.state==='pending'?'待审核':'待发布'}}</el-tag></span>
         </button>
-        <p v-if="!versions.length">此项目还没有自建应用版本。用模板开始制作，或在“使用现成应用”中查看已收到的应用。</p>
+        <p v-if="!versions.length">此项目还没有自建应用版本。用模板开始制作，或在应用中心查看已收到的应用。</p>
         <p v-else-if="!visibleVersions.length">没有符合条件的版本。<el-button link type="primary" @click="filter='';category='all'">清空筛选</el-button></p>
-        <el-button v-if="user.hasPerm('ai:pipeline:list')" link type="primary" @click="go('aiApplications')">高级应用管理</el-button>
       </aside>
       <section v-if="current&&!visibleVersions.includes(current)" class="intro">请从筛选结果选择版本，或清空筛选继续当前版本。</section>
       <div v-else-if="current" class="detail">
@@ -81,7 +80,8 @@
               <p>{{m.decoder}} · {{m.input.join(' × ')}} · {{m.labels.join(' / ')}}</p>
               <small>BMODEL　{{m.bmodel}}</small><small>ONNX　{{m.digest}}</small>
             </div>
-            <p>边缘运行时　{{manifest.runtime}} · BM1684X</p>
+            <p v-if="manifest.review">复核模型 · {{manifest.review.vlm}} · V{{manifest.review.version}} · 单独占用模型授权，同一模型跨应用复用。</p>
+            <p v-if="report?.capabilities">{{report.capabilities.name}} · {{report.capabilities.chip}} · {{report.capabilities.uses.join(' / ')}} <template v-if="report.capabilities.minimum">· 盒端 ≥ {{report.capabilities.minimum}}</template></p>
             </details>
           </template>
         </section>
@@ -93,6 +93,18 @@
             </small>
           </header>
           <p v-if="current.review">提交人 #{{current.review.actor}} · {{pending?'待其他管理员审核':current.review.state==='approved'?'审核通过':current.review.state==='rejected'?'已退回':'已撤回'}} {{current.review.note}}</p>
+          <div v-if="!contract.sop && (reviewers.length || contract.verification)" class="visual-review">
+            <el-switch :model-value="!!contract.verification" :disabled="locked" active-text="用 VLM 复核候选告警" @change="toggleReview"/>
+            <template v-if="contract.verification">
+              <p>专用模型先在盒端检测。命中告警规则后，现场须明确授权，才能向指定节点发送画面。需盒端 7.10.0 及以上。断网或超时无法完成复核。</p>
+              <el-select :model-value="contract.verification.digest" :disabled="locked" aria-label="复核模型" @change="setReviewer">
+                <el-option v-for="item in reviewers" :key="item.digest" :value="item.digest" :label="item.vlm+' · V'+item.version"/>
+              </el-select>
+              <el-input v-model="contract.verification.question" aria-label="复核问题" :disabled="locked" maxlength="240" show-word-limit placeholder="例如，画面中是否有人进入警戒区？"/>
+              <el-checkbox v-model="contract.verification.editable" :disabled="locked">允许现场按任务修改复核问题</el-checkbox>
+              <p>图片试验只验证本地检测和告警规则，视觉复核请在已授权的现场任务中验证。</p>
+            </template>
+          </div>
           <PackingSop v-if="contract.sop" v-model="contract.sop" :project="pid" :sources="manifest?.dependencies||models.filter(m=>current?.detectors?.includes(m.id))" :labels="sopLabels" :locked="locked"/>
           <p>可调项由每个任务单独保存。关闭开关后，盒子只能使用云端默认值。</p>
           <p v-if="!contract.sop">提高置信度可减少误报，也可能漏检。告警间隔限制同一任务重复提醒的频率。自定义区域请保留常规默认值，并允许现场绘制多边形。</p>
@@ -184,7 +196,7 @@
         </div>
         <el-form-item v-if="models.length" label="2　绑定检测模型">
           <el-select v-model="model" filterable placeholder="选择已构建的项目模型">
-            <el-option v-for="m in models" :key="m.id" :value="m.id" :label="m.labels.join(' / ')+' · V'+m.version+' · 构建 #'+m.build"/>
+            <el-option v-for="m in models" :key="m.id" :value="m.id" :label="(m.source?m.source+' · ':'')+(m.name?m.name+' · ':'')+m.labels.join(' / ')+' · V'+m.version+' · 构建 #'+m.build+(m.expires?' · 授权至 '+new Date(m.expires).toLocaleString():'')"/>
           </el-select>
         </el-form-item>
         <el-form-item v-if="models.length" label="3　应用名称"><el-input v-model.trim="name" maxlength="80" placeholder="例如，包装一号工位"/></el-form-item>
@@ -220,6 +232,22 @@ const pid=ref(),vid=ref(),projects=ref([]),models=ref([]),versions=ref([]),loadi
 const requestedModel=ref(),saveStatus=ref(''),checking=ref(false),notice=ref(''),filter=ref(''),category=ref('all'),preset=ref('detect')
 const createDialog=ref(false),name=ref('目标检测'),model=ref(),contract=ref(),report=ref(),snapshot=ref('')
 const fields=computed(()=>contract.value?.fields)
+const reviewers=ref([])
+function toggleReview(enabled){
+  if(enabled && reviewers.value.length)contract.value.verification={...reviewers.value[0],question:'画面中是否出现需要告警的目标？',editable:false}
+  else delete contract.value.verification
+}
+function setReviewer(digest){
+  const model=reviewers.value.find(item=>item.digest===digest)
+  if(model)Object.assign(contract.value.verification,model)
+}
+const reviewIssue=computed(()=>{
+  const v=contract.value?.verification
+  if(!v)return ''
+  if(!reviewers.value.some(item=>item.digest===v.digest))return '复核模型不可用，请重新选择或关闭复核。'
+  if(!v.question?.trim()||v.question.length>240||/[\r\n]/.test(v.question))return '复核问题须为 1 至 240 字的单行文本。'
+  return ''
+})
 const badPackingModel=computed(()=>preset.value==='packing' && !!model.value &&
   new Set(requestedItem(models.value,model.value)?.labels||[]).size<7)
 const titles={'source.rtsp':'摄像头输入','detect.yolo':'目标检测','logic.alert':'告警判断','logic.classes':'类别过滤','track.bytetrack':'目标跟踪','sink.db':'事件记录','sink.overlay':'画面叠加'}
@@ -250,7 +278,7 @@ const visibleVersions=computed(()=>versions.value.filter(r=>{
   if(category.value==='draft'&&r.digest||category.value==='ready'&&!r.digest)return false
   return (r.name+' #'+r.app).toLowerCase().includes(filter.value.toLowerCase())
 }))
-const editableCount=computed(()=>Object.values({...fields.value,...fields.value?.Advanced}).filter(f=>f.Editable===true).length)
+const editableCount=computed(()=>Object.values({...fields.value,...fields.value?.Advanced}).filter(f=>f.Editable===true).length+(contract.value?.verification?.editable?1:0))
 const focusNode=ref(), fieldTable=ref()
 function selectFieldNode(key){
   const kind=['MinFrames','Duration','Interval'].includes(key)?'logic.alert':'detect.yolo'
@@ -264,7 +292,7 @@ function locateField(){
   row?.scrollIntoView({behavior:'smooth',block:'center'})
   row?.querySelectorAll('input')[field.index]?.focus({preventScroll:true})
 }
-const issue=computed(()=>invalidField.value?.message||timeIssue(contract.value?.sop))
+const issue=computed(()=>invalidField.value?.message||timeIssue(contract.value?.sop)||reviewIssue.value)
 const invalidField=computed(()=>{
   const f=fields.value
   if(!f)return ''
@@ -308,7 +336,7 @@ const diagram=computed(()=>{
   return {width:rows.length*166-20,height,nodes:[...positions.values()],lines}
 })
 const key=id=>draftKey(user,pid.value,id)
-const fieldStamp=r=>JSON.stringify([r.generation,r.fields,r.review?.state,r.review?.digest,...(r.sop?[r.sop]:[])])
+const fieldStamp=r=>JSON.stringify([r.generation,r.fields,r.review?.state,r.review?.digest,...(r.sop?[r.sop]:[]),...(r.verification?[r.verification]:[])])
 let saveTimer, saving
 async function flushFields(){
   clearTimeout(saveTimer)
@@ -321,7 +349,7 @@ async function flushFields(){
   saveStatus.value='正在保存参数…'
   saving=request.put(path()+'/'+row.id+'/draft',{generation:row.generation??0,...payload}).then(({data})=>{
     row.generation=data.generation
-    Object.assign(row,payload)
+    Object.assign(row,{verification:null},payload)
     const changed=JSON.stringify(contract.value)!==value
     writeDraft(key(row.id),changed?{stamp:fieldStamp(row),...contract.value}:null)
     saveStatus.value=changed?'参数有更改':'参数已自动保存到项目'
@@ -414,6 +442,7 @@ async function load(id){
     syncWizard(data.wizard)
     versions.value=data.versions
     direct.value=data.direct
+    reviewers.value=data.reviewers||[]
     models.value=data.models
     const row=id!=null?requestedItem(versions.value,id):versions.value[0]
     await pick(row,true)
@@ -423,7 +452,7 @@ async function load(id){
 async function changeProject(next){
   if(!await flushWizard()||!await flushFields())return
   pid.value=next
-  versions.value=[];models.value=[];report.value=null;contract.value=null
+  versions.value=[];models.value=[];reviewers.value=[];report.value=null;contract.value=null
   filter.value='';category.value='all'
   rememberProject(user,pid.value,0)
   const creating=route.query.create==='1'
@@ -500,6 +529,8 @@ onMounted(async()=>{
 })
 </script>
 <style scoped>
+.visual-review{display:grid;gap:10px;padding:12px 16px;border-radius:10px;background:var(--el-fill-color-light);margin:12px 0}
+.visual-review p{margin:0;line-height:1.7}
 tr.fault{background:var(--el-color-danger-light-9);outline:1px solid var(--el-color-danger);outline-offset:-1px}
 .publish{max-width:1500px;margin:auto;padding:16px;color:var(--el-text-color-primary)}
 header,.actions,.revision span,.model{display:flex;align-items:center;gap:12px;flex-wrap:wrap}

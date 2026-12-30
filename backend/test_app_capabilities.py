@@ -1,0 +1,103 @@
+"""V5.3 contracts. SQLite fixtures only, no box, GPU or remote inference needed."""
+from types import SimpleNamespace
+
+import pytest
+from extensions import db
+from models import Menu, Role
+from models.project import BuildRun, ControlRecord
+from services import app_capabilities as caps, fleet, publications as pub, v5_market
+from test_tenant_scope import tenants, resource_setup
+
+
+def test_app_runtime_capabilities_and_version_floor():
+    app = dict(ID="p5-1", Models=["test", "test"], Chip="BM1684X", Contract={"Runtime": caps.REVIEW})
+    descriptor = caps.describe(app)
+    assert descriptor["minimum"] == "7.10.0" and descriptor["external"] and descriptor["models"] == 1
+    for version in ("", "7.9.99", "7.10", "invalid"):
+        assert "7.10.0" in fleet.runtime_issue(app, SimpleNamespace(status={"version": version}), None)
+    assert not fleet.runtime_issue(app, SimpleNamespace(status={"version": "7.10.0"}), None)
+    with pytest.raises(ValueError, match="复核"):
+        fleet.check_installed_apps(dict(Boxes=[dict(ID="x", Apps={"p5-1": app})]), "x", "7.9.1")
+    app["Contract"]["Runtime"] = "unreleased"
+    with pytest.raises(ValueError, match="未知"):
+        caps.describe(app)
+    assert "未知" in fleet.runtime_issue(app, None, None)
+
+
+def test_review_profile_guards(monkeypatch):
+    profile = dict(app="p5-native-vlm-a", version=1, vlm="Qwen-VL", digest="e" * 64)
+    monkeypatch.setattr(caps, "choices", lambda *_: [profile])
+    ok = dict(profile, question="是否有人？", editable=False)
+    assert caps.verifier(1, 1, ok) == "native-vlm-Qwen-VL"
+    for fields in ({"question": ""}, {"question": "RTSP://camera"}, {"question": "a\nb"}, {"question": "长" * 241},
+                   {"editable": 1}, {"app": "p5-native-vlm"}, {"version": True}, {"url": "url"},
+                   {"digest": "b" * 64}, {"vlm": "substitute"}):
+        with pytest.raises(ValueError):
+            caps.verifier(1, 1, dict(ok, **fields))
+    with pytest.raises(ValueError):
+        caps.validate_manifest({"runtime": caps.YOLO, "review": ok})
+    with pytest.raises(ValueError):
+        caps.bind_review({"runtime": caps.NATIVE}, ok)
+    with pytest.raises(ValueError):
+        caps.bind_review({"runtime": caps.YOLO, "graph": dict(nodes=[], edges=[])}, ok)
+
+
+def test_project_review_contract_lifecycle(tenants, tmp_path):
+    client, a, b, admin = resource_setup(tenants)
+    client.application.config.update(EDGE_P5_PREVIEW=True, EDGE_P4_PREVIEW=True, EDGE_P6_PREVIEW=True)
+    with client.application.app_context():
+        member = Role.query.filter_by(role_key="member").one()
+        member.menus.append(Menu(menu_name="EVA", perms="ai:pipeline:*"))
+        run = BuildRun(org=10, project=10, author=10, state="ready", plan={"data": {"classes": ["人员"]}})
+        db.session.add(run)
+        db.session.flush()
+        root = pub.builds.folder(run.id)
+        root.mkdir(parents=True)
+        chip = root / "det.bmodel"
+        chip.write_bytes(b"test chip")
+        path = tmp_path / "a.onnx"
+        path.write_bytes(b"test")
+        asset = pub.rel.publish_weight(10, 10, path, "人员", None, {"classes": ["人员"], "build": run.id})
+        rid = asset.id
+        run.evidence = dict(release=rid, version=1, onnx=asset.digest, chip="BM1684X", bmodel=pub.rel.sha(chip),
+                            precision="FP16", decoder="yolo11-xywh", input=[1,3,640,640], output=[1,5,8400], compiler="fixture")
+        db.session.commit()
+    url = "/api/ai/projects/10/publications"
+    assert client.get(url + "/available", headers=b).status_code == 403
+    vid = client.post(url + "/indicator", headers=a, json=dict(name="人员复核", model=rid)).json["data"]
+    prefix = url + f"/{vid}"
+    catalog = client.get(url, headers=a).json["data"]
+    row = next(v for v in catalog["versions"] if v["id"] == vid)
+    assert row["mine"]
+    verification = dict(catalog["reviewers"][0], question="画面中是否有人？", editable=False)
+    payload = dict(fields=row["fields"], generation=row["generation"], verification=verification)
+    saved = client.put(prefix + "/draft", headers=a, json=payload)
+    assert saved.status_code == 200, saved.json
+    assert client.put(prefix + "/draft", headers=a, json=payload).status_code == 409
+    check = client.post(prefix + "/check", headers=a, json=payload).json["data"]
+    assert not check["issues"], check
+    assert check["capabilities"]["external"] and check["capabilities"]["models"] == 2
+    assert check["manifest"]["runtime"] == caps.REVIEW and check["manifest"]["review"] == verification
+    assert "native-Qwen3-VL-4B-Instruct" in check["manifest"]["models"]
+    payload.update(digest=check["digest"], generation=saved.json["data"]["generation"])
+    stale = dict(payload, generation=payload["generation"]-1, action="submit")
+    assert client.post(prefix + "/review", headers=a, json=stale).status_code == 409
+    assert client.post(prefix + "/review", headers=a, json=dict(payload, action="submit")).status_code == 200
+    assert client.post(prefix + "/publish", headers=a, json=payload).status_code == 403
+    assert client.post(prefix + "/publish", headers=admin, json=payload).status_code == 200
+    grant = dict(source=f"app:{vid}", customer=20, target=20, rights=["deploy"], days=1)
+    assert client.post("/api/ai/projects/resources/send", headers=admin, json=grant).status_code == 200
+    for project, user in ((10, a), (20, b)):
+        apps = client.get(f"/api/ai/projects/{project}/publications/available", headers=user).json["data"]
+        item, = [r for r in apps if r["Contract"]["Digest"] == check["digest"]]
+        assert item["Capabilities"]["models"] == 2
+        with client.application.app_context():
+            assert fleet.delivery_manifest(item) == check["manifest"]
+            assert fleet.download_size(item) == len(b"test chip")
+    with client.application.app_context():
+        profile = next(m for m in pub.native_catalog() if m["ID"] == "p5-native-vlm")
+        db.session.add(ControlRecord(org=10, project=10, kind=v5_market.OFFER, actor=1,
+                                     subject=v5_market.key_of(profile), data={"state": "removed"}))
+        db.session.commit()
+    access = client.get(url + "/available", headers=a).json["data"]
+    assert all(r["Contract"]["Digest"] != check["digest"] for r in access)

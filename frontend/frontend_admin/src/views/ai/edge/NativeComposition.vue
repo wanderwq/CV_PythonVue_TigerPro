@@ -3,18 +3,19 @@
   <el-dialog v-model="visible" title="组合检测与复核" width="min(590px,95vw)" append-to-body :close-on-click-modal="false">
     <div v-loading="loading" class="composer">
       <p>YOLO 和 SAM3 在盒子上检测。任一模型检测到目标后，可由 VLM 复核。只有现场人员明确同意发图并开启告警后，盒子才会向指定节点发送画面。</p>
+      <p>此组合需要盒端 7.5.2 及以上。若需使用自己构建的检测模型，请从应用中心点「制作应用」，在现场参数中开启 VLM 复核。</p>
       <el-alert type="info" :closable="false" title="每个任务运行此应用占 1 路。下发按指定路数和 3 个依赖模型试算，已授权的模型不重复扣减。"/>
       <el-form v-if="data.edit" label-position="top" @submit.prevent="submit">
         <el-form-item label="应用名称" required><el-input v-model="name" placeholder="例如 仓库人员复核" maxlength="48"/></el-form-item>
         <el-form-item v-for="(slot,i) in slots" :key="slot.name" :label="slot.name" required>
           <el-select v-model="selection[i]" style="width:100%">
-            <el-option v-for="a in slot.apps" :key="key(a)" :value="key(a)" :label="a.Name+' · V'+a.Version+' · '+a.Models[0]"/>
+            <el-option v-for="a in slot.apps" :key="key(a)" :value="key(a)" :label="a.Name+' · V'+a.Version"/>
           </el-select>
         </el-form-item>
         <el-form-item label="希望 VLM 复核什么？" required>
           <el-input v-model="question" maxlength="240" placeholder="例如 有人进入黄色标线内吗？"/>
         </el-form-item>
-        <el-button type="primary" native-type="submit" :loading="loading" :disabled="!complete">提交独立审核</el-button>
+        <el-button type="primary" native-type="submit" :loading="loading" :disabled="!complete">{{data.direct?'发布组合应用':'提交独立审核'}}</el-button>
       </el-form>
       <p v-else-if="!loading">由项目负责人或管理员提交组合方案，另一位负责人或管理员审核通过后即可下发。</p>
       <h3 v-if="data.rows?.length">本项目的组合申请</h3>
@@ -69,7 +70,8 @@ function submit(){
     const components=choices.value.map(a=>({app:a.ID,version:a.Version,digest:a.Contract.Digest}))
     await request.post(path(),{name:name.value,question:question.value,components})
     name.value='';question.value=''
-    ElMessage.success('已提交，请另一位负责人或管理员审核')
+    if(data.value.direct)emit('refresh')
+    ElMessage.success(data.value.direct?'组合应用已发布，可在应用列表中选择':'已提交，请另一位负责人或管理员审核')
   })
 }
 async function review(row,approve){

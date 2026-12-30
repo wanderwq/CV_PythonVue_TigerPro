@@ -49,3 +49,9 @@ test('timings require integer limits including minimum stable interval',()=>{
   for(const changes of [{stableMs:199},{stableMs:undefined},{cycleSeconds:86401},{stepSeconds:1.5}])
     assert.ok(timeIssue({...sop, ...changes}))
 })
+
+test('review settings survive save and can be removed without changing the legacy wire format',()=>{
+  const row={fields:{},verification:{question:'是否有人？',editable:false,version:1,digest:'a'.repeat(64)}}
+  assert.deepEqual(versionDraft(row),row)
+  assert.deepEqual(versionDraft({...row,verification:null}),{fields:{}})
+})

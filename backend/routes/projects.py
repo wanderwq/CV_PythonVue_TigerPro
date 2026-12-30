@@ -73,6 +73,8 @@ attach_resources(project_bp, project_for)
 attach_builds(project_bp, project_for)
 attach_publications(project_bp, project_for)
 attach_fleet(project_bp, project_for)
+from services import hosted_v53
+hosted_v53.attach(project_bp)
 
 
 def audit(pid, action, aid=None, **info):

@@ -170,6 +170,8 @@ export function quoteChanges(old,next){
 }
 export function describeRelease(a){
   const f=a.Contract||{}, native=a.ID.split('p5-native-')[1]
+  if(f.Runtime==='se7-review-v1')return '本地检测命中规则后经 VLM 复核。须在现场授权向指定节点发图。'
+  if(native?.startsWith('mix-'))return 'YOLOv5 或 SAM3 命中后经 VLM 复核。须在现场授权向指定节点发图。'
   if(native==='sam3-seg')return '按目标词分割物体轮廓，适合区分相邻目标。'
   if(native==='sam3')return '按现场输入的目标词查找物体，用检测框标出位置。'
   if(native==='yolov5')return '快速定位常见目标，适合入口人员、车辆等实时检测。'

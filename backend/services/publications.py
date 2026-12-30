@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from extensions import db
 from models.pipeline import AiApplicationInfo, AiPipeline, AiPipelineVersion
 from models.project import Activity, AppPublication, BuildRun, Project, ControlRecord
-from services import customer_policy
+from services import app_capabilities as caps, customer_policy
 from security import current_user, permission_required, has_perm
 from services import builds, packing_sop, releases as rel, resource_hub
 from services.account_preview import model_identity
@@ -17,7 +17,7 @@ from services.pipeline_schema import validate_dag
 SUPPORTED = {"source.rtsp", "detect.yolo", "logic.alert", "logic.classes",
              "sink.db", "sink.overlay"}
 REGIONS = ["full","left","right","top","bottom"]
-RUNTIME = "se7-yolo11-v1"
+RUNTIME = caps.YOLO
 
 
 def defaults(confidence=50):
@@ -79,10 +79,18 @@ def _draft(org, pid, vid):
     return ControlRecord.query.filter_by(org=org, project=pid, kind="app-draft", subject=str(vid)).first()
 
 
-def _new_draft(org, pid, vid, fields, sop=None):
+def _new_draft(org, pid, vid, fields, sop=None, verification=None):
     validate_fields(fields)
     db.session.add(ControlRecord(org=org, project=pid, kind="app-draft", subject=str(vid),
-                                 actor=current_user().id, data=dict(fields=fields, generation=1, sop=sop)))
+                                 actor=current_user().id, data=dict(fields=fields, generation=1, sop=sop, verification=verification)))
+
+
+def _verification(pub, review, draft):
+    if pub:
+        return pub.manifest.get("review")
+    if review and (review.data.get("state") == "pending" or not draft):
+        return review.data.get("verification")
+    return draft.data.get("verification") if draft else None
 
 
 def _sop(pub, review, draft):
@@ -126,7 +134,7 @@ def inherit_fields(source, target, original, source_id):
     pub = AppPublication.query.filter_by(org=org, project=pid, revision=source.id).first()
     review = ControlRecord.query.filter_by(org=org, project=pid, kind="app-review", subject=str(source.id)).first()
     draft = _draft(org, pid, source.id)
-    _new_draft(org, pid, target.id, _fields(source, pub, review, draft), _sop(pub, review, draft))
+    _new_draft(org, pid, target.id, _fields(source, pub, review, draft), _sop(pub, review, draft), _verification(pub, review, draft))
 
 
 def dependency(pid, org, rid):
@@ -168,7 +176,7 @@ def indicator(pid, rid):
                                                 ["event","overlay"],["event","record"]])
 
 
-def inspect_version(p, v, fields, sop=None):
+def inspect_version(p, v, fields, sop=None, verification=None):
     app, graph = v.pipeline, v.dag()
     issues, deps, nodes = [], {}, []
     if app.status != "0" or v.version < 1:
@@ -237,6 +245,13 @@ def inspect_version(p, v, fields, sop=None):
         manifest.update(runtime=packing_sop.CUSTOM if sop["schema"]==2 else packing_sop.RUNTIME, sop=sop)
         manifest["parameters"]["Interval"]["description"] = "工序异常独立提醒"
         manifest["parameters"]["Region"]["description"] = "在盒端按工位标定"
+    if verification is not None:
+        if not current_app.config.get("EDGE_P6_PREVIEW"):
+            return None, ["当前环境未启用盒端复核"]
+        try:
+            caps.bind_review(manifest, verification)
+        except ValueError as exc:
+            return None, [str(exc)]
     return manifest, []
 
 
@@ -244,6 +259,7 @@ def checked(pub):
     if not pub or rel.fingerprint(pub.manifest) != pub.digest:
         raise ValueError("发布清单不可用")
     m = pub.manifest
+    caps.validate_manifest(m)
     for d in m["dependencies"]:
         if dependency(pub.project,pub.org,d["id"]) != d:
             raise ValueError("发布依赖已变化")
@@ -378,11 +394,13 @@ def attach_publications(bp, project_for):
         return resource_hub.ok(data)
 
     def verify_generation(p, v, body):
-        if "generation" not in body and not _packing(v):
-            return  # Legacy clients submit the explicit, preflighted field contract.
         draft = _draft(p.org, p.id, v.id)
-        if (type(body["generation"]) != int or body["generation"] != (draft.data["generation"] if draft else 0)
+        if ("generation" not in body and not _packing(v) and body.get("verification") is None
+                and not (draft and draft.data.get("verification"))):
+            return  # Legacy clients submit the explicit, preflighted field contract.
+        if (type(body.get("generation")) != int or body["generation"] != (draft.data["generation"] if draft else 0)
                 or draft and (body.get("fields") != draft.data["fields"]
+                              or body.get("verification") != draft.data.get("verification")
                               or body.get("sop") != draft.data.get("sop"))):
             raise Conflict("草稿已更改，请刷新后重新预检")
 
@@ -396,6 +414,11 @@ def attach_publications(bp, project_for):
             raise ValueError("请提供草稿版本")
         validate_fields(body.get("fields"))
         sop = body.get("sop")
+        verification = body.get("verification")
+        if verification is not None:
+            if _packing(v) or not current_app.config.get("EDGE_P6_PREVIEW"):
+                raise ValueError("当前应用不支持附加复核")
+            caps.verifier(p.org, p.id, verification)
         if _packing(v):
             packing_sop.validate(sop, body["fields"], draft=True)
         elif sop is not None:
@@ -410,12 +433,12 @@ def attach_publications(bp, project_for):
             raise Conflict(stale)
         try:
             if row:
-                data = dict(fields=body["fields"], generation=generation + 1, sop=sop)
+                data = dict(fields=body["fields"], generation=generation + 1, sop=sop, verification=verification)
                 if ControlRecord.query.filter_by(id=row.id, data=row.data).update(
                         dict(data=data, actor=current_user().id), synchronize_session=False) != 1:
                     raise Conflict(stale)
             else:
-                _new_draft(p.org, pid, vid, body["fields"], sop)
+                _new_draft(p.org, pid, vid, body["fields"], sop, verification)
             db.session.commit()
         except IntegrityError:
             db.session.rollback()
@@ -441,14 +464,14 @@ def attach_publications(bp, project_for):
             if row and row.data["state"]=="pending":
                 raise ValueError("此版本已送审")
             verify_generation(p, v, body)
-            manifest,issues=inspect_version(p,v,body.get("fields"),body.get("sop"))
+            manifest,issues=inspect_version(p,v,body.get("fields"),body.get("sop"),body.get("verification"))
             if issues or rel.fingerprint(manifest)!=body.get("digest"):
                 raise ValueError("请重新预检后送审")
             if not row:
                 row=ControlRecord(org=p.org,project=pid,kind="app-review",subject=str(vid))
                 db.session.add(row)
             row.actor=actor
-            row.data=dict(fields=body["fields"],digest=body["digest"],state="pending",sop=body.get("sop"))
+            row.data=dict(fields=body["fields"],digest=body["digest"],state="pending",sop=body.get("sop"),verification=body.get("verification"))
         elif action in ("withdraw","reject"):
             if not row or row.data["state"]!="pending" or body.get("digest")!=row.data["digest"]:
                 raise ValueError("送审记录已变化")
@@ -492,7 +515,13 @@ def attach_publications(bp, project_for):
                         builds.onnx_source(pid, e["release"])
                 except (Forbidden, ValueError):
                     continue
-                models.append(dict(id=e["release"],build=run.id,version=e["version"],labels=run.plan["data"]["classes"]))
+                try:
+                    asset = rel.require(pid, e["release"], "use", "model")
+                except Forbidden:
+                    continue
+                source = "平台授权" if asset.project == 0 else "项目授权" if asset.project != pid else "本项目"
+                models.append(dict(id=e["release"],build=run.id,version=e["version"],labels=run.plan["data"]["classes"],
+                                   name=asset.info.get("name"),source=source,expires=caps.resource_deadline(pid,e["release"])))
         for v in (AiPipelineVersion.query.join(AiPipeline).filter(AiPipeline.work_org==p.org)
                   .order_by(AiPipelineVersion.id.desc())):
             dag = v.dag()
@@ -504,13 +533,37 @@ def attach_publications(bp, project_for):
             detectors = [n.get("config", {}).get("releaseId") for n in dag.get("nodes", [])
                          if n.get("type") == "detect.yolo"]
             rows.append(dict(review=dict(review.data,actor=review.actor,mine=review.actor==current_user().id) if review else None,id=v.id, app=v.pipeline_id,name=pub.manifest["name"] if pub else v.pipeline.name,
-                             version=v.version, active=v.pipeline.status=="0",
+                             version=v.version, active=v.pipeline.status=="0", mine=v.pipeline.create_by==current_user().id,
+                             chip=pub.manifest["chip"] if pub else None,
                              digest=pub.digest if pub else None,
-                             sop=_sop(pub,review,draft), detectors=detectors, model=detectors[0] if len(detectors)==1 else None,
+                             verification=_verification(pub,review,draft), sop=_sop(pub,review,draft), detectors=detectors, model=detectors[0] if len(detectors)==1 else None,
                              generation=draft.data["generation"] if draft else 0, fields=_fields(v,pub,review,draft)))
         own = wizard_for(p) if has_perm(current_user(), "ai:pipeline:edit") else None
-        return resource_hub.ok(dict(versions=rows, models=models, direct=resource_hub.platform() or customer_policy.manager(),
+        return resource_hub.ok(dict(versions=rows, models=models,
+                                    reviewers=caps.choices(p.org, pid) if current_app.config.get("EDGE_P6_PREVIEW") else [],
+                                    direct=resource_hub.platform() or customer_policy.manager(),
                                     wizard=own.data if own else dict(generation=0, value=None)))
+
+    @bp.get("/<int:pid>/publications/available")
+    @permission_required("ai:pipeline:query")
+    def available_apps(pid):
+        from services.account_preview import account_info, catalog
+        p = scope(pid)
+        account_info(p.org, pid, project_for)
+        if not has_perm(current_user(), "ai:edge:list") or not has_perm(current_user(), "ai:edge:deliver"):
+            raise Forbidden("当前账号没有下发权限")
+        items = []
+        for a in catalog(p.org, pid):
+            if not a.get("Contract"):
+                continue
+            try:
+                cap = caps.describe(a)
+            except ValueError:
+                continue
+            mine = bool(a.get("Mix") and ControlRecord.query.filter_by(
+                org=p.org, project=pid, kind="mixed-release", subject=a["ID"], actor=current_user().id).first())
+            items.append(dict(a, Capabilities=cap, Mine=mine))
+        return resource_hub.ok(items)
 
     @bp.post("/<int:pid>/publications/indicator")
     @permission_required("ai:pipeline:edit")
@@ -573,8 +626,11 @@ def attach_publications(bp, project_for):
         else:
             if not isinstance(body, dict):
                 raise ValueError("请提供应用参数")
-            m, issues = inspect_version(p,v,body.get("fields"),body.get("sop"))
-        return resource_hub.ok(dict(issues=issues,manifest=m,digest=rel.fingerprint(m) if m else None,
+            m, issues = inspect_version(p,v,body.get("fields"),body.get("sop"),body.get("verification"))
+        return resource_hub.ok(dict(issues=issues,manifest=m,
+                                    capabilities=caps.describe(dict(ID=m["app"], Chip=m["chip"], Models=m["models"],
+                                                                    Contract=dict(Runtime=m["runtime"]))) if m and not issues else None,
+                                    digest=rel.fingerprint(m) if m else None,
                                     actions=preflight_actions(p,v,issues)))
 
     @bp.post("/<int:pid>/publications/<int:vid>/publish")
@@ -583,10 +639,10 @@ def attach_publications(bp, project_for):
         p = scope(pid,True)
         v = revision(p,vid)
         body = request.get_json(silent=True)
-        if not isinstance(body,dict) or body.keys()-{"generation", "sop"}!={"fields","digest"}:
+        if not isinstance(body,dict) or body.keys()-{"generation", "sop", "verification"}!={"fields","digest"}:
             raise ValueError("请先预检应用")
         verify_generation(p, v, body)
-        m, issues = inspect_version(p,v,body["fields"],body.get("sop"))
+        m, issues = inspect_version(p,v,body["fields"],body.get("sop"),body.get("verification"))
         if issues or rel.fingerprint(m)!=body["digest"]:
             raise ValueError("预检未通过或清单已变化，请重新预检")
         if AppPublication.query.filter_by(revision=vid).first():

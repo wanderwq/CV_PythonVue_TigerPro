@@ -16,7 +16,7 @@ from werkzeug.exceptions import Forbidden
 from extensions import db
 from models.project import AppPublication, FleetJob, FleetNode, DeviceClaim, ControlRecord, Activity
 from services import billing, enrollment, packing_sop
-from services import customer_policy
+from services import app_capabilities as caps, customer_policy
 from security import current_user, has_perm, permission_required
 from services import account_preview as account, builds, publications, resource_hub
 from services.hardware_envelope import identity, pack, unpack
@@ -175,6 +175,12 @@ def native_incompatibility(app_id, node, registration):
 
 def runtime_issue(app, node, registration):
     runtime = (app.get("Contract") or {}).get("Runtime")
+    if not app:
+        return ""
+    if runtime not in caps.RUNTIMES:
+        return "未知运行类型，请重新发布兼容版本"
+    if runtime == caps.REVIEW and native_version(node, registration) < (7, 10, 0):
+        return "专用检测与视觉复核需要边缘平台 7.10.0 或更高版本"
     if runtime == "se7-native-v1":
         return native_incompatibility(app["ID"], node, registration)
     if runtime == packing_sop.CUSTOM and native_version(node,registration)<(7,8,0):
@@ -186,11 +192,11 @@ def runtime_issue(app, node, registration):
 
 def check_installed_apps(state, device, version):
     target = tuple(map(int, version.split(".")))
-    if target >= (7, 8, 0):
-        return
     box = next((b for b in state.get("Boxes", []) if b["ID"] == device), None)
     contracts = [(a.get("Contract") or {}) for a in (box.get("Apps") or {}).values()] if box else []
-    if any(c.get("Runtime")==packing_sop.CUSTOM for c in contracts):
+    if target < (7, 10, 0) and any(c.get("Runtime") == caps.REVIEW for c in contracts):
+        raise ValueError("请先卸载此设备上的专用检测复核应用并确认回执后再回退")
+    if target < (7, 8, 0) and any(c.get("Runtime")==packing_sop.CUSTOM for c in contracts):
         raise ValueError("请先卸载此设备上的自定义包装应用并确认回执后再回退")
     if target < (7,7,0) and any(c.get("Runtime") == packing_sop.RUNTIME for c in contracts):
         raise ValueError("目标版本不支持包装齐套 SOP，请先卸载此设备上的 SOP 应用并确认回执后再回退")
@@ -203,7 +209,11 @@ def delivery_manifest(app):
     if app["Contract"]["Runtime"] == "se7-native-v1":
         return publications.native_checked(app)
     pub = AppPublication.query.filter_by(digest=app["Contract"]["Digest"]).first()
-    return publications.checked(pub)
+    manifest = publications.checked(pub)
+    if (manifest["runtime"] != app["Contract"]["Runtime"] or manifest["models"] != app["Models"]
+            or manifest["version"] != app["Version"]):
+        raise ValueError("已发布版本与应用清单不一致")
+    return manifest
 
 
 def download_size(app):
@@ -212,6 +222,8 @@ def download_size(app):
     files = {row["sha256"]: row["size"] for row in manifest.get("components", [])}
     for dep in manifest["dependencies"]:
         files[dep["bmodel"]] = (builds.folder(dep["build"]) / "det.bmodel").stat().st_size
+    if sum(files[d] for d in {dep["bmodel"] for dep in manifest["dependencies"]}) > 32 * 1024**2:
+        raise ValueError("单次设备交付最多支持 32 MB 专用模型，请拆分应用")
     return sum(files.values())
 
 
@@ -492,6 +504,10 @@ def submit(scope, body, *, rollout=None, link_order=None):
     if body["op"] in MAINTENANCE and requires_site_window(node,registration) and not supports_native(node,registration):
         raise ValueError("设备维护版本未知，请先恢复完整心跳")
     data, extra = prepare(body, scope, state, device, rid, supports_native(node,registration))
+    if (body["op"] == "deploy" and data["App"].get("Contract", {}).get("Runtime") == caps.REVIEW
+            and (not body.get("reviewedDigest") or
+                 any(type(body.get(k)) != int for k in ("quoteRevision", "seq", "localRevision")))):
+        raise ValueError("请先核对复核模型、发图条件和目标设备后再下发")
     if body.get("reviewedDigest") and body["reviewedDigest"] != data.get("App",{}).get("Contract",{}).get("Digest"):
         raise ValueError("应用依赖已变化，请重新选择版本并核对")
     work = running_breakdown(node.status)
@@ -859,6 +875,7 @@ def attach_fleet(bp, project_for):
             data.update(Action="hardwareQuote",Targets=rows)
             quote=account.call(data)
             quote["Digest"] = data["App"]["Contract"]["Digest"]
+            quote["Capabilities"] = caps.describe(data["App"])
             quote["Rows"].extend(dict(Device=k,Accepted=False,Reason=v) for k,v in notes.items())
             for r in quote["Rows"]:
                 node=db.session.get(FleetNode,r["Device"])

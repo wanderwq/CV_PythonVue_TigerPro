@@ -7,8 +7,7 @@ export function customerLinks(p) {
   if(has('events')) add('events','安防告警','Bell')
   if(has('sop')) add('sop','工位 SOP','List')
   if(has('apps')) {
-    add('publications','应用编排与发布','Promotion')
-    add('applications','应用管理','Grid')
+    add('applications','应用中心','Grid')
   }
   if(['data','annotate','train'].some(has))add('training','训练与数据','FolderOpened',{tab:has('data')?'dataset':has('annotate')?'annotate':'job'})
   if(has('data')||has('train'))add('projects','项目与数据版本','FolderOpened')

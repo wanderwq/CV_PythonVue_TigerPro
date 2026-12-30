@@ -8,7 +8,7 @@ from werkzeug.exceptions import Forbidden, Conflict
 
 from extensions import db
 from models.project import Activity, ControlRecord
-from services import customer_policy
+from services import app_capabilities, customer_policy
 from security import current_user, has_perm, permission_required
 from services import publications, resource_hub as hub, releases as rel
 
@@ -49,9 +49,15 @@ def item(m):
                                                           Runtime=m["runtime"], **m["fields"]))
 
 
+def granted(manifest, allowed):
+    return all((pin["app"], pin["version"], pin["digest"]) in allowed
+               for pin in manifest["mix"]["components"])
+
+
 def catalog(org, pid):
+    allowed = app_capabilities.authorized_versions(org, pid)
     for row in ControlRecord.query.filter_by(org=org, project=pid, kind=KIND).order_by(ControlRecord.id.desc()):
-        if row.data["state"] == "approved":
+        if row.data["state"] == "approved" and granted(row.data["manifest"], allowed):
             yield dict(item(row.data["manifest"]), Mix=row.data["manifest"]["mix"])
 
 
@@ -59,7 +65,8 @@ def checked(app):
     row = ControlRecord.query.filter_by(kind=KIND, subject=app["ID"]).one_or_none()
     if row and row.data["state"] == "approved":
         m = row.data["manifest"]
-        if all(app.get(k) == v for k, v in item(m).items() if k != "Sample"):
+        if (granted(m, app_capabilities.authorized_versions(row.org, row.project))
+                and all(app.get(k) == v for k, v in item(m).items() if k != "Sample")):
             return m
     raise ValueError("混合应用未审核或版本已变更，请重新选择")
 
@@ -100,7 +107,7 @@ def attach(bp, project_for):
         user = current_user()
         can_edit = has_perm(user, "ai:pipeline:edit") and (user.is_admin or user.id == p.owner or bool(customer_policy.profile(user)))
         rows = ControlRecord.query.filter_by(org=p.org, project=p.id, kind=KIND).order_by(ControlRecord.id.desc())
-        return hub.ok(dict(edit=can_edit, rows=[
+        return hub.ok(dict(edit=can_edit, direct=customer_policy.manager(), rows=[
             dict(id=r.subject, state=r.data["state"], name=r.data["manifest"]["name"],
                  review=can_edit and (not customer_policy.profile() or customer_policy.manager()) and r.actor != user.id and r.data["state"] == "pending",
                  digest=rel.fingerprint(r.data["manifest"]), **r.data["manifest"]["mix"]) for r in rows]))
@@ -113,6 +120,8 @@ def attach(bp, project_for):
             raise Forbidden("缺少查看应用权限")
         app = "p5-native-mix-" + secrets.token_hex(8)
         m = compose(request.get_json(silent=True), app)
+        if not granted(m, app_capabilities.authorized_versions(p.org, p.id)):
+            raise Forbidden("组成应用未授权，请重新选择可用版本")
         db.session.add(ControlRecord(org=p.org, project=p.id, actor=current_user().id, kind=KIND,
                                      subject=app, data=dict(manifest=m, state="approved" if customer_policy.manager() else "pending")))
         db.session.add(Activity(project=p.id,author=current_user().id,action="直接发布混合应用" if customer_policy.manager() else "提交混合应用",
@@ -124,6 +133,8 @@ def attach(bp, project_for):
     @permission_required("ai:pipeline:edit")
     def review_composition(pid, app):
         p = scope(pid, True, True)
+        if customer_policy.profile() and not customer_policy.manager():
+            raise Forbidden("请由企业管理员确认或退回")
         r = ControlRecord.query.filter_by(org=p.org, project=p.id, kind=KIND, subject=app).first()
         if not r or r.actor == current_user().id or not has_perm(current_user(), "ai:pipeline:query"):
             raise Forbidden("须由另一位项目负责人或管理员审核")
@@ -135,7 +146,7 @@ def attach(bp, project_for):
         if body["approve"]:
             rebuilt = compose(dict(name=m["name"], question=m["mix"]["question"],
                                    components=m["mix"]["components"]), app)
-            if rebuilt != m:
+            if rebuilt != m or not granted(m, app_capabilities.authorized_versions(p.org, p.id)):
                 raise Conflict("组成应用有变动，请重新提交")
         state = "approved" if body["approve"] else "rejected"
         data = dict(r.data, state=state, reviewer=current_user().id)

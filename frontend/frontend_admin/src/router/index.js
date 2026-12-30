@@ -47,7 +47,7 @@ const routes = [
         })),
       { path: 'ai/defect', name: 'aiDefect', component: () => import('../views/ai/defect/index.vue'), meta: { title: '缺陷诊断' } },
       { path: 'ai/publications', name: 'publications', component: () => import('../views/ai/pipeline/Publications.vue'), meta: { title: '应用发布' } },
-      { path: 'ai/applications', name: 'aiApplications', component: () => import('../views/ai/pipeline/Applications.vue'), meta: { title: '应用管理' } },
+      { path: 'ai/applications', name: 'aiApplications', component: () => import('../views/ai/pipeline/ApplicationCenter.vue'), meta: { title: '应用中心' } },
       { path: 'ai/pipeline', name: 'aiPipeline', component: () => import('../views/ai/pipeline/index.vue'), meta: { title: '应用编排' } },
       { path: 'ai/pipeline/metrics', name: 'aiPipelineMetrics', component: () => import('../views/ai/pipeline/metrics.vue'), meta: { title: '流水线指标' } },
       { path: 'ai/alert', name: 'aiAlert', component: () => import('../views/ai/alert/index.vue'), meta: { title: '告警中心' } },
@@ -160,7 +160,7 @@ router.beforeEach(async (to, from) => {
     const links=customerLinks(store.customer)
     if(to.name==='home')return '/enterprise'
     if(!links.some(link=>link.path===to.path) && !(store.customer.manager && to.name==='v5Contracts')
-       && !(store.customer.features.includes('apps') && ['aiPipeline','aiApplications'].includes(to.name)))return '/enterprise'
+       && !(store.customer.features.includes('apps') && ['aiPipeline','aiApplications','publications'].includes(to.name)))return '/enterprise'
   } else if(to.name==='enterprise' && !(store.isAdmin && store.contextOrgId)) return '/index'
   if(to.name==='customers' && (!store.isAdmin || store.contextOrgId)) return '/index'
   if(to.name==='enterpriseSop' && !(store.customer?.features.includes('sop')||store.isAdmin))return '/index'
