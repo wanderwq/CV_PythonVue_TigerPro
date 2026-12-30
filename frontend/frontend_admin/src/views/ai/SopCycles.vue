@@ -10,10 +10,12 @@
       </el-select>
       <el-date-picker v-model="day" type="date" value-format="YYYY-MM-DD" placeholder="作业日期（北京时间）" aria-label="作业日期"/>
       <template v-if="day">
-        <label>起班 <el-input-number v-model="hour" :min="0" :max="23" :precision="0" size="small"/> 时</label>
+        <label>起班 <el-input-number v-model="hour" :min="0" :max="23" :precision="0" size="small"/> 时 <el-input-number v-model="minute" :min="0" :max="59" :precision="0" size="small"/> 分</label>
         <label>持续 <el-input-number v-model="hours" :min="1" :max="24" :precision="0" size="small"/> 小时</label>
-        <el-button link type="primary" @click="saveShift">保存常用班次</el-button>
-        <el-button v-for="s in shifts" :key="s.name" text @click="hour=s.hour;hours=s.hours">{{s.name}} · {{s.hour}} 时起 {{s.hours}}h</el-button>
+        <el-button v-if="report?.arbitrate" link type="primary" @click="saveShift">保存项目班次</el-button>
+        <el-tag v-for="s in shifts" :key="s.name" :closable="report?.arbitrate" @close="removeShift(s)">
+          <el-button link @click="hour=s.hour;minute=s.minute;hours=s.hours">{{s.name}} · {{s.hour}}:{{String(s.minute).padStart(2,'0')}} 起 {{s.hours}}h</el-button>
+        </el-tag>
       </template>
       <el-button v-if="day||station" link type="primary" @click="clear">清除筛选</el-button>
     </div>
@@ -68,7 +70,7 @@
             <div role="cell">{{duration(r.elapsedMs)}}<small>返工 {{r.reworks}} 次</small></div>
             <div role="cell"><span class="compact">机器判断</span><el-tag :type="tone(r)">{{statuses[r.status]}}</el-tag>
               <small>{{types(r)}}</small></div>
-            <div role="cell"><span class="compact">现场复核</span>{{verdict(r)}}</div>
+            <div role="cell"><span class="compact">现场复核</span>{{verdict(r)}}<span class="attention" v-if="r.conflict"> · 待裁定</span><span v-else-if="r.resolution"> · 已裁定</span></div>
             <div role="cell">
               <el-button link type="primary" @click="show(r)">时间线</el-button>
               <el-button v-if="r.caseId" link type="primary" @click="openEvent(r)">关联告警</el-button>
@@ -100,7 +102,8 @@
         <div v-if="selected.cases?.length" class="filters">
           <el-button v-for="(c,i) in selected.cases" :key="c.id" @click="openEvent({caseId:c.id})">查看关联告警 {{i+1}} · {{cloudVerdicts[c.verdict]||'待判定'}}</el-button>
         </div>
-        <p v-else-if="selected.eventId">尚未收到关联告警，请稍后刷新。</p>
+        <el-button v-else-if="selected.caseId" type="primary" @click="openEvent(selected)">查看关联告警</el-button>
+        <p v-else-if="selected.eventId&&report?.operate">尚未收到关联告警，请稍后刷新。</p>
         <el-alert v-if="selected.conflict" type="warning" :closable="false" title="复核有分歧，请项目负责人或管理员核对后裁定"/>
         <p v-if="selected.resolution">裁定 · {{verdicts[selected.resolution.verdict]}} · {{selected.resolution.note}}（#{{selected.resolution.actor}}，{{date(selected.resolution.at)}}）</p>
         <div class="filters" v-if="report?.arbitrate&&selected.conflict&&selected.status!=='running'">
@@ -160,13 +163,20 @@ const filtered=computed(()=>report.value?.rows||[])
 const visible=filtered
 const hour=ref(0),hours=ref(24),reason=ref(''),finalVerdict=ref(''),shifts=ref([])
 const cloudVerdicts={valid:'有效',false_positive:'误报',unknown:'未知',uncertain:'不确定'}
-const shiftKey='packing-shifts:'+props.base
-try{const v=JSON.parse(localStorage.getItem(shiftKey));if(Array.isArray(v))shifts.value=v.filter(s=>s?.name).slice(0,8)}catch{}
+const minute=ref(0)
+async function schedule(items){
+  const {data}=await request.put(props.base+'/sop/shifts',{items,revision:report.value.schedule.revision})
+  report.value.schedule=data
+  shifts.value=data.items
+}
+function removeShift(s){
+  if(confirm('从本项目删除班次“'+s.name+'”？已记录轮次不受影响。'))return schedule(shifts.value.filter(x=>x.name!==s.name))
+}
 function saveShift(){
-  const name=prompt('常用班次名称（保存在本机浏览器，同名覆盖，最多 8 个）')?.trim().slice(0,16)
-  if(!name||hours.value==null||hour.value==null)return
-  shifts.value=[{name,hour:hour.value,hours:hours.value},...shifts.value.filter(x=>x.name!==name)].slice(0,8)
-  localStorage.setItem(shiftKey,JSON.stringify(shifts.value))
+  const name=prompt('项目班次名称（同名更新，最多 12 个）')?.trim().slice(0,16)
+  if(!name||hours.value==null||minute.value==null||hour.value==null)return
+  if(shifts.value.some(s=>s.name===name)&&!confirm('更新本项目的同名班次？'))return
+  return schedule([{name,hour:hour.value,minute:minute.value,hours:hours.value},...shifts.value.filter(x=>x.name!==name)])
 }
 async function resolve(){
   const {record,signature}=selected.value
@@ -183,10 +193,11 @@ async function reload(){
   loading.value=true
   shown.value=false
   try{
-    const params={hour:hour.value??0,hours:hours.value??24,status:status.value,issue:issue.value,page:page.value,mode:mode.value,station:station.value||undefined,day:day.value||undefined}
+    const params={hour:hour.value??0,minute:minute.value??0,hours:hours.value??24,status:status.value,issue:issue.value,page:page.value,mode:mode.value,station:station.value||undefined,day:day.value||undefined}
     const {data}=await request.get(props.base+'/sop',{params})
     if(id!==serial)return
-    report.value=data
+    report.value={matches:data.rows.length,...data}
+    shifts.value=data.schedule?.items||[]
     const list=data.stations||data.rows
     const choices=new Map((station.value||day.value?stations.value:[]).map(r=>[r.task,r]))
     for(const row of list)choices.set(row.task,row)
@@ -197,7 +208,7 @@ async function reload(){
     error.value=true
   }finally{if(id===serial)loading.value=false}
 }
-watch([status,issue,hour,hours],()=>{if(page.value===1)reload();else page.value=1})
+watch([status,issue,hour,minute,hours],()=>{if(page.value===1)reload();else page.value=1})
 watch(page,()=>reload())
 watch(mode,()=>{station.value='';stations.value=[]})
 watch([mode,day,station],()=>{

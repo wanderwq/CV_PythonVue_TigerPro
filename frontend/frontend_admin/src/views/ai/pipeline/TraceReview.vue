@@ -9,7 +9,7 @@
     <video v-if="url" ref="player" :src="url" controls muted playsinline/>
     <label>导入标注和人工结论（JSON）<input type="file" accept=".json" @change="upload"></label>
     <p>每次一轮。点击样例获取格式。ms 为持续毫秒，counts 为可见件数，未填写表示明确为空，null 表示遮挡。lost 表示断流，overlap 表示两件交叠。</p>
-    <el-input type="textarea" v-model="raw" :rows="5" aria-label="回放真值" @input="result=null"/>
+    <el-input :disabled="busy" type="textarea" v-model="raw" :rows="5" aria-label="回放真值" @input="result=null"/>
     <div class="row">
       <el-button type="primary" :disabled="!raw||busy" @click="compare">按当前规则回放</el-button>
       <el-button v-if="raw" @click="download">导出标注</el-button>
@@ -79,5 +79,5 @@ summary{cursor:pointer;color:var(--el-color-primary)}
 label{display:flex;gap:10px;margin:10px 0;flex-wrap:wrap}
 video{width:100%;max-height:320px;background:#111}
 button:not(.el-button){padding:6px;background:var(--el-fill-color-light);color:inherit;border:none}
-[role=alert]{color:var(--el-color-danger)}
+p[role=alert]{color:var(--el-color-danger)}
 </style>

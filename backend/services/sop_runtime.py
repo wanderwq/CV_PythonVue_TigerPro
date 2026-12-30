@@ -222,6 +222,7 @@ class Packing:
 
     def _scene(self, detections):
         cartons, hits = [], {k: [] for k in self.names}
+        positions={k:set() for k in self.keys}
         for obj in detections:
             name = self.classes.get(obj.get("label"))
             if not name:
@@ -243,6 +244,10 @@ class Packing:
                         if name == "empty":
                             hits[key].append("empty")
                         elif name == key:
+                            if key in positions:
+                                if (x,y) in positions[key]:
+                                    hits[key].append("conflict")
+                                positions[key].add((x,y))
                             hits[key].append("full")
                         elif key != "label" and name in self.keys:
                             hits[key].append("conflict")

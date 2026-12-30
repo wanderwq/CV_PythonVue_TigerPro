@@ -412,5 +412,5 @@ def purge(at):
     Entry.query.filter(Entry.kind=='sample',Entry.state=='waiting',Entry.stamp<=at-SAMPLE_TTL).update(
         {Entry.content:None,Entry.size:0,Entry.state:'expired'},synchronize_session=False)
     # Bound changes to the same retention interval as events.
-    Entry.query.filter(Entry.kind.in_(('event','action','notice','change','read','sop')),
+    Entry.query.filter(Entry.kind.in_(('event','action','notice','change','read','sop','sop-resolution')),
                        Entry.stamp<at-90*DAY).delete(synchronize_session=False)

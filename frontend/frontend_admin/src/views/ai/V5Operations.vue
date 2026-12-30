@@ -8,6 +8,10 @@
   </header>
   <el-empty v-if="!pid" description="暂无可访问的项目，请先在首页激活套餐并选择项目"/>
   <template v-else-if="health">
+    <section v-if="!user.hasPerm('ai:edge:operate')">
+      <h2>包装 SOP · 生产统计</h2>
+      <SopCycles :key="pid" ref="sop" :base="base" :test="route.query.mode==='test'" @deploy="go('edgeDeploy')"/>
+    </section>
     <section class="steps"><div><strong>首次安装 · BM1684X</strong><p>客户先安装系统与驱动，下载后解压并运行自检。保留报告，环境通过再安装。</p>
       <p>① 环境自检　 ② 安装并设置管理员　 ③ 复制注册码　 ④ 云端激活并下发应用</p>
       <details><summary>安装前需要准备什么？</summary>
@@ -196,7 +200,7 @@ const go=name=>router.push({name,query:{project:pid.value,customer:currentProjec
 let revision=0
 async function refresh(){
  if(!pid.value)return
- if(tab.value==='sop')sop.value?.reload()
+ if(tab.value==='sop'||health.value)sop.value?.reload()
  const serial=++revision
  busy.value=true
  try{

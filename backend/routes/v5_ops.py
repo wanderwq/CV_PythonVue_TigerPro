@@ -581,15 +581,18 @@ def sop_report(pid):
         except (ValueError,OverflowError):
             raise ValueError('请选择正确的作业日期')
     hour=request.args.get('hour',0,type=int)
+    minute=request.args.get('minute',0,type=int)
     hours=request.args.get('hours',24,type=int)
     page=request.args.get('page',1,type=int)
-    if not (0<=hour<=23 and 1<=hours<=24 and page>=1):
-        raise ValueError('请核对班次日期、开始时间和班长')
+    if not (0<=hour<=23 and 0<=minute<60 and 1<=hours<=24 and page>=1):
+        raise ValueError('请核对班次日期、开始时间和时长')
     if start is not None:
-        start+=hour*3600
+        start+=hour*3600+minute*60
     result=overview(sc,request.args.get('mode')=='test',request.args.get('station',''),start,
                     hours*3600,page,request.args.get('status'),request.args.get('issue'),10 if 'page' in request.args else 100)
     result['operate']=has_perm(current_user(),'ai:edge:operate')
+    shifts=ControlRecord.query.filter_by(**sc,kind='sop-shifts',subject='project').first()
+    result['schedule']=shifts.data if shifts else dict(revision=0,items=[])
     result['arbitrate']=result['operate'] and supervisor(pid)
     if result['operate']:
         for row in result['rows']:
@@ -627,3 +630,36 @@ def sop_replay(pid):
     if not request.content_length or request.content_length>131072:
         raise ValueError('请导入 128 KB 内的结构化标注')
     return ok(replay(body()))
+
+@bp.put('/sop/shifts')
+@permission_required('ai:edge:operate')
+def schedule_sop(pid):
+    sc=scope(pid)
+    if not supervisor(pid):
+        raise Forbidden('仅项目负责人或管理员可维护班次')
+    d=body()
+    items=d.get('items')
+    if not isinstance(items,list) or len(items)>12:
+        raise ValueError('每个项目最多保存 12 个班次')
+    names=set()
+    for shift in items:
+        if (not isinstance(shift,dict) or set(shift)!={'name','hour','minute','hours'}
+                or not isinstance(shift['name'],str)
+                or not re.fullmatch(r'[\w \-（）()·]{1,16}',shift['name']) or not shift['name'].strip()
+                or shift['name'].strip() in names
+                or any(type(shift[k])!=int for k in ('hour','minute','hours'))
+                or not 0<=shift['hour']<=23 or not 0<=shift['minute']<60 or not 1<=shift['hours']<=24):
+            raise ValueError('请检查班次名称、起班时间及时长，名称须唯一')
+        names.add(shift['name'].strip())
+    with fleet.serial():
+        row=ControlRecord.query.filter_by(**sc,kind='sop-shifts',subject='project').with_for_update().first()
+        revision=row.data['revision'] if row else 0
+        if type(d.get('revision'))!=int or d['revision']!=revision:
+            raise ValueError('班次已更新，请刷新后重试')
+        if not row:
+            row=ControlRecord(**sc,kind='sop-shifts',subject='project')
+            db.session.add(row)
+        row.actor=current_user().id
+        row.data=dict(revision=revision+1,items=items)
+        db.session.commit()
+        return ok(row.data)
