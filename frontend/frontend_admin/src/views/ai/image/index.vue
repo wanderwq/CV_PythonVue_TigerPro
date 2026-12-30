@@ -258,7 +258,7 @@
             <div class="sheet-watermark">智能检测报告</div>
 
             <header class="doc-head">
-              <div class="doc-org">TIGERPRO · 计算机视觉智能检测平台</div>
+              <div class="doc-org">{{ platformName }}</div>
               <h1 class="doc-title">
                 {{ reportDocTitle }}
               </h1>
@@ -364,7 +364,7 @@
             </section>
 
             <footer class="doc-foot">
-              <span>本报告由 TigerPro 智能检测平台自动生成{{ report.meta.aiAvailable ? '，AI 分析由 DeepSeek 提供' : '（AI 不可用，已采用案例库兜底）' }}。</span>
+              <span>本报告由 {{ platformName }} 自动生成{{ report.meta.aiAvailable ? '，AI 分析由 DeepSeek 提供' : '（AI 不可用，已采用案例库兜底）' }}。</span>
               <span class="mono">{{ reportNo }}</span>
             </footer>
           </article>
@@ -381,6 +381,7 @@ import { ElMessage, ElNotification } from 'element-plus'
 import { UploadFilled, VideoPlay, Refresh, Download, ZoomIn, Picture } from '@element-plus/icons-vue'
 
 import { modelApi, alertApi } from '../../../api/ai'
+import { platformName } from '../../../../../shared/platformBrand'
 import {
   filterWorkbenchModels,
   ensureModelInList,

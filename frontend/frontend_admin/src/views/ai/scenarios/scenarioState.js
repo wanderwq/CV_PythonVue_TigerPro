@@ -514,7 +514,7 @@ function curlFields(scenario) {
   }
   if (scenario.workbenchType === 'speech_tts') {
     return [
-      '-F "text=Hello TigerPro"',
+      '-F "text=Hello, world!"',
       `-F "speaker=${scenario.defaults?.speaker ?? 'en-Carter_man'}"`,
     ]
   }
