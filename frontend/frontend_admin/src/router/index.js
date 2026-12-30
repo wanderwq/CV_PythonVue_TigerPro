@@ -89,6 +89,9 @@ const routes = [
       { path: 'camera/wall', name: 'cameraWall', component: () => import('../views/camera/wall/index.vue'), meta: { title: '实时监控大屏' } },
       { path: 'ai/water', name: 'aiWater', component: () => import('../views/ai/water/index.vue'), meta: { title: '水位检测' } },
       { path: 'ai/badminton', name: 'aiBadminton', component: () => import('../views/ai/badminton/index.vue'), meta: { title: '羽毛球分析' } },
+      { path:'customers',name:'customers',component:()=>import('../views/Customers.vue'),meta:{title:'客户管理'} },
+      { path:'enterprise',name:'enterprise',component:()=>import('../views/Customers.vue'),meta:{title:'企业管理'} },
+      { path:'ai/sop',name:'enterpriseSop',component:()=>import('../views/ai/V5Operations.vue'),meta:{title:'工位 SOP'} },
       { path:'ai/events',name:'v5Events',component:()=>import('../views/ai/V5Operations.vue'),meta:{title:'事件中心'} },
       { path:'ai/fleet-health',name:'v5Health',component:()=>import('../views/ai/V5Operations.vue'),meta:{title:'设备健康与安装'} },
       { path:'ai/market',name:'v5Quality',component:()=>import('../views/ai/V5Quality.vue'),meta:{title:'应用商城与质量'} },
@@ -151,6 +154,16 @@ router.beforeEach(async (to, from) => {
       return { path: '/login', query: { redirect: to.fullPath } }
     }
   }
+  if (store.customer) {
+    const {customerLinks}=await import('../layout/customerLinks')
+    if (store.customer.reset) return to.path==='/enterprise' || '/enterprise'
+    const links=customerLinks(store.customer)
+    if(to.name==='home')return '/enterprise'
+    if(!links.some(link=>link.path===to.path) && !(store.customer.manager && to.name==='v5Contracts')
+       && !(store.customer.features.includes('apps') && ['aiPipeline','aiApplications'].includes(to.name)))return '/enterprise'
+  } else if(to.name==='enterprise' && !(store.isAdmin && store.contextOrgId)) return '/index'
+  if(to.name==='customers' && (!store.isAdmin || store.contextOrgId)) return '/index'
+  if(to.name==='enterpriseSop' && !(store.customer?.features.includes('sop')||store.isAdmin))return '/index'
   if(to.name==='v5Quality' && !['ai:edge:list','ai:edge:deliver','ai:training:query','ai:pipeline:query'].some(p=>store.hasPerm(p))) return '/index'
   const permission = {
     v5Events:'ai:edge:operate',v5Health:'ai:edge:list',v5Contracts:'ai:contracts:read',

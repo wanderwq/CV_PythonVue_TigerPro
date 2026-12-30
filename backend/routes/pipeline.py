@@ -12,6 +12,7 @@ from extensions import db
 from services.eva_catalog import MODELS
 from services import application_templates as presets
 from models.pipeline import AiApplicationInfo, AiPipeline, AiPipelineRun, AiPipelineVersion
+from services import customer_policy
 from security import permission_required
 from services import pipeline_preview, pipeline_runtime
 from services.pipeline_schema import (
@@ -392,7 +393,7 @@ def application_catalog():
         except Forbidden:
             continue
         projects[project.id] = dict(
-            id=project.id, name=project.name, manage=user.is_admin or user.id == project.owner
+            id=project.id, name=project.name, manage=user.is_admin or user.id == project.owner or bool(customer_policy.profile(user))
         )
     version = AiPipelineVersion
     current = (

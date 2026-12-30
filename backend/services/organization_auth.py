@@ -198,6 +198,10 @@ def effective_menus(user):
 
 def effective_permissions(user):
     current_context(user)
+    from services.customer_policy import profile, permissions
+    p = profile(user)
+    if p:
+        return permissions(p)
     return {"*:*:*"} if user.is_admin else {m.perms for m in effective_menus(user) if m.perms}
 
 
@@ -205,6 +209,10 @@ def operation_org_ids(user, perm):
     if user.is_admin:
         current_context(user)
         return None
+    from services.customer_policy import profile, permissions
+    p = profile(user)
+    if p:
+        return {p['org']} if perm in permissions(p) else set()
     ids = set()
     for grant in action_grants(user, perm):
         if grant.scope_type != "SELF":

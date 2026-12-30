@@ -11,6 +11,7 @@ from werkzeug.utils import secure_filename
 from extensions import db
 from models.training import TrainingDataset, TrainingJob
 from services import image_detection, asset_access as access
+from services import customer_policy
 from security import permission_required, login_required
 from services.releases import job_inputs
 from services.kyeeai_profiles import FRAMEWORK as HEAD_TRAINING
@@ -53,6 +54,7 @@ from services.annotation_reviews import ReviewConflict, attach_reviews, save_bel
 from services.dataset_convert import get_convert_types, run_convert
 from services import admin_jobs, model_versions, customer_limits
 from models.training import ModelRevision
+from werkzeug.exceptions import Forbidden
 import security
 
 training_bp = Blueprint("training", __name__, url_prefix="/api/ai/training")
@@ -88,6 +90,8 @@ def _check_project_access():
         if request.method not in ("GET", "HEAD") and request.endpoint != "training.test_job":
             access.require_owner(job)
         pid = job.hyperparams_dict().get("projectId")
+        if not pid and customer_policy.profile():
+            raise Forbidden("训练任务未归属项目")
         if pid:
             project_for(pid)
     if "did" in args:
@@ -95,6 +99,8 @@ def _check_project_access():
         if request.method not in ("GET", "HEAD") and request.endpoint != "training.analyze_quality":
             access.require_owner(dataset)
         marker = _dataset_dir(args["did"]) / ".project"
+        if customer_policy.profile() and not marker.exists():
+            raise Forbidden("数据集未归属项目")
         if marker.exists():
             project_for(int(marker.read_text()))
 
@@ -175,6 +181,8 @@ def list_datasets():
         for marker in (_upload_root() / "datasets").glob("*/.project")
         if marker.parent.name.isdigit()
     }
+    if customer_policy.profile():
+        q = q.filter(TrainingDataset.id.in_(list(projects)))
     hidden = [did for did, pid in projects.items() if pid not in visible]
     if hidden:
         q = q.filter(~TrainingDataset.id.in_(hidden))
@@ -242,6 +250,8 @@ def create_dataset():
         return jsonify(code=400, message="请至少填写一个类别名称（YOLO/COCO/LabelMe 可从标注文件推断）"), 400
 
     project = None
+    if customer_policy.profile() and data.get("projectId") is None:
+        raise Forbidden("请选择项目")
     if data.get("projectId") is not None:
         from routes.projects import project_for
         project = project_for(data["projectId"], owner=bool(access.bridge_owner()))
@@ -1044,6 +1054,8 @@ def list_jobs():
     q = TrainingJob.query
     visible = _visible_projects()
     candidates = TrainingJob.query.filter(TrainingJob.hyperparams.contains('"projectId"')).all()
+    if customer_policy.profile():
+        q = q.filter(TrainingJob.id.in_([j.id for j in candidates]))
     hidden = [j.id for j in candidates if j.hyperparams_dict().get("projectId") not in visible]
     if hidden:
         q = q.filter(~TrainingJob.id.in_(hidden))

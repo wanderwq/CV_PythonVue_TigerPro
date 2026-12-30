@@ -16,6 +16,7 @@ from werkzeug.exceptions import Forbidden
 from extensions import db
 from models.project import AppPublication, FleetJob, FleetNode, DeviceClaim, ControlRecord, Activity
 from services import billing, enrollment, packing_sop
+from services import customer_policy
 from security import current_user, has_perm, permission_required
 from services import account_preview as account, builds, publications, resource_hub
 from services.hardware_envelope import identity, pack, unpack
@@ -76,6 +77,9 @@ def access(op, *, reconcile=False):
     if not reconcile and (op in SITE_ONLY or (op == "watch" and not current_user().is_admin)):
         raise Forbidden("摄像头和任务请在盒端边缘平台操作")
 
+    policy = customer_policy.profile()
+    if policy and not policy['manager'] and op not in ('bind','group','deploy'):
+        raise Forbidden("请由企业管理员确认该操作")
     if op not in MANAGE | DELIVER | OPERATE:
         raise ValueError("未知设备操作")
     perm = "manage" if op in MANAGE else "deliver" if op in DELIVER else "operate"

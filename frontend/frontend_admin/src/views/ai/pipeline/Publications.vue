@@ -142,14 +142,14 @@
               <template v-if="canEdit&&!current.digest">
                 <template v-if="pending">
                   <el-button v-if="current.review.mine" @click="decide('withdraw')">撤回送审</el-button>
-                  <template v-else>
+                  <template v-else-if="!user.customer||user.customer.manager">
                     <el-button @click="decide('reject')">退回修改</el-button>
                     <el-button type="primary" :disabled="!publishable" @click="publish">审核并发布</el-button>
                   </template>
                 </template>
                 <template v-else>
-                  <el-button type="primary" :disabled="!ready" @click="decide('submit')">提交审核</el-button>
-                  <el-button v-if="direct&&!current.review" :disabled="!publishable" @click="publish">平台直接发布</el-button>
+                  <el-button v-if="!user.customer?.manager||current.review" type="primary" :disabled="!ready" @click="decide('submit')">提交审核</el-button>
+                  <el-button v-if="direct&&!current.review" :disabled="!publishable" @click="publish">{{user.customer?.manager?'发布企业应用':'平台直接发布'}}</el-button>
                 </template>
               </template>
               <el-button v-if="canEdit&&current.digest&&user.hasPerm('ai:pipeline:list')" @click="advanced()">编辑并保存新版本</el-button>

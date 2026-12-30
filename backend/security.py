@@ -14,6 +14,9 @@ def current_user():
         uid = get_jwt_identity()
         user = User.query.get(int(uid)) if uid is not None else None
         g.current_user = user if user and user.status == "0" and user.del_flag == "0" else None
+        if g.current_user:
+            from services.customer_policy import check_request
+            check_request(g.current_user)
     return g.current_user
 
 

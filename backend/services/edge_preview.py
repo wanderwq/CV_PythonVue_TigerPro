@@ -81,6 +81,10 @@ def command(body, scope):
     if not isinstance(body, dict) or not isinstance(body.get("action"), str) or body["action"] not in FIELDS:
         raise ValueError("无效的设备操作")
     op = body["action"]
+    if op in ("grant", "revoke"):
+        from services.organization_auth import current_context
+        if not current_user().is_admin or current_context(current_user()) is not None:
+            raise Forbidden("请由平台 admin 办理授权")
     if not has_perm(current_user(), "ai:edge:" + PERMS[op]) or (op == "pool" and not current_user().is_admin):
         raise Forbidden("缺少设备或授权操作权限")
     if body.keys() != {"action", "request", "revision", *FIELDS[op]}:

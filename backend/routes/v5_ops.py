@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from extensions import db
 from models.project import ControlRecord, FleetNode, FleetJob, DeviceClaim, Activity
 from models.training import TrainingDataset
+from services import customer_policy
 from security import current_user, permission_required, has_perm
 from routes.projects import project_for
 from services import account_preview, asset_access, resource_hub, customer_limits, fleet
@@ -61,11 +62,11 @@ def public(item):
 
 
 def can_review():
-    return has_perm(current_user(),'ai:training:edit')
+    return customer_policy.manager() if customer_policy.profile() else has_perm(current_user(),'ai:training:edit')
 
 
 def supervisor(pid):
-    return current_user().is_admin or project_for(pid).owner==current_user().id
+    return customer_policy.manager() if customer_policy.profile() else (current_user().is_admin or project_for(pid).owner==current_user().id)
 
 
 def event_actor():
@@ -157,6 +158,9 @@ def detail(pid,i):
         if archive and archive.data.get('binding')==case.binding:
             valid=fleet.approved_events(node.status,archive.data.get('events',[]))
             image=next((x.get('image') for x in valid if x.get('eventId')==case.uid),None)
+    policy=customer_policy.profile()
+    if policy and 'images' not in policy['features']:
+        image=None
     actor=event_actor()
     handoff=ev.can_handoff(case,actor,supervisor(pid))
     people=[u for u in duty_members(pid) if '云端 #'+str(u['id'])!=case.data['owner']] if handoff else []

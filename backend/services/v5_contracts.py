@@ -75,6 +75,9 @@ def access(org, write=False):
     roles = {r for r in ROLES if appointment and r in appointment.data["roles"] and scope(r, org)}
     if not scope("read", org) or (current_context(user) != org and not roles):
         raise Forbidden("无权查询此客户")
+    roles.discard("issue")
+    if user.is_admin:
+        roles.clear()
     if scope("reconcile", org):
         roles.add("reconcile")
     return roles
@@ -207,15 +210,16 @@ def review(org, row, body):
     if d["status"] != "paid":
         raise Conflict("合同尚未登记收款或已审核")
     actor = current_user().id
-    if actor in {d["creator"], d["cashier"]}:
+    direct = platform() and body.get("direct") is True
+    if not direct and actor in {d["creator"], d["cashier"]}:
         raise Forbidden("录入人、收款登记人均不能复核自己的合同")
     approved = body.get("approved")
     if type(approved) is not bool:
         raise ValueError("请选择审核结论")
     reason = "" if approved else text(body, "reason", 160)
-    save(row, body.get("version"), reviewer=actor, reason=reason,
+    save(row, body.get("version"), reviewer=actor, direct=direct, reason=reason,
          status="approved" if approved else "rejected")
-    audit(org, row.subject, "复核通过" if approved else "复核退回", reason=reason)
+    audit(org, row.subject, ("管理员直接确认" if direct else "复核通过") if approved else "复核退回", reason=reason)
 
 
 def ledger(org, action, **kw):
@@ -232,6 +236,8 @@ def handover_allowed(command, cashier):
 
 def dispatch(org, row, body, void=False):
     """Persist command identity before calling the Unix socket; replay the same intent on timeout."""
+    if not platform():
+        raise Forbidden("仅平台 admin 可发码和作废")
     d = row.data
     if body.get("version") != d["version"]:
         raise Conflict("请刷新再操作")
@@ -251,7 +257,7 @@ def dispatch(org, row, body, void=False):
     else:
         if d["status"] not in (("issued",) if void else ("approved", "voided")):
             raise Conflict("未通过复核、已发放或状态已变化")
-        if actor == d["cashier"]:
+        if actor == d["cashier"] and not d.get("direct") and body.get("direct") is not True:
             raise Forbidden("收款登记人不能发码或作废，请另一名经办人处理")
         command = dict(Actor=actor, Org=org, Project=0, Action=action, Request=secrets.token_hex(16),
                        Revision=ledger(org, "state")["Revision"])

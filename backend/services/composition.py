@@ -8,6 +8,7 @@ from werkzeug.exceptions import Forbidden, Conflict
 
 from extensions import db
 from models.project import Activity, ControlRecord
+from services import customer_policy
 from security import current_user, has_perm, permission_required
 from services import publications, resource_hub as hub, releases as rel
 
@@ -97,11 +98,11 @@ def attach(bp, project_for):
     def compositions(pid):
         p = scope(pid)
         user = current_user()
-        can_edit = has_perm(user, "ai:pipeline:edit") and (user.is_admin or user.id == p.owner)
+        can_edit = has_perm(user, "ai:pipeline:edit") and (user.is_admin or user.id == p.owner or bool(customer_policy.profile(user)))
         rows = ControlRecord.query.filter_by(org=p.org, project=p.id, kind=KIND).order_by(ControlRecord.id.desc())
         return hub.ok(dict(edit=can_edit, rows=[
             dict(id=r.subject, state=r.data["state"], name=r.data["manifest"]["name"],
-                 review=can_edit and r.actor != user.id and r.data["state"] == "pending",
+                 review=can_edit and (not customer_policy.profile() or customer_policy.manager()) and r.actor != user.id and r.data["state"] == "pending",
                  digest=rel.fingerprint(r.data["manifest"]), **r.data["manifest"]["mix"]) for r in rows]))
 
     @bp.post("/<int:pid>/compositions")
@@ -113,7 +114,9 @@ def attach(bp, project_for):
         app = "p5-native-mix-" + secrets.token_hex(8)
         m = compose(request.get_json(silent=True), app)
         db.session.add(ControlRecord(org=p.org, project=p.id, actor=current_user().id, kind=KIND,
-                                     subject=app, data=dict(manifest=m, state="pending")))
+                                     subject=app, data=dict(manifest=m, state="approved" if customer_policy.manager() else "pending")))
+        db.session.add(Activity(project=p.id,author=current_user().id,action="直接发布混合应用" if customer_policy.manager() else "提交混合应用",
+                                info=dict(app=app,digest=rel.fingerprint(m))))
         db.session.commit()
         return hub.ok(app)
 

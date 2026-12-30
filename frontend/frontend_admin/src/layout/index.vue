@@ -82,16 +82,18 @@
           <button type="button" class="finder" aria-label="搜索功能" @click="searchOpen = true">
             <el-icon><Search /></el-icon><span>搜索功能</span><kbd>{{ shortcut }}</kbd>
           </button>
+          <el-button v-if="store.isAdmin && store.contextOrgId" link type="primary" @click="switchWorkContext(null)">返回平台管理</el-button>
+          <span v-if="store.customer">{{store.contexts[0]?.orgName}} · {{store.customer.manager?'企业管理员':'普通成员'}}</span>
           <el-select
-            v-if="store.contexts.length"
+            v-if="store.contexts.length && !store.customer"
             :model-value="store.contextOrgId"
-            :placeholder="store.isAdmin ? '全部组织' : '请选择工作身份'"
+            :placeholder="store.isAdmin ? '平台管理' : '请选择工作身份'"
             class="context-field" :disabled="switchingContext" aria-label="工作组织"
             :loading="switchingContext"
             @change="switchWorkContext"
           >
             <el-option v-for="c in store.contexts" :key="c.orgId" :value="c.orgId"
-              :label="`${c.orgTypeName || c.orgType} / ${c.orgName}`" />
+              :label="(store.isAdmin?'管理 · ':'')+c.orgName" />
           </el-select>
           <a
             v-if="$route.name !== 'home'"
@@ -113,7 +115,7 @@
             </span>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item v-if="store.isAdmin" disabled>超级管理员 · 全组织权限</el-dropdown-item>
+                <el-dropdown-item v-if="store.isAdmin" disabled>{{store.contextOrgId?'超级管理员 · 当前企业':'超级管理员 · 平台管理'}}</el-dropdown-item>
                 <el-dropdown-item command="home">{{ store.customerWorkspace ? '首页' : '工作台' }}</el-dropdown-item>
                 <el-dropdown-item command="workbuddy" :disabled="downloading">
                   {{ downloading ? '正在下载…' : '下载 WorkBuddy Skill v' + skillVersion }}
@@ -187,7 +189,18 @@ const searchOpen = ref(false)
 const searchInput = ref()
 const keyword = ref('')
 const shortcut = /Mac/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
-const sections = computed(() => buildNavigation(store.routers, store.hasPerm('ai:model:list'), store.hasPerm('ai:pipeline:query') && store.hasPerm('ai:pipeline:list'), store.hasPerm('ai:edge:list'), store.hasPerm('ai:resource:list'), store.customerWorkspace, {quality:['ai:edge:deliver','ai:training:query','ai:pipeline:query'].some(p=>store.hasPerm(p)),events:store.hasPerm('ai:edge:operate'),contracts:store.hasPerm('ai:contracts:read')}))
+import {customerLinks} from './customerLinks'
+const sections=computed(()=>{
+  if(store.customer)return [{name:'企业工作台',items:customerLinks(store.customer)}]
+  const groups=standard.value
+  if(!store.isAdmin||!groups.length)return groups
+  const first=groups[0]
+  const target=store.contextOrgId?{path:'/enterprise',name:'企业管理'}:{path:'/customers',name:'客户管理'}
+  const items=first.items.filter(x=>x.path!=='/ai/contracts')
+  items.splice(1,0,{...target,icon:'OfficeBuilding'},{path:'/ai/sop',name:'工位 SOP',icon:'List'})
+  return [{...first,items},...groups.slice(1)]
+})
+const standard = computed(() => buildNavigation(store.routers, store.hasPerm('ai:model:list'), store.hasPerm('ai:pipeline:query') && store.hasPerm('ai:pipeline:list'), store.hasPerm('ai:edge:list'), store.hasPerm('ai:resource:list'), store.customerWorkspace, {quality:['ai:edge:deliver','ai:training:query','ai:pipeline:query'].some(p=>store.hasPerm(p)),events:store.hasPerm('ai:edge:operate'),contracts:store.hasPerm('ai:contracts:read')}))
 const entries = computed(() => navigationEntries(sections.value))
 const currentKey = computed(() => activeMenuKey(router.currentRoute.value))
 const currentEntry = computed(() => entries.value.find(item => activeMenuKey(item) === currentKey.value))
@@ -314,6 +327,7 @@ onBeforeUnmount(() => {
 })
 const switchingContext = ref(false)
 const switchWorkContext = async (orgId) => {
+  if(!await ElMessageBox.confirm('切换管理范围将离开当前页面，未保存的内容会丢失。','切换管理范围').then(()=>true,()=>false))return
   switchingContext.value = true
   try {
     await store.switchContext(orgId)

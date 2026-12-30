@@ -49,6 +49,13 @@ def ok(data=None):
 def project_for(pid, owner=False):
     user = current_user()
     p = db.session.get(Project, int(pid))
+    from services.customer_policy import profile, allowed, project_write
+    policy = profile(user)
+    if policy:
+        if (not p or p.org != policy['org'] or not allowed(policy,p.id)
+                or current_context(user) != p.org or (owner and not project_write(policy))):
+            raise Forbidden("没有该项目的操作权限")
+        return p
     if not p or (not user.is_admin and user.id != p.owner and (owner or user.id not in p.members)):
         raise Forbidden("无项目权限")
     if owner and access.bridge_owner():

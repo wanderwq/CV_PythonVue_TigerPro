@@ -7,7 +7,7 @@ import { clearStoredToken, getStoredToken, setStoredToken } from '../utils/authS
 export const useUserStore = defineStore('user', {
   state: () => ({
     token: getStoredToken() || '',
-    userInfo: null,
+    userInfo: null, customer:null,
     customerWorkspace: false,
     roles: [],
     perms: [],
@@ -33,8 +33,9 @@ export const useUserStore = defineStore('user', {
       this.contextOrgId = retainValidContext(this.contextOrgId, this.contexts)
       setContextOrgId(this.contextOrgId)
       const info = await getInfo()
+      this.customer = info.data.customer || null
       this.userInfo = info.data.user
-      this.customerWorkspace = Boolean(info.data.customerWorkspace && matchesPermission(info.data.permissions || [], 'ai:edge:list'))
+      this.customerWorkspace = Boolean(!this.customer && info.data.customerWorkspace && matchesPermission(info.data.permissions || [], 'ai:edge:list'))
       this.roles = info.data.roles || []
       this.perms = info.data.permissions || []
       this.contextOrgId = info.data.contextOrgId || null
@@ -61,6 +62,7 @@ export const useUserStore = defineStore('user', {
     logout() {
       this.contextRevision += 1
       this.token = ''
+      this.customer = null
       this.userInfo = null
       this.customerWorkspace = false
       this.roles = []

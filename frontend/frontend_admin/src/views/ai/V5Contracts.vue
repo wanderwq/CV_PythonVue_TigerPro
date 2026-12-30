@@ -3,7 +3,7 @@
     <header>
       <div>
         <h2>合同与授权</h2>
-        <p>{{ staff ? '先登记客户和合同，再确认线下收款。由另一名经办人复核后发码。' : '查看已发放的授权，确认额度后激活。' }}</p>
+        <p>{{ staff ? '先登记客户和合同，再确认线下收款。由平台 admin 核对后发码。' : '查看已发放的授权，确认额度后激活。' }}</p>
       </div>
       <div class="tools">
         <el-select v-model="org" filterable placeholder="选择客户组织" aria-label="客户组织"
@@ -61,7 +61,7 @@
                     <p>约定服务　{{ row.service }}</p>
                     <p>授权增量　{{ entitlement(row.Limits) }}　统一延期 {{row.Months}} 个月</p>
                     <p v-if="row.proof">线下收款凭证引用　{{ row.proof }}　经办人 #{{ row.cashier }}</p>
-                    <p v-if="row.reviewer">复核人 #{{ row.reviewer }}　{{row.reason}}</p>
+                    <p v-if="row.reviewer">{{row.direct?"管理员确认":"复核人"}} #{{ row.reviewer }}　{{row.reason}}</p>
                     <p v-if="row.activated">激活时间　{{ stamp(row.activated) }}</p>
                     <p v-if="row.canHandover">原经办人 #{{row.pendingActor}} 已停用。管理员可说明原因后重试原单。</p>
                     <p v-else-if="row.pendingActor">等待 #{{ row.pendingActor }} 重新确认原操作，请勿重复开单。</p>
@@ -85,11 +85,11 @@
                   <template v-else>
                   <el-button link type="primary" v-if="can('manage') && ['draft','rejected'].includes(row.status)" @click="open('pay',row)">登记收款</el-button>
                   <template v-if="can('review') && row.status==='paid'">
-                    <span v-if="[row.creator,row.cashier].includes(options.actor)">待他人复核</span>
+                    <span v-if="!options.platform && [row.creator,row.cashier].includes(options.actor)">待他人复核</span>
                     <el-button v-else link type="primary" @click="open('review',row)">复核合同</el-button>
                   </template>
                   <template v-if="can('issue') && ['approved','issued','issuing','voided','voiding'].includes(row.status)">
-                    <span v-if="row.cashier===options.actor">请另一人经办</span>
+                    <span v-if="!options.platform && row.cashier===options.actor">请另一人经办</span>
                     <span v-else-if="row.pendingActor && row.pendingActor!==options.actor && !row.canHandover">待原经办人重试</span>
                     <el-button v-else-if="['issued','voiding'].includes(row.status)" type="danger" link @click="open('void',row)">
                       {{ row.status==='issued' ? '作废未激活码' : '重试作废' }}
@@ -256,7 +256,7 @@ import { formatExpiry } from './accountUsage.js'
 const route = useRoute()
 const base = '/v5/contracts'
 const metrics = {Hours:'训练时长（卡时）', GB:'存储（GB）', Devices:'设备（台）', Streams:'应用（路）', Models:'模型（个）'}
-const jobs = {manage:'客户、合同和收款', review:'独立复核', issue:'发码与作废'}
+const jobs = {manage:'客户、合同和收款', review:'独立复核'}
 const columns = {opening:'期初总额', initialUsed:'期初占用', initialHeld:'期初预留', added:'新增额度', taken:'新增占用',
   released:'释放', closing:'期末总额', used:'已用', held:'预留', free:'剩余'}
 const titles = {freeze:'争议冻结',correct:'更正并解冻',client:'客户档案', template:'保存客户套餐', create:'录入合同', pay:'登记线下收款', review:'复核收款与权益',
@@ -352,6 +352,7 @@ function submit() {
       issue:['number','version','handoverReason'], void:['number','version','reason','handoverReason'], pay:['number','version','proof'],
       review:['number','version','approved','reason'], appointment:['username','version','roles']
     }[name] || Object.keys(f)).map(k => [k,f[k]]))
+    if (options.value.platform && ['review','issue','void'].includes(name)) payload.direct=true
     const endpoint = url()
     let result
     if (name === 'activate') {

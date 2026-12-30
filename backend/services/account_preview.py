@@ -13,6 +13,7 @@ from models.ai_model import AiModel
 from models.pipeline import AiPipeline, AiPipelineVersion
 from models.project import Project, Release, ControlRecord
 from models.training import TrainingDataset, TrainingJob
+from services import customer_policy
 from security import current_user, has_perm, permission_required
 from services import billing
 from services.asset_access import bridge_owner
@@ -157,7 +158,7 @@ def validated(body, scope):
     if op == "issue":
         # This API has no verified payment, reviewer or contract snapshot.
         # The V5 sales service submits directly from a persisted, approved order.
-        raise Forbidden("请前往合同与对账，登记收款并由另一人复核后发码")
+        raise Forbidden("请前往合同与对账，登记收款并由平台 admin 确认发码")
     if perm and not has_perm(user, "ai:edge:" + perm):
         raise Forbidden("缺少对应操作权限")
     if (op in ("activate", "quote")) != (scope["Project"] == 0):
@@ -382,7 +383,7 @@ def attach_account(bp, project_for):
                 project_for(p.id)
             except Forbidden:
                 continue
-            projects.setdefault(p.org, []).append(dict(id=p.id, name=p.name, manage=user.is_admin or p.owner == user.id))
+            projects.setdefault(p.org, []).append(dict(id=p.id, name=p.name, manage=user.is_admin or p.owner == user.id or bool(customer_policy.profile(user) and set(customer_policy.profile(user)["features"]).intersection({"devices","deliver"}))))
         rows = [dict(id=d.id, name=d.dept_name, projects=projects.get(d.id, []))
                 for d in org_map().values() if (platform or d.id == org) and active_org(d.id)]
         rows.sort(key=lambda x: (not x["projects"], x["id"]))

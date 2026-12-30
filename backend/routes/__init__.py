@@ -1,3 +1,4 @@
+from .customers import bp as customers_bp
 from .auth import auth_bp
 from .user import user_bp
 from .role import role_bp
@@ -48,7 +49,7 @@ all_blueprints.append(squat_bp)
 all_blueprints.append(radar_bp)
 all_blueprints.append(offshore_fire_bp)
 all_blueprints.append(moss_live_bp)
-all_blueprints.extend([v5_ops_bp, v5_quality_bp, v5_contracts_bp])
+all_blueprints.extend([customers_bp, v5_ops_bp, v5_quality_bp, v5_contracts_bp])
 
 __all__ = ["all_blueprints", "auth_bp", "user_bp", "role_bp", "dept_bp", "job_bp", "menu_bp",
            "ai_model_bp", "camera_bp", "water_level_bp", "training_bp", "badminton_bp", "face_bp",

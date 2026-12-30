@@ -2,7 +2,7 @@ import os
 
 from flask import Flask, jsonify
 from werkzeug.exceptions import RequestEntityTooLarge
-from werkzeug.exceptions import BadRequest, Forbidden
+from werkzeug.exceptions import BadRequest, Forbidden, Unauthorized
 
 from config import Config
 from extensions import db, cors, jwt, configure_jwt_revocations
@@ -21,6 +21,7 @@ def create_app():
     jwt.init_app(app)
     configure_jwt_revocations(os.getenv("JWT_REVOKED_SESSIONS", ""))
 
+    @app.errorhandler(Unauthorized)
     @app.errorhandler(BadRequest)
     @app.errorhandler(Forbidden)
     def _permission_input_error(error):

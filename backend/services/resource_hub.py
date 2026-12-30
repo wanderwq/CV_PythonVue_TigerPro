@@ -16,6 +16,7 @@ from extensions import db
 from models.project import AppPublication, Project, Release, Grant, Activity, ImportReview, ResourceDelivery, ControlRecord
 from models.ai_model import AiModel
 from models.pipeline import AiPipeline, AiPipelineVersion
+from services import customer_policy
 from security import current_user, has_perm, permission_required
 from services import releases as rel, resource_quality
 from services.organization_auth import current_context, active_org, org_map
@@ -275,7 +276,7 @@ def attach_resources(bp, project_for):
             except Forbidden:
                 continue
             projects.append(dict(id=p.id, name=p.name, customer=p.org, company=org_map()[p.org].dept_name,members=sorted(set(p.members+[p.owner])) if admin else [],
-                                 manage=user.is_admin or p.owner == user.id))
+                                 manage=user.is_admin or p.owner == user.id or customer_policy.manager()))
         ids = {p["id"]:p["customer"] for p in projects}
         rows = ResourceDelivery.query.filter(ResourceDelivery.target.in_(ids)).order_by(ResourceDelivery.id.desc())
         reviews = ImportReview.query.filter(ImportReview.project.in_(ids)).order_by(ImportReview.id.desc())
@@ -414,6 +415,8 @@ def attach_resources(bp, project_for):
         if not p.org or not active_org(p.org):
             raise Forbidden("项目客户无效")
         user = current_user()
+        if not platform():
+            raise Forbidden("请返回平台管理独立审核外部模型")
         if r.author == user.id:
             raise Forbidden("提交人与审核人必须不同")
         d = request.get_json(silent=True) or {}

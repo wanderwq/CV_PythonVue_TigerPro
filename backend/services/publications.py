@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from extensions import db
 from models.pipeline import AiApplicationInfo, AiPipeline, AiPipelineVersion
 from models.project import Activity, AppPublication, BuildRun, Project, ControlRecord
+from services import customer_policy
 from security import current_user, permission_required, has_perm
 from services import builds, packing_sop, releases as rel, resource_hub
 from services.account_preview import model_identity
@@ -434,6 +435,8 @@ def attach_publications(bp, project_for):
         row=review_for(p,vid)
         actor=current_user().id
         action=body.get("action")
+        if action=="reject" and customer_policy.profile() and not customer_policy.manager():
+            raise Forbidden("请由企业管理员确认或退回")
         if action=="submit":
             if row and row.data["state"]=="pending":
                 raise ValueError("此版本已送审")
@@ -473,7 +476,7 @@ def attach_publications(bp, project_for):
                 project_for(p.id)
             except Forbidden:
                 continue
-            items.append(dict(id=p.id,org=p.org,name=p.name,manage=user.is_admin or user.id==p.owner))
+            items.append(dict(id=p.id,org=p.org,name=p.name,manage=user.is_admin or user.id==p.owner or bool(customer_policy.profile(user))))
         return resource_hub.ok(items)
 
     @bp.get("/<int:pid>/publications")
@@ -506,7 +509,7 @@ def attach_publications(bp, project_for):
                              sop=_sop(pub,review,draft), detectors=detectors, model=detectors[0] if len(detectors)==1 else None,
                              generation=draft.data["generation"] if draft else 0, fields=_fields(v,pub,review,draft)))
         own = wizard_for(p) if has_perm(current_user(), "ai:pipeline:edit") else None
-        return resource_hub.ok(dict(versions=rows, models=models, direct=resource_hub.platform(),
+        return resource_hub.ok(dict(versions=rows, models=models, direct=resource_hub.platform() or customer_policy.manager(),
                                     wizard=own.data if own else dict(generation=0, value=None)))
 
     @bp.post("/<int:pid>/publications/indicator")
@@ -597,7 +600,7 @@ def attach_publications(bp, project_for):
             approved=dict(review.data,state="approved",reviewer=current_user().id)
             if ControlRecord.query.filter_by(id=review.id,data=review.data).update(dict(data=approved),synchronize_session=False)!=1:
                 raise ValueError("审核记录已变化")
-        elif current_app.config.get("EDGE_P6_PREVIEW") and not resource_hub.platform():
+        elif current_app.config.get("EDGE_P6_PREVIEW") and not (resource_hub.platform() or customer_policy.manager()):
             raise Forbidden("客户发布需先送审")
         pub = AppPublication(org=p.org,project=pid,pipeline=v.pipeline_id,revision=vid,version=v.version,
                              manifest=m,digest=body["digest"],author=current_user().id)

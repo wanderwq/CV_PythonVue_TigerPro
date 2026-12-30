@@ -66,7 +66,7 @@ def login():
     if user.status != "0":
         return jsonify(code=403, message="账号已停用"), 403
 
-    token = create_access_token(identity=str(user.id))
+    token = create_access_token(identity=str(user.id), additional_claims={"customerVersion":user.auth_version})
     return jsonify(code=0, message="登录成功", data={"token": token})
 
 
@@ -104,10 +104,13 @@ def info():
     user = current_user()
     from services.organization_auth import effective_permissions, action_grants, current_context, context_choices
     context = current_context(user)
+    from services.customer_policy import profile
+    customer = profile(user)
     role_keys = ["admin"] if user.is_admin else sorted({g.role.role_key for g in action_grants(user)})
     return jsonify(code=0, data={
         "user": user.to_dict(),
-        "roles": role_keys,
+        "customer": customer,
+        "roles": (["customer-admin" if customer["manager"] else "customer"] if customer else role_keys),
         "permissions": sorted(effective_permissions(user)),
         "contexts": context_choices(user),
         "contextOrgId": context,
@@ -135,6 +138,9 @@ def routers():
     user = current_user()
     from services.organization_auth import effective_menus, current_context
     current_context(user)
+    from services.customer_policy import profile
+    if profile(user):
+        return jsonify(code=0, data=[])
     if user.is_admin:
         menus = Menu.query.filter(
             Menu.menu_type.in_(["M", "C"]),
