@@ -7,11 +7,11 @@
     </el-select><el-button @click="refresh" :disabled="!pid">刷新</el-button></div>
   </header>
   <el-empty v-if="!pid" description="暂无可访问的项目，请先在首页激活套餐并选择项目"/>
+  <section v-else-if="onlySop">
+    <SopCycles :key="pid" ref="sop" :base="base" :test="route.query.mode==='test'"
+      @range="changeRange" @event="open" @deploy="go('edgeDeploy')"/>
+  </section>
   <template v-else-if="health">
-    <section v-if="!user.hasPerm('ai:edge:operate')">
-      <h2 v-if="!user.customer">包装 SOP · 生产统计</h2>
-      <SopCycles v-if="!user.customer" :key="pid" ref="sop" :base="base" :test="route.query.mode==='test'" @deploy="go('edgeDeploy')"/>
-    </section>
     <section class="steps"><div><strong>首次安装 · BM1684X</strong><p>客户先安装系统与驱动，下载后解压并运行自检。保留报告，环境通过再安装。</p>
       <p>① 环境自检　 ② 安装并设置管理员　 ③ 复制注册码　 ④ 云端激活并下发应用</p>
       <details><summary>安装前需要准备什么？</summary>
@@ -47,17 +47,12 @@
     </section>
   </template>
   <template v-else>
-    <template v-if="tab!=='sop'">
-      <p>正式事件统计 · 不含验收记录 · 待复核 {{info.totals?.review||0}} 条</p>
-      <div class="cards"><section v-for="s in ['pending','claimed','processing','resolved']" :key="s"><small>{{labels[s]}}</small><b>{{info.totals?.[s]||0}}</b></section></div>
-    </template>
-    <section><el-tabs v-if="!onlySop" v-model="tab" @tab-change="refresh">
+    <p>正式事件统计 · 不含验收记录 · 待复核 {{info.totals?.review||0}} 条</p>
+    <div class="cards"><section v-for="s in ['pending','claimed','processing','resolved']" :key="s"><small>{{labels[s]}}</small><b>{{info.totals?.[s]||0}}</b></section></div>
+    <section><el-tabs v-model="tab" @tab-change="refresh">
       <el-tab-pane name="events" label="项目告警"/><el-tab-pane name="notifications" :label="info.unread?'站内消息与回调（'+info.unread+' 条未读）':'站内消息与回调'"/>
-      <el-tab-pane v-if="!user.customer" name="sop" label="包装 SOP"/>
       <el-tab-pane v-if="info.review" name="samples" label="样本审核"/>
     </el-tabs>
-    <SopCycles v-if="tab==='sop'" :key="pid" ref="sop" :base="base" :test="route.query.mode==='test'"
-      @event="open" @deploy="go('edgeDeploy')"/>
     <template v-if="tab==='events'">
       <div class="row">
        <el-input v-model="search" placeholder="搜索相机、应用、标签或处理人" style="width:245px" clearable @change="filter"/>
@@ -201,8 +196,7 @@ const go=name=>router.push({name,query:{project:pid.value,customer:currentProjec
 let revision=0
 async function refresh(){
  if(!pid.value)return
- if(tab.value==='sop'||health.value)sop.value?.reload()
- if(onlySop.value)return
+ if(onlySop.value)return sop.value?.reload()
  const serial=++revision
  busy.value=true
  try{
@@ -218,19 +212,22 @@ async function refresh(){
  }finally{if(serial===revision)busy.value=false}
 }
 function filter(){page.value=1;refresh()}
+function changeRange(range, project=pid.value){
+ router.replace({name:'enterpriseSop',query:{project,...(range==='test'?{mode:'test'}:{})}})
+}
 function select(id){
  rememberProject(user,id)
- router.replace({name:route.name,query:{project:id,...(tab.value==='sop'?{tab:'sop'}:{})}})
+ if(onlySop.value)return changeRange(route.query.mode,id)
+ router.replace({name:route.name,query:{project:id}})
 }
 async function reset(){
  ++revision
  busy.value=false
  shown.value=false;reviewing.value=false;pendingCleanup.value=false;samplePage.value=1;detail.value={};sample.value={};chosen.value=[];version.value=''
  info.value={};extra.value={};hook.value={};state.value='';search.value='';conflict.value=false;mode.value='production';urgent.value=false;tab.value='events'
- if(onlySop.value||(!user.customer&&!health.value&&route.query.tab==='sop'))tab.value='sop'
  const list=projects.value
  pid.value=route.query.project?list.find(p=>p.id===Number(route.query.project))?.id:(preferredProject(user,list)||list[0])?.id
- filter()
+ if(!onlySop.value)filter()
 }
 onMounted(async()=>{
  const {data}=await request.get('/ai/projects/accounts')

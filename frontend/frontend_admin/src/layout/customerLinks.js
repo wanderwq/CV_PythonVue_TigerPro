@@ -1,3 +1,5 @@
+export const sopMenu = {path:'/ai/sop', name:'SOP', icon:'List', alias:'工位 SOP 包装齐套 生产统计'}
+
 // Shared by the router, the sidebar and the read-only member preview.
 export function customerLinks(p) {
   const items = [{path:'/enterprise', name:p.reset?'首次登录':p.manager?'企业管理':'我的工作台',icon:'OfficeBuilding'}]
@@ -5,7 +7,7 @@ export function customerLinks(p) {
   const has = key => p.features.includes(key)
   function add(path,name,icon,query) { items.push({path:'/ai/'+path,name,icon,query}) }
   if(has('events')) add('events','安防告警','Bell')
-  if(has('sop')) add('sop','工位 SOP','List')
+  if(has('sop')) items.push(sopMenu)
   if(has('apps')) {
     add('applications','应用中心','Grid')
   }

@@ -154,6 +154,12 @@ router.beforeEach(async (to, from) => {
       return { path: '/login', query: { redirect: to.fullPath } }
     }
   }
+  // Route old bookmarks through the SOP access check, even for SOP-only members.
+  if (to.query.tab==='sop' && ['v5Events','v5Health','enterpriseSop'].includes(to.name)) {
+    const query = { ...to.query }
+    delete query.tab
+    return { name:'enterpriseSop', query, hash:to.hash, replace:true }
+  }
   if (store.customer) {
     const {customerLinks}=await import('../layout/customerLinks')
     if (store.customer.reset) return to.path==='/enterprise' || '/enterprise'
@@ -163,7 +169,9 @@ router.beforeEach(async (to, from) => {
        && !(store.customer.features.includes('apps') && ['aiPipeline','aiApplications','publications'].includes(to.name)))return '/enterprise'
   } else if(to.name==='enterprise' && !(store.isAdmin && store.contextOrgId)) return '/index'
   if(to.name==='customers' && (!store.isAdmin || store.contextOrgId)) return '/index'
-  if(to.name==='enterpriseSop' && !(store.customer?.features.includes('sop')||store.isAdmin))return '/index'
+  // Customer feature access is already checked against customerLinks above.
+  // Legacy read-only users previously saw these reports under fleet health.
+  if(to.name==='enterpriseSop' && !store.customer && !store.isAdmin && !store.hasPerm('ai:edge:list'))return '/index'
   if(to.name==='v5Quality' && !['ai:edge:list','ai:edge:deliver','ai:training:query','ai:pipeline:query'].some(p=>store.hasPerm(p))) return '/index'
   const permission = {
     v5Events:'ai:edge:operate',v5Health:'ai:edge:list',v5Contracts:'ai:contracts:read',

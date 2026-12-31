@@ -73,7 +73,7 @@
             <div role="cell"><span class="compact">现场复核</span>{{verdict(r)}}<span class="attention" v-if="r.conflict"> · 待裁定</span><span v-else-if="r.resolution"> · 已裁定</span></div>
             <div role="cell">
               <el-button link type="primary" @click="show(r)">时间线</el-button>
-              <el-button v-if="r.caseId && (!user.customer||user.customer.features.includes('events'))" link type="primary" @click="openEvent(r)">关联告警</el-button>
+              <el-button v-if="r.caseId && canOpenEvents" link type="primary" @click="openEvent(r)">关联告警</el-button>
             </div>
           </div>
         </div>
@@ -99,11 +99,11 @@
         </div>
         <p>复核意见原文留在现场。云端处置关联告警时，机器判断和现场复核记录均保留。</p>
         <p>暂停 {{duration(selected.pauseMs||0)}} · 有效作业 {{duration(selected.elapsedMs-selected.gapMs-(selected.pauseMs||0))}}</p>
-        <div v-if="selected.cases?.length" class="filters">
+        <div v-if="canOpenEvents && selected.cases?.length" class="filters">
           <el-button v-for="(c,i) in selected.cases" :key="c.id" @click="openEvent({caseId:c.id})">查看关联告警 {{i+1}} · {{cloudVerdicts[c.verdict]||'待判定'}}</el-button>
         </div>
-        <el-button v-else-if="selected.caseId" type="primary" @click="openEvent(selected)">查看关联告警</el-button>
-        <p v-else-if="selected.eventId&&report?.operate">尚未收到关联告警，请稍后刷新。</p>
+        <el-button v-else-if="canOpenEvents && selected.caseId" type="primary" @click="openEvent(selected)">查看关联告警</el-button>
+        <p v-else-if="canOpenEvents && selected.eventId && report?.operate">尚未收到关联告警，请稍后刷新。</p>
         <el-alert v-if="selected.conflict" type="warning" :closable="false" title="复核有分歧，请项目负责人或管理员核对后裁定"/>
         <p v-if="selected.resolution">裁定 · {{verdicts[selected.resolution.verdict]}} · {{selected.resolution.note}}（#{{selected.resolution.actor}}，{{date(selected.resolution.at)}}）</p>
         <div class="filters" v-if="report?.arbitrate&&selected.conflict&&selected.status!=='running'">
@@ -143,8 +143,10 @@ const user=useUserStore()
 import request from '../../api/request'
 
 const props=defineProps({base:{type:String,required:true},test:Boolean})
-const emit=defineEmits(['event','deploy'])
-const mode=ref(props.test?'test':'production'),day=ref(''),station=ref('')
+const emit=defineEmits(['event','deploy','range'])
+const canOpenEvents=computed(()=>user.hasPerm('ai:edge:operate') && (!user.customer||user.customer.features.includes('events')))
+const mode=computed({get:()=>props.test?'test':'production',set:value=>emit('range',value)})
+const day=ref(''),station=ref('')
 const loading=ref(false),report=ref(null),error=ref(false),stations=ref([])
 const page=ref(1),status=ref(''),issue=ref(''),selected=ref(),shown=ref(false)
 const statuses={running:'进行中',completed:'已完成',corrected:'补做完成',failed:'异常结束',review:'待复核',interrupted:'已中断'}
@@ -187,7 +189,7 @@ async function resolve(){
 }
 function clear(){station.value=day.value=''}
 function show(r){reason.value=finalVerdict.value='';selected.value=r;shown.value=true}
-function openEvent(r){shown.value=false;emit('event',r.caseId)}
+function openEvent(r){if(canOpenEvents.value){shown.value=false;emit('event',r.caseId)}}
 let serial=0
 async function reload(){
   const id=++serial

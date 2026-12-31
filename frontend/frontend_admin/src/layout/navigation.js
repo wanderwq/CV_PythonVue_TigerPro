@@ -1,3 +1,5 @@
+import { sopMenu } from './customerLinks.js'
+
 // Always start with the server's role-filtered tree. Children can use relative paths.
 function leaves(items, parent = '') {
   return items.flatMap(item => {
@@ -37,6 +39,7 @@ export function buildNavigation(routers, canListModels, canManageApps = true, ca
   const available = new Map(leaves(routers).map(m => [m.path, m]))
   // The workshop is a client route. The scenarios page also supports older menu seeds.
   available.delete('/index')
+  available.delete(sopMenu.path)
   available.delete('/ai/workshop')
   if (canListModels && !available.has('/ai/scenarios')) {
     available.set('/ai/scenarios', { name: '生产模型场景', icon: 'Grid', path: '/ai/scenarios' })
@@ -169,6 +172,7 @@ export function buildNavigation(routers, canListModels, canManageApps = true, ca
     }
     if (v5.events) first.splice(1,0,{path:'/ai/events',name:'事件中心',icon:'Bell',alias:'告警 站内消息 样本回流'})
   }
+  if (v5?.sop) sections[0].items.splice(1, 0, sopMenu)
   if (v5?.quality && !canListEdge) sections[0].items.push({path:'/ai/market',name:'应用与质量',icon:'Shop'})
   if (v5?.contracts) sections[0].items.push({path:'/ai/contracts',name:'合同与对账',icon:'Tickets'})
   return sections.map(s => ({ ...s, items: s.items.filter(Boolean) })).filter(s => s.items.length)

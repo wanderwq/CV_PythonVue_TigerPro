@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { customerLinks } from './customerLinks.js'
 import { activeMenuKey, buildNavigation, menuLinks, navigationEntries, searchNavigation } from './navigation.js'
 
 const tree = [
@@ -105,4 +106,29 @@ test('customer workspace simplifies navigation and preserves cloud-only extensio
   assert.equal(items.find(item => item.path === '/ai/edge-tasks').name, '任务状态')
   const limited = navigationEntries(buildNavigation([], false, false, true, false, true))
   assert.deepEqual(limited.map(i => i.path), ['/index','/ai/edge-deploy','/ai/edge-devices','/ai/edge-tasks','/ai/edge-licenses'])
+})
+
+test('SOP has a single top-level link regardless of legacy menu seeds', () => {
+  const legacy = [...tree, {path:'/ai/sop', name:'旧工位报表'}]
+  for (const customer of [false, true]) {
+    for (const events of [false, true]) {
+      const entries = navigationEntries(buildNavigation(legacy,true,true,true,true,customer,{sop:true,events}))
+      const matches = entries.filter(m => m.path === '/ai/sop')
+      assert.equal(matches.length, 1)
+      assert.equal(matches[0].name, 'SOP')
+      assert.deepEqual(matches[0].parents, [])
+      assert.equal(searchNavigation(entries,'工位')[0], matches[0])
+      assert.equal(activeMenuKey(matches[0]), activeMenuKey({path:'/ai/sop',query:{project:'1', mode:'test'}}))
+    }
+  }
+  assert.equal(links(legacy).some(m => m.path === '/ai/sop'), false)
+})
+
+test('the SOP customer menu follows its own feature, activation and reset checks', () => {
+  const names = (features, more={}) => customerLinks({features, ...more}).filter(m=>m.path==='/ai/sop').map(m=>m.name)
+  assert.deepEqual(names(['events']), [])
+  assert.deepEqual(names(['sop']), ['SOP'])
+  assert.deepEqual(names(['sop','events'], {manager:true}), ['SOP'])
+  assert.deepEqual(names(['sop'], {enabled:false}), [])
+  assert.deepEqual(names(['sop'], {reset:true}), [])
 })

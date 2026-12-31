@@ -65,3 +65,12 @@ test('header selection follows scoped page changes and detaches after logout',()
   rememberProject(user,1,0)
   assert.deepEqual(seen,[3])
 })
+
+test('SOP project switching preserves the report range without replaying old details', () => {
+  const visible = [{id:2},{id:3}]
+  const route = {name:'enterpriseSop',query:{project:'2',mode:'test',order:'foo',tab:'sop'}}
+  assert.deepEqual(switchDestination(route,8,3,visible),{name:route.name,query:{project:3,mode:'test'}})
+  assert.equal(switchDestination(route,8,4,visible),null)
+  delete route.query.mode
+  assert.deepEqual(switchDestination(route,8,3,visible),{name:route.name,query:{project:3}})
+})

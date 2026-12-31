@@ -32,6 +32,9 @@ export function rememberProject(store, id, tab) {
 // Switching projects is a new entry, never a replay of another project's detail URL.
 export function switchDestination(route, customer, id, visible) {
   if (!visible.some(project => project.id === id)) return null
+  if (route.name === 'enterpriseSop') {
+    return { name:route.name, query:{ project:id, ...(route.query?.mode==='test'?{mode:'test'}:{}) } }
+  }
   const projectPages = ['home','aiTraining','aiBuilds','aiProjects','resources','publications','aiApplications']
   const edge = ['edgeDeploy','edgeDevices','edgeTasks'].includes(route.name)
   return {
